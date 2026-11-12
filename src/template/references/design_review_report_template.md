@@ -1,6 +1,6 @@
 <!--
   Design-review report template. The rules below are defined by the review
-  loop contract — sections §2-§4 of `references/review-loop-contract.md` are
+  loop contract — sections §2-§4 of [review-loop-contract.md](.pi/references/review-loop-contract.md) are
   the single source of truth (issue schema, verdict gate, ledger); this report
   is additionally validated by the trusted domain verifier, from ONE snapshot:
 

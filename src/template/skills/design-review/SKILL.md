@@ -5,7 +5,7 @@ userInvocable: false
 disable-model-invocation: true
 ---
 
-> Read and follow `references/review-loop-contract.md` (sections 2-4 and 8).
+> Read and follow [review-loop-contract.md](.pi/references/review-loop-contract.md) (sections 2-4 and 8).
 
 # Design Review Skill
 
@@ -44,7 +44,7 @@ Validate the plan document against requirements and ensure it's ready for implem
 
 ### Verdict Rules
 - The verdict criteria are defined by the contract
-  `references/review-loop-contract.md` §2–§4 and this skill adds nothing to
+  [review-loop-contract.md](.pi/references/review-loop-contract.md) §2–§4 and this skill adds nothing to
   them: decide by the contract blocking set — a BLOCKING SET entry (severity
   Blocker or High WITH Evidence) fails the verdict; `None` or only
   Medium/Low entries means PASS
@@ -52,9 +52,9 @@ Validate the plan document against requirements and ensure it's ready for implem
   contract §2/§4 schema; stable ids keep the SAME id across rounds
 
 ### Report Structure
-Follow the template in `references/design_review_report_template.md`.
+Follow the template in [design_review_report_template.md](.pi/references/design_review_report_template.md).
 The rules are defined by the review loop contract
-(`references/review-loop-contract.md`) §2–§4 — the single source of truth
+([review-loop-contract.md](.pi/references/review-loop-contract.md)) §2–§4 — the single source of truth
 for the issue schema, the verdict gate and the ledger. Host-specific items
 for this line:
 - Identity header rows (ALL required — canonical labels `**pipeline**`,

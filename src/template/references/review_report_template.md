@@ -41,7 +41,7 @@ Open ids: <id,...|None>
 | `等级` | `Blocker \| High \| Medium \| Low` | 必须可解析为这四个字面量之一；不可解析即视为格式缺陷 |
 | `new / regression` | `new \| regression` | 本轮新引入 / 相对改动前是回归；`regression` 必须给出"改动前行为正常"的证据（契约 §2） |
 | `符合规划` | `是 \| 否` | 是否与 plan 一致 |
-| `状态` | `待修复 \| 已修复 \| 争议 \| 接受风险` | 三值修复词表以契约 §5.1（`references/review-loop-contract.md`，`Fixed/已修复`、`Disputed/争议`、`Accepted risk/接受风险`）为准 + `待修复`；`争议` 必须升级 owner |
+| `状态` | `待修复 \| 已修复 \| 争议 \| 接受风险` | 三值修复词表以契约 §5.1（[review-loop-contract.md](.pi/references/review-loop-contract.md)，`Fixed/已修复`、`Disputed/争议`、`Accepted risk/接受风险`）为准 + `待修复`；`争议` 必须升级 owner |
 | `证据` | 命令 / 断言 / commit | 证明缺陷存在或已修复的机械证据 |
 | `改进建议` | 文本 | 可执行的修复方向 |
 

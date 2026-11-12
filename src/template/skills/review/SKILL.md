@@ -5,7 +5,7 @@ userInvocable: false
 disable-model-invocation: true
 ---
 
-> Read and follow `references/review-loop-contract.md` (sections 2-4 and 8).
+> Read and follow [review-loop-contract.md](.pi/references/review-loop-contract.md) (sections 2-4 and 8).
 
 ## workflow
 1. **Parse Input**: The task description carries the target commit document path (`docs/design/{reqBase}_Develop_Commit.md`); read that exact file. Your report MUST be written to the `Expected report` path given in the prompt.
@@ -28,7 +28,7 @@ disable-model-invocation: true
 
 ### 2. Type & Null‑Safety
 <!-- Template-TODO: 替换为项目审查规范 -->
-‑ Rules below are general template; refer to project [frontend_ts_code_spec](.pi/references/frontend_ts_code_spec.md) for project‑specific requirements.
+‑ Rules below are general template; refer to project [frontend_ts_code_spec.md](.pi/references/frontend_ts_code_spec.md) for project‑specific requirements.
 ‑ **No raw types**: Type parameters must be specified for generic classes.
 ‑ **Proper nullable handling**: Explicit null handling (early return, default value, assertion) is required for potentially‑null return values; direct unchecked usage is forbidden.
 ‑ **NonNull check for public‑method arguments**: Critical input arguments of core public entry methods shall be checked for `null` / empty values.
@@ -77,7 +77,7 @@ disable-model-invocation: true
      - Format, naming, style, readability concerns only
 2. Mark **Blocker**, **High**, **Medium** items as `To‑Fix` or `待修复`; LOW items require no fixes.
 3. Report contract: the issue schema, the verdict gate and the cross-round
-   ledger are defined by `references/review-loop-contract.md` §2–§4 (issue
+   ledger are defined by [review-loop-contract.md](.pi/references/review-loop-contract.md) §2–§4 (issue
    fields, stable `CR-<round>-<n>` ids, `## Issue Ledger` restatement, blocking
    set) — do not restate them here. Project-specific additions only:
    - Every issue that RE-APPEARS from the previous round's report is marked `new`/`regression` in its 改进建议 (a regression MUST carry Evidence: the exact failing command/assertion the earlier round already accepted)
@@ -91,7 +91,7 @@ disable-model-invocation: true
    - Example: plan `{designDir}/230_Feat_Plan.md` → `{reviewDir}/Code_Review_230_Feat_Develop_Commit_1.md`
    - The `Expected report` path given in the prompt takes precedence when the orchestrator carries an explicit path
 2. Strictly follow the content template. Output type‑safety, regression‑side‑effect detection issues via template if found. If no issues exist, briefly summarize review scope inside `Summary`.
-3. use `read` tool report format flow [review_report_template.md](.pi/references/review_report_template.md)
+3. Read [review_report_template.md](.pi/references/review_report_template.md) and follow its report format.
 4. End the report with these two fixed lines so the orchestrator can evaluate gates 1 and 2 (contract §6):
    - `Open blocking: <n>` — the number of ledger rows with status `open` and severity Blocker/High
    - `Open ids: <id,...|None>`

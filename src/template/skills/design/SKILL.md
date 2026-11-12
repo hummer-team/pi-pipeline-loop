@@ -5,7 +5,7 @@ userInvocable: false
 disable-model-invocation: true
 ---
 
-> Read and follow `references/review-loop-contract.md` (sections 9).
+> Read and follow [review-loop-contract.md](.pi/references/review-loop-contract.md) (sections 9).
 
 
 ## Round Title Contract
@@ -25,7 +25,7 @@ disable-model-invocation: true
 
 ### 1. Requirement Understanding & Clarification
 1. Read requirement descriptions from the user‑specified file.
-2. Start the current round; **append your questions, solution options and rationale for recommended solutions to the end of this file**, following the format defined in `@.pi/references/clarify_template.md`.
+2. Start the current round; **append your questions, solution options and rationale for recommended solutions to the end of this file**, following the format defined in [clarify_template.md](.pi/references/clarify_template.md).
 3. Wait for user’s **answer** or **additional questions**.
 4. After analyzing and appending clarification questions, **end your user‑facing output with two complete, copy‑pasteable next‑step command lines** (carrying the full document path and the real agent name): `@<agent> <doc> <round+1> 答` and `@<agent> <doc> full-und?`. It is **禁止** (forbidden) to emit placeholder literals such as `{file}` in user‑facing prompts.
 5. **Explicitly prompt the user**: "If requirements are fully understood, enter `full-und?` to trigger confirmation workflow".
@@ -46,7 +46,7 @@ disable-model-invocation: true
    - Full understanding of requirement context (goals, boundaries).
    - Clear solution selection, no ambiguity and no side‑effects.
 3. **If criteria are met**:
-   - use `read` tool to read `@.pi/references/clarify_template.md` for the confirmation workflow (includes the `{completionMarker}` confirmation record‑keeping protocol; accepted aliases: {completionAliases}).
+   - Read [clarify_template.md](.pi/references/clarify_template.md) for the confirmation workflow (includes the `{completionMarker}` confirmation record‑keeping protocol; accepted aliases: {completionAliases}).
    - Append question summary & final solution decision to `{index}_{xxx}.md`.
 4. **If criteria are not met** → Proceed to the next clarification round.
 

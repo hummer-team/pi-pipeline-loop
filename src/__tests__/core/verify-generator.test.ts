@@ -1156,11 +1156,11 @@ describe("verify-generator", () => {
       // After Phase 3 migration, clarification format is in clarify_template.md
       expect(content).not.toContain("## 问题 1");
       // The SKILL should NOT contain the inline protocol block (## 模型确认 followed by the marker content)
-      // It may reference clarify_template.md which contains the protocol
+      // It must reference the template as a verb-and-link reference (231 Phase 0)
       expect(content).not.toContain("- full-und? 理解确认：是");
       expect(content).not.toContain("- 确认时间：");
       // But it should reference the template file
-      expect(content).toContain("@.pi/references/clarify_template.md");
+      expect(content).toContain("[clarify_template.md](.pi/references/clarify_template.md)");
     });
 
     for (const stage of ["plan", "develop", "review", "fix"]) {

@@ -5,7 +5,7 @@ userInvocable: false
 disable-model-invocation: true
 ---
 
-> Read and follow `references/review-loop-contract.md` (sections 7 and 9).
+> Read and follow [review-loop-contract.md](.pi/references/review-loop-contract.md) (sections 7 and 9).
 
 ## workflow
 
@@ -39,12 +39,12 @@ disable-model-invocation: true
    - **Commit must be recorded after each phase completes**
    - **Commit code following the commit instructions defined in the plan document**
    - After committing, copy the exact id git printed (e.g. via `git rev-parse HEAD`) into the doc's `**dev commit id**` line; NEVER invent, reuse or hand-edit a commit id; do NOT use `git add -f` and do NOT commit gitignored files
-   - `Read` the template [develop_commit_template](.pi/references/develop_commit_template.md)
-6. **Deliverable Specification**: `Read` the template [develop_deliverable_template](.pi/references/develop_deliverable_template.md)
+   - `Read` the template [develop_commit_template.md](.pi/references/develop_commit_template.md)
+6. **Deliverable Specification**: `Read` the template [develop_deliverable_template.md](.pi/references/develop_deliverable_template.md)
 
 ---
 ## Deliverables
-1. Commit document must be generated following the specification in [develop_commit_template](.pi/references/develop_commit_template.md)
+1. Commit document must be generated following the specification in [develop_commit_template.md](.pi/references/develop_commit_template.md)
 
 ### Path Convention
 <!-- Phase 5 (173) C17: Path convention clarification -->

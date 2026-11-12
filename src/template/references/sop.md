@@ -27,7 +27,7 @@ Requirement Doc → design-und → full-und? → design-plan → design-review �
 ```
 | # | Rule | Description |
 |---|------|-------------|
-| 1 | **Payload may name the expected artifact** | Output paths are defined in SKILL loaded by Subagent. Main Agent MUST NOT overwrite a business output path, but MAY carry the expected artifact path (per `references/review-loop-contract.md` §8), the injected issue ids and this round's scope in the dispatch payload. |
+| 1 | **Payload may name the expected artifact** | Output paths are defined in SKILL loaded by Subagent. Main Agent MUST NOT overwrite a business output path, but MAY carry the expected artifact path (per [review-loop-contract.md](.pi/references/review-loop-contract.md) §8), the injected issue ids and this round's scope in the dispatch payload. |
 | 2 | **Do not replace stage judgement** | Stage entry/exit conditions are defined in SKILL (e.g. `full-und?`). Main Agent waits for user signal and must NOT skip stages automatically. |
 | 3 | **Transparent forwarding** | Forward user input (`Answer`,`答`, `full-und?`, feedback) as-is to Subagent. Subagent’s internal SKILL decides next steps. |
 | 4 | **Trust SKILL workflow** | Subagent runs independently with `context: fork`. Main Agent shall not send low-level implementation instructions (e.g. which file/line to modify). The payload boundary of rule 1 stays explicit: naming the expected artifact path and the injected issue ids is ALLOWED, instructing how to change a specific file or line is FORBIDDEN — a product path is routing information, not an implementation instruction. |
@@ -42,7 +42,7 @@ Requirement Doc → design-und → full-und? → design-plan → design-review �
 
 ## Review Loop Contract
 
-The "find → fix → re-check" loop is defined once in `references/review-loop-contract.md` (nine sections). This SOP only states how the orchestrator runs it; every criterion (blocking set, issue ids, ledger, dispositions, convergence gates, artifact names) comes from that contract.
+The "find → fix → re-check" loop is defined once in [review-loop-contract.md](.pi/references/review-loop-contract.md) (nine sections). This SOP only states how the orchestrator runs it; every criterion (blocking set, issue ids, ledger, dispositions, convergence gates, artifact names) comes from that contract.
 
 | Loop | Artifact |
 |---|---|

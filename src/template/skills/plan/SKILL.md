@@ -5,7 +5,7 @@ userInvocable: false
 disable-model-invocation: true
 ---
 
-> Read and follow `references/review-loop-contract.md` (sections 9 and 5.2).
+> Read and follow [review-loop-contract.md](.pi/references/review-loop-contract.md) (sections 9 and 5.2).
 
 ## workflow
 
@@ -29,7 +29,7 @@ disable-model-invocation: true
 1. Two‑way traceability between design and plan: The planning phase must reference specific points from the design solution.
 2. Full‑coverage review before finalizing the plan.
 3. Shall not exceed the scope of issue clarification and solution decisions.
-4. Acceptance criteria follow `references/review-loop-contract.md` §9 (testable assertions); target code snippets stay illustrative.
+4. Acceptance criteria follow [review-loop-contract.md](.pi/references/review-loop-contract.md) §9 (testable assertions); target code snippets stay illustrative.
 5. Plan targets carry CONTRACT-LEVEL precision: each Phase MUST state testable acceptance assertions (exact command + expected outcome), not "target code" sketches — the design-review's blocking set audits THIS contract.
 
 ### Follow YAGNI Principle‑Code Restraint & Reflection
@@ -49,7 +49,7 @@ disable-model-invocation: true
   6. **Commit Specification**: Compliant with git commit convention, example:
     - feat(scope):scope is Core Modifications，e.g: fulfillment,kernel‑picker,rfm
 
-#### Generate the complete plan referencing template [plan_template](.pi/references/plan_template.md).
+#### Generate the complete plan referencing template [plan_template.md](.pi/references/plan_template.md).
 #### **Plan File Path**: User‑specified output path for `_Plan.md`
   - Example：`{designDir}/01_e2e_flow_v1_Plan.md`
 
