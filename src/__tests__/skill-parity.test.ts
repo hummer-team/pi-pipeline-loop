@@ -91,8 +91,8 @@ const HOST_DIFFERENCES = {
   pathPrefix: {
     opencode: ".opencode/references/",
     pi: ".pi/references/",
-    template: "references/ (relative to the installed template)",
-    explanation: "Reference paths resolve against each host's asset root.",
+    template: ".pi/references/",
+    explanation: "Reference links resolve against the installed asset root: the shipped template installs to .pi/.",
   },
   verifier: {
     opencode: "self-check list plus on-disk acceptance by the main agent",
@@ -142,6 +142,215 @@ function skillDirectories(line: LineName): string[] {
  * gitignored, so a shallow environment must skip instead of failing.
  */
 const parityDescribe = hasLocalHostLines() ? describe : describe.skip;
+
+// ─── 231: reference-link policy ──────────────────────────────────────────────
+//
+// Six rules that keep every reference to a line's own `references/` asset in the
+// `verb + [<basename>.md](<anchor>/references/<basename>)` form. The rules are
+// evaluated by one collector so the report of a regression is the violation
+// list itself (rule number + document position).
+
+/** Repo-root-relative form of an absolute path (stable across platforms). */
+function repoRelativePath(absolutePath: string): string {
+  return path.relative(ROOT, absolutePath).split(path.sep).join("/");
+}
+
+/** Minimal file record: document path plus its lines, 1-based for reporting. */
+interface ScannedDocument {
+  readonly relPath: string;
+  readonly lines: readonly string[];
+}
+
+/** Recursive file listing under a directory (absolute paths, sorted). */
+function listFiles(dir: string): string[] {
+  const found: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const child = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      found.push(...listFiles(child));
+    } else if (entry.isFile()) {
+      found.push(child);
+    }
+  }
+  return found.sort();
+}
+
+/**
+ * Every asset file under a line's `references/` directory, as
+ * `references/`-relative POSIX paths (nested `*_spec/` files included).
+ */
+function referenceAssetPaths(line: LineName): Set<string> {
+  const referencesRoot = path.join(lineRoot(line), "references");
+  const assets = new Set<string>();
+  for (const file of listFiles(referencesRoot)) {
+    assets.add(path.relative(referencesRoot, file).split(path.sep).join("/"));
+  }
+  return assets;
+}
+
+/**
+ * Scan surface (R2-Q1-A): the six stage skills, `agents/*.md` and every file
+ * under `references/`. Never `readdir(skills/)`: host-local skills such as
+ * `ui-ux-pro-max` are not plugin assets.
+ */
+function scannedDocuments(line: LineName): ScannedDocument[] {
+  const documents: ScannedDocument[] = [];
+  const addFile = (absolutePath: string): void => {
+    documents.push({
+      relPath: repoRelativePath(absolutePath),
+      lines: readFile(absolutePath).split("\n"),
+    });
+  };
+  for (const stage of Object.keys(STAGE_SKILLS) as (keyof typeof STAGE_SKILLS)[]) {
+    addFile(skillPath(line, stage));
+  }
+  for (const file of listFiles(path.join(lineRoot(line), "agents"))) {
+    if (file.endsWith(".md")) addFile(file);
+  }
+  for (const file of listFiles(path.join(lineRoot(line), "references"))) addFile(file);
+  return documents;
+}
+
+/**
+ * Strips `@`, `./`, the line anchor and a leading `references/` so the result
+ * can be compared with `referenceAssetPaths` (B5 — relative path, never the
+ * bare basename: six `*_spec/verify.md` files share one basename).
+ */
+function referenceRelativePath(raw: string, prefix: string): string {
+  let token = raw.trim().replace(/^@/, "").replace(/^\.\//, "");
+  if (token.startsWith(prefix)) token = token.slice(prefix.length);
+  if (token.startsWith("references/")) token = token.slice("references/".length);
+  return token;
+}
+
+/**
+ * True when a token is meant to name a concrete asset (B11). Convention tokens
+ * (`references/...`, `<anchor>/references/`) are shape-exempt: they document the
+ * anchor convention itself, so an existence check would be meaningless.
+ */
+function hasAssetShape(token: string): boolean {
+  if (!token.includes("references/")) return false;
+  if (!/\.(?:md|yml)$/.test(token)) return false;
+  if (token.endsWith("/")) return false;
+  return !/\.\.\.|[{}*<>]|\s/.test(token);
+}
+
+/** Rule 1/6 shared test: a concrete asset-shaped token that must resolve. */
+function isReferenceAsset(raw: string, prefix: string, assets: Set<string>): boolean {
+  return hasAssetShape(raw) && assets.has(referenceRelativePath(raw, prefix));
+}
+
+/**
+ * Rule 6 test (B11): only asset-shaped tokens are existence-checked. A
+ * convention token (`references/...`, `<anchor>/references/`) is skipped
+ * instead of reported, so documenting the anchor convention stays legal.
+ */
+function isMissingReferenceAsset(raw: string, prefix: string, assets: Set<string>): boolean {
+  return hasAssetShape(raw) && !assets.has(referenceRelativePath(raw, prefix));
+}
+
+/**
+ * Top-level `.md` asset basenames of a line. A bare basename is only
+ * unambiguous because no basename repeats between top-level and `*_spec/`
+ * assets (six `*_spec/verify.md` files share a basename, but that name is not a
+ * top-level asset), so a bare name resolves to exactly one target (B5).
+ */
+function topLevelAssetBasenames(line: LineName): Set<string> {
+  const referencesRoot = path.join(lineRoot(line), "references");
+  const names = new Set<string>();
+  for (const entry of fs.readdirSync(referencesRoot, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith(".md")) names.add(entry.name);
+  }
+  return names;
+}
+
+/** A `[text](target)` markdown link found in one line. */
+interface MarkdownLink {
+  readonly text: string;
+  readonly target: string;
+}
+
+/** Extracts every inline markdown link of a line (no nested-bracket support). */
+function markdownLinks(line: string): MarkdownLink[] {
+  const links: MarkdownLink[] = [];
+  const pattern = /\[([^\]]*)\]\(([^)\s]*)\)/g;
+  let match = pattern.exec(line);
+  while (match !== null) {
+    links.push({ text: match[1] ?? "", target: match[2] ?? "" });
+    match = pattern.exec(line);
+  }
+  return links;
+}
+
+/** Extracts every single-backtick inline-code fragment of a line. */
+function inlineCodeFragments(line: string): string[] {
+  return [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1] ?? "");
+}
+
+/** Rule 3: a `@`-prefixed reference path (host-neutral, anchor-optional). */
+const AT_REFERENCE = /@(?:\.opencode|\.pi|src\/template)?\/references\//;
+
+/** Rule 5: a manual host tool instruction, not the natural phrase `… tools`. */
+const MANUAL_TOOL_INSTRUCTION = /`(?:read|write|edit|grep)`\s+tool\b/i;
+
+/**
+ * Collects every violation of rules 1-6 across all three lines. An empty array
+ * means the policy holds; the element strings double as the assertion message.
+ */
+function collectReferenceViolations(): string[] {
+  const violations: string[] = [];
+  for (const line of LINES) {
+    const prefix = HOST_DIFFERENCES.pathPrefix[line];
+    const assets = referenceAssetPaths(line);
+    const topLevelAssets = topLevelAssetBasenames(line);
+    for (const document of scannedDocuments(line)) {
+      document.lines.forEach((text, index) => {
+        const where = `${document.relPath}:${index + 1}`;
+        const report = (rule: number, detail: string): void => {
+          violations.push(`${where} rule${rule} ${detail}`);
+        };
+        // Rule 3 + rule 5 apply to the whole line, not only inline code.
+        if (AT_REFERENCE.test(text)) report(3, "raw @-prefixed reference");
+        if (MANUAL_TOOL_INSTRUCTION.test(text)) report(5, "manual tool instruction");
+        // Rule 1: a concrete asset named in inline code must be a link instead.
+        // Both the path form (`references/x.md`) and the bare basename form
+        // (`develop_commit_template.md`) are covered.
+        for (const fragment of inlineCodeFragments(text)) {
+          const token = fragment.trim();
+          if (token.endsWith(".md") && topLevelAssets.has(token)) {
+            report(1, `unlinked reference ${token}`);
+            continue;
+          }
+          if (!isReferenceAsset(token, prefix, assets) || !token.endsWith(".md")) continue;
+          report(1, `unlinked reference ${referenceRelativePath(token, prefix)}`);
+        }
+        for (const link of markdownLinks(text)) {
+          if (!link.target.includes("references/")) continue;
+          // Rule 2: the link text must be the target's basename with `.md`.
+          if (link.text !== path.posix.basename(link.target)) {
+            report(2, `link text misses .md: ${link.text}`);
+          }
+          // Rule 4: the target must start with the registered anchor.
+          if (!link.target.startsWith(prefix)) report(4, `wrong anchor ${link.target}`);
+          // Rule 6: an asset-shaped target must exist on this line.
+          if (isMissingReferenceAsset(link.target, prefix, assets)) {
+            report(6, `missing reference asset ${referenceRelativePath(link.target, prefix)}`);
+          }
+        }
+        // Rule 6 also covers asset-shaped inline-code paths (never a bare
+        // basename: a bare name carries no anchor, so it is rule 1's surface).
+        for (const fragment of inlineCodeFragments(text)) {
+          const token = fragment.trim();
+          if (!token.includes("references/")) continue;
+          if (isMissingReferenceAsset(token, prefix, assets)) {
+            report(6, `missing reference asset ${referenceRelativePath(token, prefix)}`);
+          }
+        }
+      });
+    }
+  }
+  return violations;
+}
 
 parityDescribe("230 Phase 6: cross-line skill parity", () => {
   it("ships three byte-identical copies of the review-loop contract", () => {
@@ -209,5 +418,9 @@ parityDescribe("230 Phase 6: cross-line skill parity", () => {
         expect(entry[line].length).toBeGreaterThan(0);
       }
     }
+  });
+
+  it("keeps every reference asset a verb-and-link reference on all three lines", () => {
+    expect(collectReferenceViolations()).toEqual([]);
   });
 });
