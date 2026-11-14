@@ -163,7 +163,9 @@ describe("chain — success path", () => {
     // cannot replace the session (only ExtensionCommandContext has newSession).
     const hookCtx = {
       ...stub,
-      pi: { sendUserMessage: (message: string) => dispatched.push(message) },
+      pi: { sendUserMessage: (message: string) => {
+        dispatched.push(message);
+      } },
     };
 
     const result = await continueJobAfterCompleted(hookCtx, harness.config, harness.job);

@@ -19,6 +19,7 @@ import {
 } from "../../core/auto-pipeline/ask-reprompt";
 import { createJobState, writeJobState } from "../../core/auto-pipeline/job-state";
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
+import { ASK_REPROMPT_MERGE_WINDOW_MS } from "../../constants";
 import { makeTestMeta, createMockCtx } from "../helpers";
 import type { SessionMeta } from "../../types";
 
@@ -331,5 +332,88 @@ describe("227 P4: maybeAutoAskReprompt wiring", () => {
 
     expect(sent).toHaveLength(0);
     expect(audits.some((a) => a.event === "auto_ask_reprompt_skipped")).toBe(true);
+  });
+
+  // ─── 232 Phase 2 (D1): only a PROVEN delivery consumes the budget ──────────
+
+  it("no count without delivery: a rejecting send burns no budget", async () => {
+    const meta = autoMeta();
+    const ctx = createMockCtx(meta, {
+      pi: {
+        sendUserMessage: () =>
+          Promise.reject(new Error("Agent is already processing a prompt")),
+      },
+    });
+    const projectRoot = await makeRunningJobRoot();
+
+    await maybeAutoAskReprompt({
+      ctx: ctx as never,
+      config: { stages: {}, projectRoot } as never,
+      before: BEFORE,
+    });
+
+    // The miss is honest (error audit with the host's original reason)…
+    expect(audits.some((a) =>
+      a.event === "auto_ask_reprompt_error"
+      && String(a.message?.reason).includes("Agent is already processing a prompt"),
+    )).toBe(true);
+    // …but the budget is NOT consumed (a later settle still counts 1).
+    expect(meta.autoAskReprompt).toBeUndefined();
+    expect(audits.some((a) => a.event === "auto_ask_reprompt")).toBe(false);
+  });
+
+  it("merge window: a same-visit settle within 1000ms of a proven delivery is merged", async () => {
+    const meta = autoMeta({
+      autoAskReprompt: {
+        stage: "develop",
+        fingerprint: `${STAGE_START}:${VISITS.length}`,
+        count: 1,
+        lastDeliveredAt: Date.now(),
+      },
+    });
+    const sent: string[] = [];
+    const ctx = createMockCtx(meta, {
+      pi: { sendUserMessage: (msg: string) => sent.push(msg) },
+    });
+    const projectRoot = await makeRunningJobRoot();
+
+    await maybeAutoAskReprompt({
+      ctx: ctx as never,
+      config: { stages: {}, projectRoot } as never,
+      before: BEFORE,
+    });
+
+    // Merged: not delivered again, not counted, not misread as exhausted.
+    expect(sent).toHaveLength(0);
+    expect(meta.autoAskReprompt).toMatchObject({ count: 1 });
+    expect(audits.some((a) => a.event === "auto_ask_reprompt_merged")).toBe(true);
+    expect(audits.some((a) => a.event === "auto_ask_reprompt_exhausted")).toBe(false);
+  });
+
+  it("an expired window counts the settle normally", async () => {
+    const meta = autoMeta({
+      autoAskReprompt: {
+        stage: "develop",
+        fingerprint: `${STAGE_START}:${VISITS.length}`,
+        count: 1,
+        lastDeliveredAt: Date.now() - (ASK_REPROMPT_MERGE_WINDOW_MS + 500),
+      },
+    });
+    const sent: string[] = [];
+    const ctx = createMockCtx(meta, {
+      pi: { sendUserMessage: (msg: string) => sent.push(msg) },
+    });
+    const projectRoot = await makeRunningJobRoot();
+
+    await maybeAutoAskReprompt({
+      ctx: ctx as never,
+      config: { stages: {}, projectRoot } as never,
+      before: BEFORE,
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(meta.autoAskReprompt).toMatchObject({ count: 2 });
+    expect(audits.some((a) => a.event === "auto_ask_reprompt")).toBe(true);
+    expect(audits.some((a) => a.event === "auto_ask_reprompt_merged")).toBe(false);
   });
 });

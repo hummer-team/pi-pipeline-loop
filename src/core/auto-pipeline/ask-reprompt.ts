@@ -14,12 +14,12 @@
  */
 
 import type { PipelineConfig, PipelineStage, SessionMeta } from "../../types";
-import { CONFIRM_GATE_REASK_MAX } from "../../constants";
+import { CONFIRM_GATE_REASK_MAX, ASK_REPROMPT_MERGE_WINDOW_MS } from "../../constants";
 import { buildStageSequence } from "../../utils/stage-sequence";
 import { detectSessionRole } from "../session-role";
 import { detectPendingConfirmGate } from "../stage-advancer";
 import { scanActiveSpawnEvidence } from "../../utils/spawn-evidence";
-import { resolveAgentMention } from "../../utils/subagent-rpc";
+import { resolveAgentMention, deliverOwnerMessage } from "../../utils/subagent-rpc";
 import { safeWriteAuditLog } from "../../utils/auditLog";
 import { stopAutoDocOnHardFailure } from "./stop-policy";
 import { readStateForActiveLock } from "./config-overlay";
@@ -81,6 +81,15 @@ export function shouldReprompt(input: {
 
   const fingerprint = `${startedNow}:${visitsNow}`;
   const previous = meta.autoAskReprompt;
+  // 232 Phase 2 (D1): same-visit MERGE WINDOW — a settle arriving within
+  // ASK_REPROMPT_MERGE_WINDOW_MS of the last PROVEN delivery is a duplicate
+  // wake for a sync-void host: neither delivered again nor counted. The
+  // verdict must NOT be `exhausted` (a merge is not a spent budget).
+  const sameVisit = previous !== undefined && previous.fingerprint === fingerprint;
+  if (sameVisit && previous.lastDeliveredAt !== undefined
+    && input.now - previous.lastDeliveredAt < ASK_REPROMPT_MERGE_WINDOW_MS) {
+    return { deliver: false, reason: "merged_window", fingerprint, count: previous.count };
+  }
   const count = previous && previous.fingerprint === fingerprint ? previous.count + 1 : 1;
   if (count > CONFIRM_GATE_REASK_MAX) {
     return { deliver: false, reason: "budget_exhausted", fingerprint, count, exhausted: true };
@@ -163,7 +172,18 @@ export async function maybeAutoAskReprompt(args: {
 
   const decision = shouldReprompt({ meta, before, now: Date.now() });
   if (!decision.deliver) {
-    if (decision.exhausted !== true) return;
+    if (decision.exhausted !== true) {
+      // 232 Phase 2 (D1): a merged duplicate is observable but silent — it
+      // must never be misread as a spent budget (no hard stop from here).
+      if (decision.reason === "merged_window") {
+        await safeWriteAuditLog("auto_ask_reprompt_merged", {
+          pipelineId: meta.pipelineId ?? "",
+          stage: meta.currentStage,
+          count: String(decision.count ?? 0),
+        }, "warn");
+      }
+      return;
+    }
     // 227 review fix (issue 4): a spent budget is only a hard stop for a TRULY
     // silent settle. A turn that dispatched (or still holds) an executor is not
     // an ASK, so the liveness/idle probes must be consulted BEFORE stopping —
@@ -190,30 +210,32 @@ export async function maybeAutoAskReprompt(args: {
   // A live spawn / queued spawn means the turn is not actually idle.
   if (!(await isTurnIdle(config, meta))) return;
 
-  const send = ctx.pi?.sendUserMessage;
-  if (typeof send !== "function") {
-    // Fail-open: the re-prompt channel is optional, but the miss is honest.
+  // 232 Phase 2 (D1): the ONLY delivery verdict lives in
+  // `deliverOwnerMessage` — a rejected Promise (e.g. "Agent is already
+  // processing a prompt") is now an honest, auditable miss that does NOT
+  // consume the budget, instead of a silent unhandled rejection.
+  const delivery = await deliverOwnerMessage(
+    ctx.pi?.sendUserMessage,
+    buildRepromptText(config, meta),
+    { deliverAs: "followUp" },
+  );
+  if (!delivery.delivered) {
     await safeWriteAuditLog("auto_ask_reprompt_error", {
       pipelineId: meta.pipelineId ?? "",
       stage: meta.currentStage,
-      reason: "send_user_message_unavailable",
+      reason: delivery.error ?? "agent_busy",
     }, "error");
-    return;
-  }
-
-  try {
-    send(buildRepromptText(config, meta), { deliverAs: "followUp" });
-  } catch (err) {
-    await safeWriteAuditLog("auto_ask_reprompt_error", {
-      pipelineId: meta.pipelineId ?? "",
-      stage: meta.currentStage,
-      reason: String(err),
-    }, "error");
+    // No updateMeta: an unproven delivery never counts.
     return;
   }
 
   ctx.session.updateMeta({
-    autoAskReprompt: { stage: meta.currentStage, fingerprint: decision.fingerprint, count: decision.count },
+    autoAskReprompt: {
+      stage: meta.currentStage,
+      fingerprint: decision.fingerprint,
+      count: decision.count,
+      lastDeliveredAt: Date.now(),
+    },
   });
   await safeWriteAuditLog("auto_ask_reprompt", {
     pipelineId: meta.pipelineId ?? "",

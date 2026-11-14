@@ -61,7 +61,7 @@ export interface FinalizeCtx {
     updateMeta: (patch: Partial<SessionMeta>) => SessionMeta | undefined;
   };
   ui?: { notify?: (msg: string, type?: "info" | "error" | "warning") => void };
-  pi?: { sendUserMessage?: (msg: string, opts?: Record<string, unknown>) => void };
+  pi?: { sendUserMessage?: (msg: string, opts?: Record<string, unknown>) => void | Promise<void> };
   _ctx?: unknown;
   newSession?: (opts: { withSession: (replaced: unknown) => Promise<void> }) => Promise<unknown>;
 }

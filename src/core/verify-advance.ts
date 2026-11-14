@@ -43,7 +43,7 @@ import {
   serializeStageStats,
   collectRunAggregate,
 } from "./stage-evidence";
-import { spawnStageSubagent, clearAllPendingSpawns } from "../utils/subagent-rpc";
+import { spawnStageSubagent, clearAllPendingSpawns, deliverOwnerMessage } from "../utils/subagent-rpc";
 // Phase 0 (182): dispatch stage executor after choose_stage from frozen menu
 import { buildOnStageChangedCallback } from "../commands/pipeline-start";
 // 219 Phase 5 (Seam A): auto-aware stage visits (loop brake).
@@ -77,7 +77,7 @@ interface VerifyAdvanceCtx {
   };
   ui?: { notify: (msg: string) => void; select?: (message: string, options: string[]) => Promise<string | undefined> };
   /** @internal pi SDK handle for sending wake messages (used by autoAdvanceAfterVerify) */
-  pi?: { sendUserMessage?: (msg: string, opts?: Record<string, unknown>) => void; events?: unknown };
+  pi?: { sendUserMessage?: (msg: string, opts?: Record<string, unknown>) => void | Promise<void>; events?: unknown };
   /** Phase 3 (195_Bug): PipelineConfig for edge classification */
   config: PipelineConfig;
   /**
@@ -1226,28 +1226,30 @@ export async function applyVerifyFail(
   // 148 Phase 4: wake the model to fix verification failures in hook mode.
   // Freeze branches above hand control to the user; only the ordinary fail
   // path wakes the model. Tool mode stays silent (R2-Q1-A).
+  // 232 Phase 2 (D1): the delivery verdict is `deliverOwnerMessage`'s — the
+  // wake is awaited, so a rejected Promise ("Agent is already processing a
+  // prompt") lands in `verify_fail_wake_failed` instead of crashing the TUI
+  // as an unhandled rejection.
   if (method === "rule" && ctx.pi && typeof ctx.pi.sendUserMessage === "function") {
-    try {
-      ctx.pi.sendUserMessage(
-        isEmptyOrParseFailed
-          ? describeEmptyOrInvalidRuleSet(stageName, verifyResult.rulesSource, verifyResult.parseError)
-          : correctiveMessage
-          ? correctiveMessage
-          : `Verification failed for "${stageName}": ${failureSummary}. Fix the issues and re-run verification. Please strictly follow the SKILL output format requirements.`,
-        { deliverAs: "followUp" },
-      );
+    const wakeText = isEmptyOrParseFailed
+      ? describeEmptyOrInvalidRuleSet(stageName, verifyResult.rulesSource, verifyResult.parseError)
+      : correctiveMessage
+      ? correctiveMessage
+      : `Verification failed for "${stageName}": ${failureSummary}. Fix the issues and re-run verification. Please strictly follow the SKILL output format requirements.`;
+    const delivery = await deliverOwnerMessage(ctx.pi.sendUserMessage, wakeText, { deliverAs: "followUp" });
+    if (delivery.delivered) {
       await writeAuditLog("verify_fail_wake", {
         pipelineId: meta.pipelineId,
         stage: stageName,
         method,
         failureCount: String(verifyFailures.length),
       });
-    } catch (err) {
+    } else {
       await writeAuditLog("verify_fail_wake_failed", {
         pipelineId: meta.pipelineId,
         stage: stageName,
-        error: err instanceof Error ? err.message : String(err),
-      });
+        error: delivery.error ?? "agent_busy",
+      }, "error");
     }
   } else if (method === "rule" && correctiveMessage) {
     // Hook path with no pi wake channel: the corrective template would otherwise
