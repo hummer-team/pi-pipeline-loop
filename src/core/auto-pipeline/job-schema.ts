@@ -117,6 +117,11 @@ export interface AutoJobConfig {
   };
   /** Q15: verify attempts allowed before the verify-failure hard stop. */
   verify: { maxAttempts: number };
+  /**
+   * 232 Phase 5 (P1-a): per-reason hard-stop matrix. KEPT defaulted when the
+   * job omits the key — the default IS today's behaviour (always hard-stop).
+   */
+  hardStop: HardStopConfig;
   writePolicy: {
     whitelistMiss: "ask" | "deny" | "allow";
     protectedPath: "deny" | "ask";
@@ -155,58 +160,16 @@ export type AutoJobParseResult =
   | { ok: true; job: AutoJobConfig; hash: string; warnings: string[] }
   | { ok: false; errors: string[] };
 
-const NOT_SUPPORTED_SUFFIX = "— not supported in this version";
+import { asObject, asNonNegativeNumber, applyEnumError, rejectUnknownKeys, NOT_SUPPORTED_SUFFIX, REMOVED_KEY_SUFFIX } from "./job-schema-primitives";
+import { parseHardStop, type HardStopConfig } from "./job-hard-stop";
 
 /** Human-readable default matrix used in warnings (D-13). */
 const CONFIRM_DEFAULTS_LABEL = '{ plan: "auto", review: "auto", "design-review": "smart" }';
-
-/** Error text used for keys removed by 220 (never silently ignored). */
-const REMOVED_KEY_SUFFIX = "— removed in this version";
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function asNonNegativeNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
-}
 
 // ─── Field validators (each returns true = keep, false = error) ──────────────
 
 function isConfirmMode(value: unknown): value is ConfirmMode {
   return value === "auto" || value === "manual" || value === "smart";
-}
-
-function applyEnumError(
-  errors: string[],
-  key: string,
-  validLabel: string,
-  fallback?: string,
-): void {
-  errors.push(
-    `"${key}" is not a supported value (${validLabel})${fallback ? ` ${fallback}` : ""} ${NOT_SUPPORTED_SUFFIX}`,
-  );
-}
-
-/**
- * Reject keys this schema does not implement.
- *
- * The allowlist (not a blocklist) is what makes a 219-era key an error instead
- * of a silent no-op: any key outside `allowed` names itself in the message.
- */
-function rejectUnknownKeys(
-  section: Record<string, unknown>,
-  allowed: readonly string[],
-  prefix: string,
-  errors: string[],
-): void {
-  const allow = new Set(allowed);
-  for (const key of Object.keys(section)) {
-    if (allow.has(key)) continue;
-    errors.push(`"${prefix}${key}" is not a supported job key ${REMOVED_KEY_SUFFIX}`);
-  }
 }
 
 /**
@@ -867,11 +830,15 @@ export function parseAutoJob(yamlText: string, sourcePath: string): AutoJobParse
   const KNOWN_KEYS = new Set([
     "version", "enabled", "tier", "unattended", "docs", "clarify", "confirm", "designReview", "reviewFix",
     "onExhausted", "onExhaustedTarget",
-    "verify", "writePolicy", "freezePolicy", "stopConditions", "defaults", "chain", "audit", "_comment",
+    "verify", "hardStop", "writePolicy", "freezePolicy", "stopConditions", "defaults", "chain", "audit", "_comment",
   ]);
   for (const key of Object.keys(root)) {
     if (!KNOWN_KEYS.has(key)) warnings.push(`Unknown job key "${key}" ignored`);
   }
+
+  // 232 Phase 5: the hard-stop reason matrix. `null` counts into the failure
+  // set (a typo'd reason or an out-of-range budget must fail loudly).
+  const hardStop = parseHardStop(root.hardStop, errors);
 
   if (
     errors.length > 0 ||
@@ -900,6 +867,7 @@ export function parseAutoJob(yamlText: string, sourcePath: string): AutoJobParse
     onExhausted,
     onExhaustedTarget,
     verify: verify!,
+    hardStop: hardStop!,
     writePolicy: writePolicyResult!.policy,
     freezePolicy: freezePolicy!,
     audit,

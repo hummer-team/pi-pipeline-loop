@@ -32,6 +32,7 @@ describe("job-schema delta — default snapshot (220 D7 table)", () => {
     expect({
       tier: job.tier,
       unattended: job.unattended,
+      hardStop: job.hardStop,
       clarify: job.clarify,
       designReview: job.designReview,
       reviewFix: job.reviewFix,
@@ -49,6 +50,8 @@ describe("job-schema delta — default snapshot (220 D7 table)", () => {
       tier: "assisted",
       // 232 Phase 4: default true = suppress the two interactive gates.
       unattended: true,
+      // 232 Phase 5: the defaulted matrix IS today's hard-stop behaviour.
+      hardStop: { defaultAction: "stop", byReason: {} },
       clarify: { strategy: "self-answer", maxRounds: 5, onExhausted: "stop" },
       designReview: { mode: "smart", maxRounds: 3, onFail: "auto-revise" },
       reviewFix: { maxRounds: 6, maxLoopsPerStage: 6 },

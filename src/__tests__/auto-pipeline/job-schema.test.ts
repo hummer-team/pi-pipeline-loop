@@ -236,6 +236,69 @@ describe("job-schema — 232 Phase 4 `unattended` guard", () => {
   });
 });
 
+describe("job-schema — 232 Phase 5 `hardStop` reason matrix", () => {
+  const base = "version: 1\ndocs:\n  list:\n    - doc: docs/a.md\n";
+
+  it("(a) absent hardStop ⇒ the defaulted matrix (today's always-hard-stop behaviour)", () => {
+    const result = parseYaml(base);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.job.hardStop).toEqual({ defaultAction: "stop", byReason: {} });
+  });
+
+  it("(b) a legal retry override parses", () => {
+    const result = parseYaml(
+      `${base}hardStop:\n  byReason:\n    ask_reprompt_exhausted:\n      action: retry\n      budget: 2\n`,
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.job.hardStop.byReason.ask_reprompt_exhausted).toEqual({ action: "retry", budget: 2 });
+    }
+  });
+
+  it("(c) budget 4 exceeds the hard cap of 3 ⇒ error", () => {
+    const result = parseYaml(
+      `${base}hardStop:\n  byReason:\n    ask_reprompt_exhausted:\n      action: retry\n      budget: 4\n`,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.some((e) => e.includes("must be an integer 0..3"))).toBe(true);
+    }
+  });
+
+  it("(d) a typo'd reason ⇒ error listing the legal reasons", () => {
+    const result = parseYaml(
+      `${base}hardStop:\n  byReason:\n    typo_reason:\n      action: retry\n      budget: 1\n`,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.some((e) => e.includes("typo_reason") && e.includes("completion_gate_unsatisfied"))).toBe(true);
+    }
+  });
+
+  it("(e) version stays exactly 1 (the 232 keys add no schema bump)", () => {
+    expect(parseYaml("version: 2\ndocs:\n  list:\n    - doc: docs/a.md\n").ok).toBe(false);
+    expect(parseYaml(`${base}hardStop:\n  byReason: {}\n`).ok).toBe(true);
+  });
+
+  it("hardStop: [] (non-object) ⇒ error", () => {
+    const result = parseYaml(`${base}hardStop: []\n`);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.some((e) => e.includes('"hardStop" must be an object'))).toBe(true);
+    }
+  });
+
+  it("budget 0 / missing budget default to no-retry (stop)", () => {
+    const zero = parseYaml(`${base}hardStop:\n  byReason:\n    ask_reprompt_exhausted:\n      action: retry\n      budget: 0\n`);
+    expect(zero.ok).toBe(true);
+    if (zero.ok) expect(zero.job.hardStop.byReason.ask_reprompt_exhausted).toEqual({ action: "retry", budget: 0 });
+
+    const defaulted = parseYaml(`${base}hardStop:\n  byReason:\n    ask_reprompt_exhausted: {}\n`);
+    expect(defaulted.ok).toBe(true);
+    if (defaulted.ok) expect(defaulted.job.hardStop.byReason.ask_reprompt_exhausted).toEqual({ action: "stop", budget: 0 });
+  });
+});
+
 describe("job-schema — numeric guards", () => {
   const base = "version: 1\ndocs:\n  list:\n    - doc: docs/a.md\n";
 
