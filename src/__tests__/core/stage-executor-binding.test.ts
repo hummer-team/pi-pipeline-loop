@@ -26,10 +26,13 @@ import {
 } from "../../core/stage-executor/run-state";
 import {
   EXECUTOR_BINDING_ENTRY_TYPE,
+  EXECUTOR_SESSION_PROBE_ATTEMPTS,
   narrowStageExecutorBinding,
   readOwnExecutorBinding,
+  recordChildBindingFromRuntimeEvidence,
   recordExecutorBinding,
   resolveExecutorCallerRole,
+  withRuntimeSessionFileEvidenceRetry,
 } from "../../core/stage-executor/runtime-binding";
 import {
   probeAgentSessionEvidence,
@@ -188,15 +191,15 @@ describe("194 Phase 0 C3: registry evidence probe (short-id collisions, missing 
   });
 });
 
-describe("194 Phase 0 C3: own-binding entry recording (JOIN never refreshes identity)", () => {
-  function makeWriter() {
-    const appended: Array<{ customType: string; data: unknown }> = [];
-    return {
-      writer: { appendEntry: (customType: string, data: unknown) => { appended.push({ customType, data }); } },
-      appended,
-    };
-  }
+function makeWriter() {
+  const appended: Array<{ customType: string; data: unknown }> = [];
+  return {
+    writer: { appendEntry: (customType: string, data: unknown) => { appended.push({ customType, data }); } },
+    appended,
+  };
+}
 
+describe("194 Phase 0 C3: own-binding entry recording (JOIN never refreshes identity)", () => {
   it("records the first trusted binding and is idempotent per run", () => {
     const { writer, appended } = makeWriter();
     const first = recordExecutorBinding(writer, BINDING, []);
@@ -427,5 +430,91 @@ describe("194 Phase 0 C3/D4: terminal, budget and wake rules", () => {
     expect(shouldIssueOwnerWake(withDecl())).toBe(true);
     expect(shouldIssueOwnerWake(withDecl({ pendingWakeId: "wake-1" }))).toBe(false);
     expect(shouldIssueOwnerWake(withDecl({ terminalConsumed: true }))).toBe(false);
+  });
+});
+
+// ─── 232 Phase 1 (D0): bounded registry re-probe & JOIN-side second probe ───
+
+describe("bounded re-probe (232 Phase 1, R3-Q1-A)", () => {
+  function makeWaitLog() {
+    const waits: number[] = [];
+    const wait = async (ms: number) => {
+      waits.push(ms);
+    };
+    return { wait, waits };
+  }
+
+  it("hits on the 3rd attempt after two empty probes (evidence written)", async () => {
+    const { wait, waits } = makeWaitLog();
+    const seq = [null, null, "/sessions/child.jsonl"];
+    let calls = 0;
+    const binding = await withRuntimeSessionFileEvidenceRetry({ ...BINDING }, {
+      probe: () => seq[calls++] ?? null,
+      wait,
+    });
+    expect(calls).toBe(3);
+    expect(waits).toEqual([50, 100]);
+    expect(binding.executorSessionFile).toBe("/sessions/child.jsonl");
+    expect(EXECUTOR_SESSION_PROBE_ATTEMPTS).toBe(3);
+  });
+
+  it("returns the original binding unchanged when all 3 probes fail", async () => {
+    const { wait, waits } = makeWaitLog();
+    let calls = 0;
+    const binding = await withRuntimeSessionFileEvidenceRetry({ ...BINDING }, {
+      probe: () => {
+        calls++;
+        return null;
+      },
+      wait,
+    });
+    expect(calls).toBe(3);
+    expect(waits).toEqual([50, 100]);
+    expect(binding).toEqual(BINDING);
+    expect("executorSessionFile" in binding).toBe(false);
+  });
+
+  it("returns immediately once evidence exists (no further probes or waits)", async () => {
+    const { wait, waits } = makeWaitLog();
+    let calls = 0;
+    const binding = await withRuntimeSessionFileEvidenceRetry({ ...BINDING }, {
+      probe: () => {
+        calls++;
+        return "/sessions/child.jsonl";
+      },
+      wait,
+    });
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+    expect(binding.executorSessionFile).toBe("/sessions/child.jsonl");
+  });
+
+  it("JOIN-side second probe: a hit records the binding with the evidence", () => {
+    const { writer, appended } = makeWriter();
+    const res = recordChildBindingFromRuntimeEvidence({
+      writer,
+      entries: [],
+      parentSession: BINDING.ownerSessionFile,
+      ownSessionFile: "/sessions/child.jsonl",
+      currentRun: makeRun(),
+      probe: () => "/sessions/child.jsonl",
+    });
+    expect(res.recorded).toBe(true);
+    expect(appended).toHaveLength(1);
+    expect((appended[0].data as StageExecutorBinding).executorSessionFile).toBe("/sessions/child.jsonl");
+  });
+
+  it("JOIN-side second probe: a mismatching evidence stays unproven (fail-closed)", () => {
+    const { writer, appended } = makeWriter();
+    const res = recordChildBindingFromRuntimeEvidence({
+      writer,
+      entries: [],
+      parentSession: BINDING.ownerSessionFile,
+      ownSessionFile: "/sessions/child.jsonl",
+      currentRun: makeRun(),
+      probe: () => "/sessions/other-child.jsonl",
+    });
+    expect(res).toEqual({ recorded: false, reason: "executor_session_file_unproven" });
+    expect(appended).toHaveLength(0);
   });
 });

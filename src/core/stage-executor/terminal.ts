@@ -42,7 +42,7 @@ import {
   computeResultKey,
   sameBinding,
 } from "./run-state";
-import { withRuntimeSessionFileEvidence } from "./runtime-binding";
+import { withRuntimeSessionFileEvidenceRetry } from "./runtime-binding";
 import type {
   StageExecutorBinding,
   StageExecutorRun,
@@ -208,7 +208,10 @@ export async function issueExecutorRunOnDispatch(
       agentId: identity.agentId,
     };
     // Registry evidence enriches — it never fabricates — the session file.
-    const binding = withRuntimeSessionFileEvidence(baseBinding);
+    // 232 Phase 1 (D0): the evidence probe is now bounded-retried, so a brief
+    // registry lag at spawn time can no longer leave the run permanently
+    // unproven (all-miss still keeps the binding untouched — fail-closed).
+    const binding = await withRuntimeSessionFileEvidenceRetry(baseBinding);
     const run: StageExecutorRun = {
       binding,
       status: "running",

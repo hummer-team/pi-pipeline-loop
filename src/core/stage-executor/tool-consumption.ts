@@ -278,6 +278,29 @@ export async function gateStageToolCall(
     ownBinding,
   });
 
+  // ── caller refusal (byte-identical legacy verdict, shared by both arms) ──
+  const refuseCaller = (refused: "child-stale" | "unknown") => {
+    // Zero verification, budget, declaration, UI and dispatch — the run
+    // stays exactly as persisted.
+    void safeWriteAuditLog("owner_consumption", {
+      action: "caller_refused",
+      role: refused,
+      runId: run.binding.runId,
+      tool: deps.tool,
+    }, "warn");
+    return {
+      kind: "return" as const,
+      result: {
+        success: false,
+        action: "caller_refused",
+        reason: refused === "child-stale" ? "stale_executor_binding" : "caller_identity_unproven",
+        error: refused === "child-stale"
+          ? "This session's recorded executor identity belongs to an earlier run — mutations are refused with zero side effects."
+          : "The caller identity cannot be proven against the current run — mutations are refused with zero side effects.",
+      },
+    };
+  };
+
   switch (role) {
     case "child-current": {
       if (deps.tool === "pipeline_handoff") {
@@ -318,27 +341,36 @@ export async function gateStageToolCall(
       return await registerChildDeclaration(deps, run);
     }
 
-    case "child-stale":
+    case "child-stale": {
+      // R3-Q1-A / R4-Q4-A authorize ONLY the unbound-child evidence state.
+      // A stale binding is a DIFFERENT evidence state — fail closed, unchanged.
+      return refuseCaller("child-stale");
+    }
+
     case "unknown": {
-      // Zero verification, budget, declaration, UI and dispatch — the run
-      // stays exactly as persisted.
-      void safeWriteAuditLog("owner_consumption", {
-        action: "caller_refused",
-        role,
-        runId: run.binding.runId,
-        tool: deps.tool,
-      }, "warn");
-      return {
-        kind: "return",
-        result: {
-          success: false,
-          action: "caller_refused",
-          reason: role === "child-stale" ? "stale_executor_binding" : "caller_identity_unproven",
-          error: role === "child-stale"
-            ? "This session's recorded executor identity belongs to an earlier run — mutations are refused with zero side effects."
-            : "The caller identity cannot be proven against the current run — mutations are refused with zero side effects.",
-        },
-      };
+      // 232 Phase 1 (D0): the soft declaration hangs on the UNBOUND-CHILD arm
+      // ONLY (auto track, non-handoff tool). Zero side effects beyond one
+      // audit line: no meta write, no declaration registration, no
+      // verification/counting/confirm/dispatch (C4/C5 fail-closed unchanged).
+      if (callerIsChild && deps.meta.autoJob !== undefined && deps.tool !== "pipeline_handoff") {
+        void safeWriteAuditLog("executor_binding_unproven", {
+          action: "awaiting_owner",
+          role,
+          runId: run.binding.runId,
+          tool: deps.tool,
+        }, "warn");
+        return {
+          kind: "return",
+          result: {
+            success: true,
+            pending: true,
+            action: "awaiting-owner",
+            reason: "executor_identity_unproven",
+            message: "Completion is recorded by the owner; your declaration is deferred, not rejected. Continue only within your write scope.",
+          },
+        };
+      }
+      return refuseCaller("unknown");
     }
 
     case "owner-current": {

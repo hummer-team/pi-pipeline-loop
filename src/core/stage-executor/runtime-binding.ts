@@ -117,6 +117,42 @@ export function withRuntimeSessionFileEvidence(binding: StageExecutorBinding): S
 }
 
 /**
+ * 232 Phase 1 (D0, R3-Q1-A): bounded re-probe on the DISPATCH side. The
+ * registry can briefly lag the spawn (the child's record is not visible on the
+ * very first probe), which used to permanently strip `executorSessionFile`
+ * from the issued binding and turn the run unproven for its whole life.
+ *
+ * Semantics: at most {@link EXECUTOR_SESSION_PROBE_ATTEMPTS} attempts with
+ * 50ms/100ms intervals; the FIRST unique session file wins (immediate return);
+ * when every attempt fails the ORIGINAL binding is returned unchanged
+ * (fail-closed, still without the field).
+ */
+export const EXECUTOR_SESSION_PROBE_ATTEMPTS = 3;
+
+export async function withRuntimeSessionFileEvidenceRetry(
+  binding: StageExecutorBinding,
+  deps?: {
+    probe?: (agentId: string) => string | null;
+    wait?: (ms: number) => Promise<void>;
+  },
+): Promise<StageExecutorBinding> {
+  const defaultProbe = (agentId: string) => resolveExecutorSessionFileEvidence({ ...binding, agentId });
+  const probe = deps?.probe ?? defaultProbe;
+  const wait = deps?.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (let attempt = 1; attempt <= EXECUTOR_SESSION_PROBE_ATTEMPTS; attempt++) {
+    const sessionFile = probe(binding.agentId);
+    if (sessionFile !== null) {
+      if (sessionFile === binding.executorSessionFile) return binding;
+      return { ...binding, executorSessionFile: sessionFile };
+    }
+    if (attempt < EXECUTOR_SESSION_PROBE_ATTEMPTS) {
+      await wait(attempt === 1 ? 50 : 100);
+    }
+  }
+  return binding;
+}
+
+/**
  * Record the FIRST trusted child-side binding into the child's own session
  * entries. Idempotent by runId: a second call for the same run never appends
  * a second record (JOIN/re-activation must not refresh identity).
@@ -160,6 +196,8 @@ export function recordChildBindingFromRuntimeEvidence(deps: {
   parentSession: string;
   ownSessionFile: string;
   currentRun: StageExecutorRun | undefined;
+  /** 232 Phase 1 (D0): JOIN-side second probe (injectable for tests). */
+  probe?: (agentId: string) => string | null;
 }): { recorded: boolean; reason?: string } {
   const run = deps.currentRun;
   if (!run) return { recorded: false, reason: "no_current_run" };
@@ -169,6 +207,15 @@ export function recordChildBindingFromRuntimeEvidence(deps: {
   if (!deps.ownSessionFile) return { recorded: false, reason: "own_session_file_missing" };
   if (run.binding.executorSessionFile === undefined
     || run.binding.executorSessionFile !== deps.ownSessionFile) {
+    // 232 Phase 1 (D0): ONE bounded second probe before declaring the JOIN
+    // unproven — same fail-closed verdict when the evidence still disagrees.
+    const defaultProbe = (agentId: string) =>
+      resolveExecutorSessionFileEvidence({ ...run.binding, agentId });
+    const probe = deps.probe ?? defaultProbe;
+    const evidence = probe(run.binding.agentId);
+    if (evidence === deps.ownSessionFile) {
+      return recordExecutorBinding(deps.writer, { ...run.binding, executorSessionFile: evidence }, deps.entries);
+    }
     return { recorded: false, reason: "executor_session_file_unproven" };
   }
   return recordExecutorBinding(deps.writer, run.binding, deps.entries);
