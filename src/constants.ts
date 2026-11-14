@@ -192,6 +192,24 @@ export const DEFERRED_SPAWN_POLL_INTERVAL_MS = 5_000;
  */
 export const CONFIRM_GATE_REASK_MAX = 3;
 
+// ─── Auto-job Reprompt Merge Window (232 Phase 0 / D1) ───────────────────────
+
+/**
+ * 232 Phase 2 (D1): owner re-prompts delivered within this window of the last
+ * PROVEN delivery for the SAME stage-visit fingerprint are merged (not counted,
+ * not delivered again) — a sync-void host that silently swallows a prompt must
+ * not burn the budget with back-to-back duplicates.
+ */
+export const ASK_REPROMPT_MERGE_WINDOW_MS = 1000;
+
+/**
+ * 232 Phase 5 (P1): hard upper bound for any per-reason `hardStop.byReason`
+ * retry budget. The job schema rejects a `budget` above this value
+ * ("must be an integer 0..3"), so a misconfigured job cannot become an
+ * unbounded wake-up loop.
+ */
+export const HARD_STOP_RETRY_BUDGET_MAX = 3;
+
 /**
  * Default maximum number of violations before the violation overflow breaker fires.
  * When violations.length >= this value, freezeAndPrompt("violation_overflow") is triggered.

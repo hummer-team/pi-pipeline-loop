@@ -23,7 +23,7 @@ import { resolveAgentMention } from "../../utils/subagent-rpc";
 import { safeWriteAuditLog } from "../../utils/auditLog";
 import { stopAutoDocOnHardFailure } from "./stop-policy";
 import { readStateForActiveLock } from "./config-overlay";
-import type { AutoJobState } from "./job-state";
+import { isAutoDocLive } from "./job-liveness";
 import type { FinalizeCtx } from "./finalize";
 
 /** Persisted budget fingerprint + counter (cleared with the meta period). */
@@ -103,26 +103,12 @@ function buildRepromptText(config: PipelineConfig, meta: SessionMeta): string {
 }
 
 /**
- * 227 review fix (issues 1/2): a settle must never be followed by a "keep
- * going" prompt when the job it belongs to is no longer running — that would
- * restart a stopped document after `finalizeJob` already released the lock and
- * rolled back the overlay.
- *
- * Liveness is judged from the authoritative SIDECAR, not from the settle-time
- * in-process snapshot: an owner settle can begin after the lock was released
- * (crash recovery, another terminal, a resumed session), and `meta.autoJob`
- * survives `finalizeJob`/`handleDocFailure` until the next meta period. The
- * sidecar must exist, be `running`, name the SAME job, and the SAME document
- * index must still be `running`.
+ * 227 review fix (issues 1/2): "is the job this settle belongs to actually
+ * still running?" — the SINGLE predicate now lives in `job-liveness`
+ * (232 Phase 0). No sidecar at all = a session that merely CARRIES an
+ * `autoJob` block (220 INV-1: the human track stays byte-identical); a
+ * sidecar that exists but is not running = a finalized/stopped job.
  */
-function sidecarShowsRunningJob(state: AutoJobState | null, meta: SessionMeta): boolean {
-  if (!state || state.status !== "running") return false;
-  const jobId = meta.autoJob?.jobId;
-  if (!jobId || state.jobId !== jobId) return false;
-  const docIndex = meta.autoJob?.docIndex;
-  if (docIndex !== undefined && state.docIndex !== docIndex) return false;
-  return state.docs[state.docIndex]?.status === "running";
-}
 
 /**
  * 227 review fix (issue 4): "is this turn actually SILENT?" — the gate the
@@ -159,7 +145,7 @@ export async function maybeAutoAskReprompt(args: {
   // re-prompt channel must already be closed.
   if (meta.autoJob) {
     const state = readStateForActiveLock(config.projectRoot);
-    if (!sidecarShowsRunningJob(state, meta)) {
+    if (!isAutoDocLive(state, meta)) {
       // No sidecar at all = a session that merely CARRIES an `autoJob` block
       // (220 INV-1: the human track stays byte-identical) — return silently.
       // A sidecar that exists but is not running = a finalized/stopped job;

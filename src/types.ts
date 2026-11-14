@@ -1232,8 +1232,16 @@ export interface SessionMeta {
   /**
    * 227 Phase 4 (D-3): bounded owner re-prompt budget for a silent
    * (no-advance) settle. Cleared with the meta period (meta-reset).
+   * 232 Phase 2 (D1): `lastDeliveredAt` is stamped ONLY after a proven
+   * delivery — it feeds the 1000ms same-visit merge window.
    */
-  autoAskReprompt?: { stage: PipelineStage; fingerprint: string; count: number };
+  autoAskReprompt?: { stage: PipelineStage; fingerprint: string; count: number; lastDeliveredAt?: number };
+
+  /**
+   * 232 P1: per-DOC accepted hard-stop retries. `fingerprint` = String(docIndex)
+   * so a new document starts a fresh budget (locked R4-Q2-A / R5-Q1-A).
+   */
+  autoHardStop?: { fingerprint: string; counts: Record<string, number> };
 
   /**
    * 219 Phase 6: the interrupt-continuity verdict written by `session_start`

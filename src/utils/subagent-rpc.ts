@@ -460,7 +460,7 @@ export function isSpawnableStage(
  * SDK signature: sendUserMessage(msg, { deliverAs?: "steer" | "followUp" })
  */
 interface PiWithSend {
-  sendUserMessage: (msg: string, opts?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean }) => void;
+  sendUserMessage: (msg: string, opts?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean }) => void | Promise<void>;
 }
 
 /**
@@ -468,6 +468,66 @@ interface PiWithSend {
  */
 function hasSendUserMessage(pi: unknown): pi is PiWithSend {
   return !!pi && typeof (pi as PiWithSend).sendUserMessage === "function";
+}
+
+// ─── Owner delivery channel (232 Phase 0 / R3-Q2-A) ──────────────────────────
+
+/** Outcome of one owner wake-up delivery. `delivered` is proven, never assumed. */
+export interface OwnerDeliveryResult {
+  delivered: boolean;
+  error?: string;
+}
+
+/**
+ * 232 Phase 0: the ONLY "deliver and judge whether it really succeeded"
+ * implementation (ask-reprompt and verify-advance used to ship two private,
+ * never-awaited copies — a rejected Promise became an unhandled rejection and
+ * still burned the reprompt budget).
+ *
+ * Verdict (locked R3-Q2-A):
+ * - `send` is not a function ⇒ `{ delivered: false, error: "send_user_message_unavailable" }`;
+ * - the call returns a thenable ⇒ it MUST be awaited: resolve = success,
+ *   reject ⇒ `{ delivered: false, error }`;
+ * - the call returns `undefined` (sync-void host) ⇒ treated as success.
+ *
+ * The text is opaque (never parsed) and the error string carries the host's
+ * original rejection verbatim when possible.
+ */
+export async function deliverOwnerMessage(
+  send: unknown,
+  text: string,
+  opts?: { deliverAs?: "steer" | "followUp" },
+): Promise<OwnerDeliveryResult> {
+  if (typeof send !== "function") {
+    return { delivered: false, error: "send_user_message_unavailable" };
+  }
+  try {
+    const result = (send as (msg: string, o?: { deliverAs?: "steer" | "followUp" }) => unknown)(text, opts);
+    if (result !== undefined && result !== null && typeof (result as PromiseLike<unknown>).then === "function") {
+      await result;
+    }
+    return { delivered: true };
+  } catch (err) {
+    return { delivered: false, error: String(err) };
+  }
+}
+
+/**
+ * The owner wake-up channel lives at `ctx.pi.sendUserMessage` for EVERY
+ * real entry point (RuntimeCtx.pi, CoordinatorContext.pi, FlowStateCtx.pi).
+ * Anything else (partial test stubs, `{ session, config }` fallbacks) has
+ * no channel — the caller must treat that as "delivery unavailable".
+ *
+ * 232 Phase 0 (Phase 2/6 shared): the ONLY ctx → sender extraction rule.
+ * It never guesses other ctx shapes and never falls back: `ctx` missing /
+ * `pi` missing / non-function ⇒ `undefined`, which callers pass straight to
+ * {@link deliverOwnerMessage} (its `send_user_message_unavailable` verdict).
+ */
+export function readOwnerSender(ctx: unknown): unknown {
+  const pi = typeof ctx === "object" && ctx !== null ? (ctx as { pi?: unknown }).pi : undefined;
+  return typeof pi === "object" && pi !== null
+    ? (pi as { sendUserMessage?: unknown }).sendUserMessage
+    : undefined;
 }
 
 /**

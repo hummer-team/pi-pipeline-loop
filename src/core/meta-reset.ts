@@ -176,6 +176,9 @@ export function buildNewPeriodResetFields(
     continuity: undefined,
     // 227 Phase 4 (D-3): the bounded ASK re-prompt budget is a PER-VISIT fact.
     autoAskReprompt: undefined,
+    // 232 P1: the per-doc hard-stop retry budget is a PER-DOC fact (same
+    // lifecycle as `autoAskReprompt`) — a new period starts a fresh budget.
+    autoHardStop: undefined,
     // 227 Phase 2 (D-7/D-8): cross-session hand-off markers belong to the doc
     // that produced them — a new period must never inherit them.
     autoJobStopPending: undefined,
