@@ -76,7 +76,12 @@ describe("overlay delta — the three 220 mapping rows", () => {
   it("writePolicy.gitModify → protect.gitModify when the job configured it", () => {
     const base = baseJson();
     base.protect = { ...base.protect, gitModify: "block" };
-    const { json, entries } = overlayJobOnJson(base, parseJob(["writePolicy:", "  gitModify: allow"]));
+    // 232 Phase 4: `unattended: false` keeps `ask` an untouched sibling — the
+    // case still pins the field-level merge semantics (no default suppression).
+    const { json, entries } = overlayJobOnJson(
+      base,
+      parseJob(["writePolicy:", "  gitModify: allow", "unattended: false"]),
+    );
     expect(json.protect?.gitModify).toBe("allow");
     expect(entries.map((e) => e.configPath)).toContain("protect.gitModify");
     // The field-level merge keeps the sibling protect keys intact.

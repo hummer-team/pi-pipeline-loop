@@ -111,12 +111,16 @@ describe("config-overlay — overlayJobOnJson (pure)", () => {
     expect(json.audit?.autoDecisions).toBe(false);
 
     // Entries describe exactly the touched paths.
+    // 232 Phase 4: the two `unattended` derived entries (protect.ask=false +
+    // confirmOverflow="terminate") are part of the default job's touched set.
     const paths = entries.map((e) => e.configPath).sort();
     expect(paths).toEqual(
       [
         "audit.autoDecisions",
+        "confirmOverflow",
         "maxLoopCycles",
         "maxLoops",
+        "protect.ask",
         "protect.destructiveCommand",
         "protect.protectedPathPolicy",
         "protect.whitelistAllow",
@@ -137,7 +141,10 @@ describe("config-overlay — overlayJobOnJson (pure)", () => {
       gitModify: "block",
       paths: ["src/protected/**"],
     };
-    const { json } = overlayJobOnJson(base, parseJob());
+    // 232 Phase 4: `unattended: false` keeps `ask` an UNDECLARED key — this
+    // case pins the field-by-field survival semantics; the default-true
+    // suppression of `ask` is asserted by the unattended cases below.
+    const { json } = overlayJobOnJson(base, parseJob(`${JOB_YAML}\nunattended: false`));
     expect(json.protect?.ask).toBe(true);
     expect(json.protect?.allow).toEqual(["docs/keep.md"]);
     expect(json.protect?.gitModify).toBe("block");
@@ -312,6 +319,60 @@ describe("config-overlay — applyOverlay (in place, decision 3 ordering)", () =
     });
     expect(snapshot.jobId).toBe("alpha_loop");
     expect(snapshot.jobPath).toBe("docs/jobs/alpha_loop.yaml");
+  });
+});
+
+// ─── 232 Phase 4: `unattended` — the two interactive-gate suppressions ──────
+
+describe("config-overlay — unattended (232 Phase 4)", () => {
+  it("(a) a default job writes protect.ask=false + confirmOverflow=terminate and the live config sees them", () => {
+    const json = baseJson();
+    const { entries } = overlayJobOnJson(json, parseJob());
+    const askEntry = entries.find((e) => e.configPath === "protect.ask");
+    const overflowEntry = entries.find((e) => e.configPath === "confirmOverflow");
+    expect(askEntry).toMatchObject({ jobKey: "unattended", from: true, to: false });
+    expect(overflowEntry).toMatchObject({ jobKey: "unattended", from: "ask", to: "terminate" });
+
+    // Live config: a load-time hook reads the suppressed values.
+    const live = resolvePipelineConfig(baseJson());
+    applyOverlay(live, baseJson(), { ...parseJob(), jobHash: hashJobBytes(JOB_YAML) });
+    expect(live.protect?.ask).toBe(false);
+    expect((live as unknown as Record<string, unknown>).confirmOverflow).toBe("terminate");
+  });
+
+  it("(b) unattended: false writes NEITHER entry and the config keeps its original values", () => {
+    const json = baseJson();
+    const { json: out, entries } = overlayJobOnJson(json, parseJob(`${JOB_YAML}\nunattended: false`));
+    expect(entries.some((e) => e.configPath === "protect.ask")).toBe(false);
+    expect(entries.some((e) => e.configPath === "confirmOverflow")).toBe(false);
+    expect(out.protect?.ask).toBe(true);
+    expect((out as unknown as Record<string, unknown>).confirmOverflow).toBe("ask");
+  });
+
+  it("(c) apply → restore puts protect.ask / confirmOverflow back to the template values", () => {
+    const json = baseJson();
+    const live = resolvePipelineConfig(json);
+    const snapshot = applyOverlay(live, json, { ...parseJob(), jobHash: hashJobBytes(JOB_YAML) });
+    expect(live.protect?.ask).toBe(false);
+
+    restoreOverlay(live, snapshot);
+    expect(live.protect?.ask).toBe(true);
+    expect((live as unknown as Record<string, unknown>).confirmOverflow).toBe("ask");
+  });
+
+  it("(d) a base WITHOUT protect only gains ask and keeps every other field", () => {
+    const json = baseJson();
+    json.protect = undefined;
+    const { json: out, entries } = overlayJobOnJson(json, parseJob());
+    // `ask` is among the created protect keys and the pre-value was absent.
+    const askEntry = entries.find((e) => e.configPath === "protect.ask");
+    expect(askEntry).toMatchObject({ jobKey: "unattended", from: undefined, to: false });
+    expect(out.protect?.ask).toBe(false);
+    // The created block carries ONLY mapped keys — nothing was invented and
+    // (there being no prior block) nothing could be wiped.
+    expect(Object.keys(out.protect ?? {}).sort()).toEqual(
+      ["destructiveCommand", "ask", "protectedPathPolicy", "whitelistAllow", "whitelistMiss"].sort(),
+    );
   });
 });
 

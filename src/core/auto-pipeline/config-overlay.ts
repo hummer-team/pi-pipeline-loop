@@ -2,8 +2,11 @@
  * @module auto-pipeline/config-overlay
  * 219 Phase 2: job → config overlay + process-level single-instance lock.
  *
- * Facts (frozen in 219_Feat.md 6.4 / plan Phase 2 + 220 Phase 2):
- * - The overlay writes ONLY the mapping-table keys; `freezePolicy` /
+ * Facts (frozen in 219_Feat.md 6.4 / plan Phase 2 + 220 Phase 2 + 232 Phase 4):
+ * - The overlay writes ONLY the mapping-table keys **+ the TWO `unattended`
+ *   derived entries** (`protect.ask=false`, `confirmOverflow="terminate"`,
+ *   232 Phase 4 / R3-Q4-B). An explicit `unattended: false` is the ONLY
+ *   opt-out: it writes NEITHER derived entry. `freezePolicy` /
  *   `designReview.*` / `stopConditions.*` / `clarify.*` / `docs.*` /
  *   `chain.*` / `tier` / `defaults.*` NEVER enter the config (freezePolicy is
  *   structurally incompatible + owned by the 210 provider chain).
@@ -55,6 +58,7 @@ import { resolvePipelineConfig } from "../json-config-loader";
 import { docsDirsOf } from "../../docs-paths";
 import type { AutoJobConfig } from "./job-schema";
 import { parseAutoJob, hashJobBytes } from "./job-schema";
+import { applyUnattendedOverlay } from "./overlay-unattended";
 import type { AutoJobState, OverlayEntry } from "./job-state";
 import { listRunningJobs, readJobState, resolveTrackedJobFile, writeJobState, isValidJobId } from "./job-state";
 import { auditAutoDiagnostic } from "./diagnostics";
@@ -258,7 +262,10 @@ function readConfigPath(source: Record<string, unknown>, configPath: string): un
 // ─── Pure overlay (6.4 mapping table — the ONLY allowed writes) ──────────────
 
 /**
- * Pure: deep-copies `base` and overwrites ONLY the mapping-table keys.
+ * Pure: deep-copies `base` and overwrites ONLY the mapping-table keys plus
+ * the TWO `unattended` derived entries (`protect.ask=false` +
+ * `confirmOverflow="terminate"`; an explicit `unattended: false` opts out and
+ * writes neither — 232 Phase 4).
  * Keys the job never maps (freezePolicy / designReview / stopConditions /
  * clarify / docs / chain / tier / defaults) are left byte-identical; `stages`
  * blocks that do not exist in the base are never invented.
@@ -367,6 +374,15 @@ export function overlayJobOnJson(
       recordSet("writePolicy.destructiveCommand", "protect.destructiveCommand", protect, "destructiveCommand", job.writePolicy.destructiveCommand);
     }
   }
+
+  // 232 Phase 4 (unattended → the TWO interactive-gate suppressions). The
+  // `protect` accessor lazily creates an EMPTY block (field-level merge, never
+  // a whole-block replacement — same pattern as the writePolicy block above).
+  const jsonProtect = (): Record<string, unknown> => {
+    if (json.protect === undefined) json.protect = {} as PipelineJsonConfig["protect"];
+    return asMutableRecord(json.protect) as Record<string, unknown>;
+  };
+  applyUnattendedOverlay(job, jsonView, jsonProtect, recordSet);
 
   // verify.maxAttempts → global verify attempt cap (220 D7 / Q15). Inherit-not-
   // overlay: an unconfigured job keeps the JSON value.

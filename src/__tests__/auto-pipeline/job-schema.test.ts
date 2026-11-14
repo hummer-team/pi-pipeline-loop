@@ -209,6 +209,33 @@ describe("job-schema — enabled / version guards", () => {
   });
 });
 
+describe("job-schema — 232 Phase 4 `unattended` guard", () => {
+  const base = "version: 1\ndocs:\n  list:\n    - doc: docs/a.md\n";
+
+  it("default true when the key is absent", () => {
+    const result = parseYaml(base);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.job.unattended).toBe(true);
+  });
+
+  it("explicit true / false are both accepted verbatim", () => {
+    const on = parseYaml(`${base}unattended: true\n`);
+    expect(on.ok).toBe(true);
+    if (on.ok) expect(on.job.unattended).toBe(true);
+    const off = parseYaml(`${base}unattended: false\n`);
+    expect(off.ok).toBe(true);
+    if (off.ok) expect(off.job.unattended).toBe(false);
+  });
+
+  it("unattended: \"yes\" → ok:false and the error names the key", () => {
+    const result = parseYaml(`${base}unattended: "yes"\n`);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.some((e) => e.includes('"unattended"') && e.includes("must be a boolean"))).toBe(true);
+    }
+  });
+});
+
 describe("job-schema — numeric guards", () => {
   const base = "version: 1\ndocs:\n  list:\n    - doc: docs/a.md\n";
 

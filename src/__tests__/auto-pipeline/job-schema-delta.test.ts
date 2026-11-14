@@ -31,6 +31,7 @@ describe("job-schema delta — default snapshot (220 D7 table)", () => {
     const job = jobOrThrow();
     expect({
       tier: job.tier,
+      unattended: job.unattended,
       clarify: job.clarify,
       designReview: job.designReview,
       reviewFix: job.reviewFix,
@@ -46,6 +47,8 @@ describe("job-schema delta — default snapshot (220 D7 table)", () => {
       configured: job.configured,
     }).toEqual({
       tier: "assisted",
+      // 232 Phase 4: default true = suppress the two interactive gates.
+      unattended: true,
       clarify: { strategy: "self-answer", maxRounds: 5, onExhausted: "stop" },
       designReview: { mode: "smart", maxRounds: 3, onFail: "auto-revise" },
       reviewFix: { maxRounds: 6, maxLoopsPerStage: 6 },

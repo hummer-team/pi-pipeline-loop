@@ -83,6 +83,13 @@ export interface AutoJobConfig {
   enabled: boolean;
   /** 220 C-2: `assisted` forces design-review + full comparison; `rule` does not. */
   tier: AutoJobTier;
+  /**
+   * 232 Phase 4 (R2-Q3-A / R3-Q4-B): default true = suppress the TWO
+   * interactive gates (`protect.ask=false` + `confirmOverflow="terminate"`)
+   * while the job is live; `false` = the overlay writes NEITHER key
+   * (the only opt-out back to fully interactive semantics).
+   */
+  unattended: boolean;
   docs: { list: AutoJobDoc[]; skipCompleted: boolean; onFailure: "stop" | "continue" };
   /** 220 D6: ONE strategy in v1 (self-answer); the removed `mode` is an error. */
   clarify: { strategy: "self-answer"; maxRounds: number; onExhausted: ClarifyOnExhausted };
@@ -517,6 +524,18 @@ export function parseAutoJob(yamlText: string, sourcePath: string): AutoJobParse
     }
   }
 
+  // 232 Phase 4 (R2-Q3-A): `unattended` — default true suppresses the two
+  // interactive gates; a non-boolean is a parse error (a typo must never
+  // silently flip unattended semantics), unlike `enabled`'s warn-and-fail.
+  let unattended = true;
+  if (root.unattended !== undefined) {
+    if (typeof root.unattended === "boolean") {
+      unattended = root.unattended;
+    } else {
+      errors.push('"unattended" must be a boolean');
+    }
+  }
+
   const docs = parseDocsSection(root.docs, errors, warnings);
 
   // tier — C-2: `rule` | `assisted` (manual is not a job value).
@@ -846,7 +865,7 @@ export function parseAutoJob(yamlText: string, sourcePath: string): AutoJobParse
 
   // Unknown top-level keys → warning (known-but-removed keys error above).
   const KNOWN_KEYS = new Set([
-    "version", "enabled", "tier", "docs", "clarify", "confirm", "designReview", "reviewFix",
+    "version", "enabled", "tier", "unattended", "docs", "clarify", "confirm", "designReview", "reviewFix",
     "onExhausted", "onExhaustedTarget",
     "verify", "writePolicy", "freezePolicy", "stopConditions", "defaults", "chain", "audit", "_comment",
   ]);
@@ -872,6 +891,7 @@ export function parseAutoJob(yamlText: string, sourcePath: string): AutoJobParse
     version: 1,
     enabled,
     tier,
+    unattended,
     docs: docs!,
     clarify: clarify!,
     confirm: confirm!,
