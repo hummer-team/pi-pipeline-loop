@@ -25,11 +25,13 @@ import type { AutoJobConfig } from "./job-schema";
 import type { AutoJobState, AutoJobStopReason } from "./job-state";
 import { writeJobState } from "./job-state";
 import { readActiveJobContext, readStateForActiveLock } from "./config-overlay";
+import { isAutoDocLive } from "./job-liveness";
 import { isUnresolvableFreeze } from "./freeze-autopilot";
 import { auditAutoDiagnostic } from "./diagnostics";
 import { safeWriteAuditLog } from "../../utils/auditLog";
 import { detectSessionRole } from "../session-role";
 import type { RuntimeCtx } from "../runtime-ctx";
+import { deliverOwnerMessage, readOwnerSender } from "../../utils/subagent-rpc";
 
 export type HardStopVerdict =
   | { kind: "continue" }
@@ -240,7 +242,7 @@ export async function stopAutoDocOnHardFailure(args: {
    * from `ctx` as before.
    */
   isChild?: boolean;
-}): Promise<"stopped" | "forwarded_to_owner" | "no_auto_context"> {
+}): Promise<"stopped" | "forwarded_to_owner" | "no_auto_context" | "retried"> {
   const { config, meta, reason, auditEvent } = args;
   const verdict: HardStopVerdict = { kind: "hard", stopReason: reason };
   const auditBase: Record<string, string> = {
@@ -250,7 +252,19 @@ export async function stopAutoDocOnHardFailure(args: {
     ...(args.auditExtras ?? {}),
   };
 
-  if (args.isChild ?? isChildContext(args.ctx)) {
+  const isChild = args.isChild ?? isChildContext(args.ctx);
+  if (!isChild) {
+    // 232 Phase 6 (P1-b, R3-Q3-A): the owner gets ONE last wake before the
+    // 227 terminal when the job's `hardStop` matrix authorizes a retry for
+    // this reason. `false` (no rule, dead sidecar, spent budget, delivery
+    // failure, missing channel) falls through to the ORIGINAL terminal path
+    // unchanged — the default never changes behaviour.
+    if (await maybeHardStopRetry({ ctx: args.ctx, config, meta, reason })) {
+      await safeWriteAuditLog(auditEvent, { ...auditBase, result: "retried" }, "warn");
+      return "retried";
+    }
+  }
+  if (isChild) {
     writeStopPending(args.ctx, meta, reason);
     await safeWriteAuditLog(auditEvent, { ...auditBase, result: "forwarded_to_owner" }, "warn");
     return "forwarded_to_owner";
@@ -285,6 +299,152 @@ export async function stopAutoDocOnHardFailure(args: {
   await finalize.finalizeJob(args.ctx as never, config, { stopReason: reason });
   await safeWriteAuditLog(auditEvent, { ...auditBase, result: "stopped" }, "warn");
   return "stopped";
+}
+
+/**
+ * 232 Phase 6 (P1-b): the owner-side "one more wake" before a 227 hard stop.
+ *
+ * Decision order = gate order (each gate returns `false` = keep the terminal):
+ * 1. job context readable (`readActiveJobContext`);
+ * 2. `hardStop.byReason[reason]` authorizes retry with a positive budget
+ *    (the DEFAULT matrix authorizes nothing — today's behaviour);
+ * 3. SIDECAR liveness gate (R4-Q3-A) — `isAutoDocLive`, the shared predicate;
+ * 4. per-DOC budget (R4-Q2-A / R5-Q1-A) — fingerprint = String(docIndex), so a
+ *    new document starts a fresh budget;
+ * 5. channel capability pre-checks — "can deliver AND can book" are proven
+ *    BEFORE the delivery (a wake that cannot be counted must never be sent,
+ *    otherwise the budget silently leaks and the job is woken forever);
+ * 6. delivery through the shared `deliverOwnerMessage` verdict — a failed
+ *    delivery does NOT count (R2-Q4-A: fall straight to the terminal);
+ * 7. reset + book + audit — `autoHardStop.counts[reason] += 1` (per doc), and
+ *    an `ask_reprompt_exhausted` retry also clears the spent ASK budget so a
+ *    fresh visit starts at 0.
+ */
+async function maybeHardStopRetry(args: {
+  ctx: unknown;
+  config: PipelineConfig;
+  meta: SessionMeta;
+  reason: AutoDocFailureStopReason;
+}): Promise<boolean> {
+  const { config, meta, reason } = args;
+  // 1. Job context — no readable job means nothing to wake.
+  const active = readActiveJobContext(config.projectRoot, docsDirsOf(config).jobsDir);
+  if (!active) return false;
+
+  // 2. The reason's rule — default (no hardStop / action "stop" / budget 0) never retries.
+  const rule = active.job.hardStop.byReason[reason];
+  if (!rule || rule.action !== "retry" || rule.budget <= 0) return false;
+
+  // 3. Sidecar gate (R4-Q3-A): the shared four-way liveness predicate.
+  if (!isAutoDocLive(readStateForActiveLock(config.projectRoot), meta)) {
+    await safeWriteAuditLog("auto_hard_stop_retry_skipped", {
+      pipelineId: meta.pipelineId ?? "",
+      stage: meta.currentStage ?? "",
+      reason: "sidecar_not_running",
+    }, "warn");
+    return false;
+  }
+
+  // 4. Per-doc budget (R4-Q2-A / R5-Q1-A): a new docIndex resets the counts.
+  const fingerprint = String(active.state.docIndex);
+  const counts = meta.autoHardStop?.fingerprint === fingerprint ? meta.autoHardStop.counts : {};
+  const used = counts[reason] ?? 0;
+  if (used >= rule.budget) {
+    await safeWriteAuditLog("auto_hard_stop_retry_exhausted", {
+      pipelineId: meta.pipelineId ?? "",
+      stage: meta.currentStage ?? "",
+      reason,
+      used: String(used),
+      budget: String(rule.budget),
+    }, "warn");
+    return false;
+  }
+
+  // 5. Channel capability pre-checks — prove "can deliver AND can book" first.
+  const sender = readOwnerSender(args.ctx);
+  const session = asStopCtx(args.ctx).session;
+  if (typeof sender !== "function") {
+    await safeWriteAuditLog("auto_hard_stop_retry_delivery_failed", {
+      pipelineId: meta.pipelineId ?? "",
+      stage: meta.currentStage ?? "",
+      reason,
+      error: "send_user_message_unavailable",
+    }, "error");
+    return false;
+  }
+  if (!session?.updateMeta) {
+    await safeWriteAuditLog("auto_hard_stop_retry_delivery_failed", {
+      pipelineId: meta.pipelineId ?? "",
+      stage: meta.currentStage ?? "",
+      reason,
+      error: "meta_unavailable",
+    }, "error");
+    return false;
+  }
+
+  // 6. Deliver — a rejected/absent delivery is NOT counted (R2-Q4-A).
+  const delivery = await deliverOwnerMessage(sender, hardStopRetryText(reason, meta), { deliverAs: "followUp" });
+  if (!delivery.delivered) {
+    await safeWriteAuditLog("auto_hard_stop_retry_delivery_failed", {
+      pipelineId: meta.pipelineId ?? "",
+      stage: meta.currentStage ?? "",
+      reason,
+      error: delivery.error ?? "agent_busy",
+    }, "error");
+    return false;
+  }
+
+  // 7. Reset + book + audit. `ask_reprompt_exhausted` also clears the spent
+  // ASK budget so the woken owner starts a fresh stage visit at 0.
+  session.updateMeta({
+    autoHardStop: { fingerprint, counts: { ...counts, [reason]: used + 1 } },
+    ...(reason === "ask_reprompt_exhausted" ? { autoAskReprompt: undefined } : {}),
+  });
+  await safeWriteAuditLog("auto_hard_stop_retry", {
+    pipelineId: meta.pipelineId ?? "",
+    stage: meta.currentStage ?? "",
+    reason,
+    attempt: String(used + 1),
+    budget: String(rule.budget),
+    docIndex: String(active.state.docIndex),
+  });
+  return true;
+}
+
+/**
+ * The retry wake copy. Opaque to every consumer (the contract is structural):
+ * the text MUST tell the model that the job is still running, that it is the
+ * OWNER, that it must continue from the CURRENT stage's evidence, and that
+ * nobody will answer a question.
+ */
+function hardStopRetryText(reason: AutoDocFailureStopReason, meta: SessionMeta): string {
+  const base = [
+    `Auto job "${meta.autoJob?.jobId ?? "unknown"}" hit the hard-stop reason "${reason}".`,
+    "The job is still running and you are the OWNER — nobody will answer a question in this unattended run.",
+    "Continue from the evidence of the current stage: decide autonomously and record the decision in the stage deliverable; do not ask.",
+  ];
+  switch (reason) {
+    case "design_review_entry_failed":
+      return [
+        ...base,
+        "Re-enter the design review only through a verified, non-interactive entry path; if the entry cannot be authorized from evidence, stop-and-report.",
+      ].join("\n");
+    case "design_review_manual_fail":
+      return [
+        ...base,
+        "The design review reported a manual FAIL: apply the configured onFail decision from the evidence instead of waiting for a human.",
+      ].join("\n");
+    case "ask_reprompt_exhausted":
+      return [
+        ...base,
+        "The bounded re-prompt budget was exhausted because every settle was silent: on this settle either advance or stop-and-report.",
+      ].join("\n");
+    case "completion_gate_unsatisfied":
+      return [
+        ...base,
+        "The completion gate is unsatisfied: gather the missing evidence and re-run the gate instead of asking.",
+      ].join("\n");
+  }
 }
 
 /** Minimal structural view of the session adapter inside `ctx: unknown`. */

@@ -113,10 +113,15 @@ function buildRoleCtxForGate(ctx: FlowStateCtx): RuntimeCtx {
   // SAFETY: FlowStateCtx contains a subset of RuntimeCtx fields (_ctx, ui, session).
   // This cast is safe because we only use role-detection APIs that don't access
   // other RuntimeCtx properties (toolCall, etc.). Verified by session-role.ts contract.
+  // 232 Phase 6 (P1-c): `pi` is forwarded too — `FlowStateCtx.pi` is documented
+  // as structurally compatible with `RuntimeCtx.pi`, and dropping it made the
+  // `skip` / `advance → completed` gate paths' `completion_gate_unsatisfied`
+  // retry permanently unreachable (no delivery channel ⇒ always `stopped`).
   return {
     _ctx: ctx._ctx,
     ui: ctx.ui,
-    session: ctx.session
+    session: ctx.session,
+    ...(ctx.pi !== undefined ? { pi: ctx.pi } : {})
   } as unknown as RuntimeCtx;
 }
 

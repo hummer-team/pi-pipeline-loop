@@ -274,7 +274,9 @@ export async function enforceCompletionGate(
     };
   }
 
-  await stopAutoDocOnHardFailure({
+  // 232 Phase 6: the stop result chooses the copy — a retry WOKE the job, so
+  // telling the user "was stopped" would contradict the actual state.
+  const stopResult = await stopAutoDocOnHardFailure({
     ctx: input.runtimeCtx ?? { session: input.session, config: input.config },
     config: input.config,
     meta: input.meta,
@@ -282,8 +284,11 @@ export async function enforceCompletionGate(
     auditEvent: "completion_gate_blocked",
     auditExtras: { code, detail },
   });
+  const stoppedMessage = stopResult === "retried"
+    ? "The auto job was woken once more — continue with corrected evidence."
+    : "The auto job was stopped.";
   return {
     allowed: false,
-    message: `Pipeline cannot complete: ${code} — ${detail} The auto job was stopped.`,
+    message: `Pipeline cannot complete: ${code} — ${detail} ${stoppedMessage}`,
   };
 }
