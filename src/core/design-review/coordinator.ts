@@ -141,6 +141,7 @@ import { shouldEmitWithinWindow } from "../../utils/audit-throttle";
 import { resolveAutoHumanFallback, applyAutoHumanFallback } from "./auto-human-fallback";
 // 227 Phase 2: the job onFail policy is read through the ONE active-job reader.
 import { readActiveJobContext } from "../auto-pipeline/config-overlay";
+import { readAutoDocLive } from "../auto-pipeline/job-liveness";
 import {
   parseIssuesSection,
   parseIssueLedgerSection,
@@ -764,9 +765,12 @@ async function handleReviewRunning(
     // 227 Phase 2 (D-14): an auto job has nobody to answer the menu. `manual`
     // always stops; a smart FAIL follows the job's `onFail`; the human track
     // keeps the existing menu verbatim (`null`).
+    // 232 Phase 3 (D3): the auto routing is gated on ONE real-time sidecar
+    // read — a stale auto context (no sidecar / not running) degrades to the
+    // human track's menu instead of the silent no_auto_context stop.
     const onFail = readActiveJobContext(ctx.config.projectRoot, docsDirsOf(ctx.config).jobsDir)
       ?.job.designReview.onFail ?? "auto-revise";
-    const fallback = resolveAutoHumanFallback(meta, mode, onFail);
+    const fallback = resolveAutoHumanFallback(meta, mode, onFail, readAutoDocLive(ctx.config, meta));
     if (fallback === "stop") return await applyAutoHumanFallback(ctx, meta, "stop");
     if (fallback === "revise-plan") {
       return await handleFail(ctx, meta, drState, outcome.reportHash, reportPath, outcome.issues);

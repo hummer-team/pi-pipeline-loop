@@ -1,6 +1,9 @@
 /**
- * 227 Phase 2 (D-14): in an auto job `request-human` is never a menu.
+ * 227 Phase 2 (D-14) + 232 Phase 3 (D3): in an auto job `request-human` is
+ * never a menu — and it is only an AUTO decision at all while the job is
+ * actually LIVE on the sidecar.
  *
+ * 227 matrix (live = true):
  * | mode   | onFail      | decision      |
  * |--------|-------------|---------------|
  * | manual | any         | stop          |
@@ -8,12 +11,20 @@
  * | smart  | auto-revise | revise-plan   |
  * | auto   | n/a         | revise-plan   |
  * | human  | any         | null (menu)   |
+ *
+ * 232 D3 gate (the `live` argument, computed by the caller as
+ * `isAutoDocLive(readStateForActiveLock(...), meta)`): a stale auto context —
+ * no sidecar, a non-`running` status, a jobId/docIndex mismatch, or a doc that
+ * is no longer `running` — degrades to the human track (`null` ⇒ menu).
  */
 import { describe, it, expect } from "bun:test";
 import {
   resolveAutoHumanFallback,
   applyAutoHumanFallback,
 } from "../../core/design-review/auto-human-fallback";
+import { isAutoDocLive } from "../../core/auto-pipeline/job-liveness";
+import { createJobState } from "../../core/auto-pipeline/job-state";
+import type { AutoJobState } from "../../core/auto-pipeline/job-state";
 import { makeTestMeta } from "../helpers";
 import type { SessionMeta } from "../../types";
 
@@ -23,24 +34,74 @@ const autoMeta = (): SessionMeta =>
     autoJob: { jobId: "fallback_loop", jobPath: "docs/jobs/fallback_loop.yaml", docIndex: 0, totalDocs: 1 },
   });
 
-describe("227 P2: resolveAutoHumanFallback matrix", () => {
+/** An in-memory RUNNING sidecar whose four-way match holds for autoMeta(). */
+function runningState(overrides?: { jobId?: string; docIndex?: number; docStatus?: "running" | "failed" | "completed"; status?: AutoJobState["status"] }): AutoJobState {
+  const state = createJobState({
+    jobId: overrides?.jobId ?? "fallback_loop",
+    jobPath: "docs/jobs/fallback_loop.yaml",
+    jobHash: "hash",
+    docs: [{ doc: "docs/design/232_Bug.md" }],
+  });
+  state.status = overrides?.status ?? "running";
+  state.docIndex = overrides?.docIndex ?? 0;
+  state.docs[0]!.status = overrides?.docStatus ?? "running";
+  return state;
+}
+
+describe("227 P2: resolveAutoHumanFallback matrix (live sidecar)", () => {
   it("human track never rewrites the menu", () => {
-    expect(resolveAutoHumanFallback(makeTestMeta(), "manual", "auto-revise")).toBeNull();
-    expect(resolveAutoHumanFallback(makeTestMeta(), "smart", "stop")).toBeNull();
+    expect(resolveAutoHumanFallback(makeTestMeta(), "manual", "auto-revise", true)).toBeNull();
+    expect(resolveAutoHumanFallback(makeTestMeta(), "smart", "stop", true)).toBeNull();
   });
 
   it("auto job + manual ⇒ stop-and-report (onFail never rewrites)", () => {
-    expect(resolveAutoHumanFallback(autoMeta(), "manual", "auto-revise")).toBe("stop");
-    expect(resolveAutoHumanFallback(autoMeta(), "manual", "stop")).toBe("stop");
+    expect(resolveAutoHumanFallback(autoMeta(), "manual", "auto-revise", true)).toBe("stop");
+    expect(resolveAutoHumanFallback(autoMeta(), "manual", "stop", true)).toBe("stop");
   });
 
   it("auto job + smart ⇒ onFail decides", () => {
-    expect(resolveAutoHumanFallback(autoMeta(), "smart", "stop")).toBe("stop");
-    expect(resolveAutoHumanFallback(autoMeta(), "smart", "auto-revise")).toBe("revise-plan");
+    expect(resolveAutoHumanFallback(autoMeta(), "smart", "stop", true)).toBe("stop");
+    expect(resolveAutoHumanFallback(autoMeta(), "smart", "auto-revise", true)).toBe("revise-plan");
   });
 
   it("auto mode never stops on a human request (revise-plan default)", () => {
-    expect(resolveAutoHumanFallback(autoMeta(), "auto", "auto-revise")).toBe("revise-plan");
+    expect(resolveAutoHumanFallback(autoMeta(), "auto", "auto-revise", true)).toBe("revise-plan");
+  });
+});
+
+describe("232 Phase 3 D3: sidecar liveness gate on request-human routing", () => {
+  it("stale sidecar degrades to the human menu: autoJob + sidecar status=failed ⇒ null", () => {
+    const live = isAutoDocLive(runningState({ status: "failed", docStatus: "failed" }), autoMeta());
+    expect(live).toBe(false);
+    expect(resolveAutoHumanFallback(autoMeta(), "smart", "stop", live)).toBeNull();
+    expect(resolveAutoHumanFallback(autoMeta(), "manual", "auto-revise", live)).toBeNull();
+  });
+
+  it("truth table: every non-running sidecar shape degrades to null", () => {
+    // No sidecar at all.
+    expect(resolveAutoHumanFallback(autoMeta(), "manual", "auto-revise", isAutoDocLive(null, autoMeta()))).toBeNull();
+    // jobId mismatch.
+    expect(resolveAutoHumanFallback(
+      autoMeta(), "manual", "auto-revise", isAutoDocLive(runningState({ jobId: "other_job" }), autoMeta()),
+    )).toBeNull();
+    // docIndex mismatch.
+    expect(resolveAutoHumanFallback(
+      autoMeta(), "manual", "auto-revise", isAutoDocLive(runningState({ docIndex: 1 }), autoMeta()),
+    )).toBeNull();
+    // The current doc is no longer running.
+    expect(resolveAutoHumanFallback(
+      autoMeta(), "manual", "auto-revise", isAutoDocLive(runningState({ docStatus: "completed" }), autoMeta()),
+    )).toBeNull();
+    // A running sidecar WITHOUT meta.autoJob stays the human track too.
+    expect(resolveAutoHumanFallback(makeTestMeta(), "manual", "auto-revise", true)).toBeNull();
+  });
+
+  it("a LIVE sidecar keeps the 227 routing verbatim", () => {
+    const live = isAutoDocLive(runningState(), autoMeta());
+    expect(live).toBe(true);
+    expect(resolveAutoHumanFallback(autoMeta(), "manual", "auto-revise", live)).toBe("stop");
+    expect(resolveAutoHumanFallback(autoMeta(), "smart", "stop", live)).toBe("stop");
+    expect(resolveAutoHumanFallback(autoMeta(), "smart", "auto-revise", live)).toBe("revise-plan");
   });
 });
 

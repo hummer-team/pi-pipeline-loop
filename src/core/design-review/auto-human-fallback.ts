@@ -2,7 +2,15 @@
  * @module design-review/auto-human-fallback
  * 227 Phase 2 (D-14): in an auto job, `request-human` is never a menu.
  *
- * The FAIL matrix:
+ * 232 Phase 3 (D3): the auto routing is GATED on real-time sidecar liveness —
+ * `live = isAutoDocLive(readStateForActiveLock(...), meta)`. Both "no sidecar
+ * at all" and "a sidecar that exists but is not running" produce `false`, and
+ * both mean "this session must NOT be treated as the auto track": the caller
+ * degrades to the human track's existing menu instead of silently spinning in
+ * a no_auto_context loop (`design_review_manual_fail → stopAutoDocOnHardFailure
+ * → no_auto_context`).
+ *
+ * The FAIL matrix (only when `live === true`):
  * - `manual` (auto job) ⇒ `stop` — stop-and-report; `onFail` never rewrites it
  *   (there is nobody to answer a menu under unattended execution);
  * - `smart` + `request-human` ⇒ `onFail` decides (`auto-revise` → plan revision,
@@ -22,8 +30,10 @@ export function resolveAutoHumanFallback(
   meta: SessionMeta,
   mode: ConfirmMode,
   onFail: DesignReviewOnFail,
+  live: boolean,
 ): "revise-plan" | "stop" | null {
   if (!meta.autoJob) return null; // human track: existing menu
+  if (!live) return null; // 232 D3: stale auto context ⇒ degrade to the menu
   if (mode === "manual") return "stop"; // manual ⇒ stop-and-report, onFail never rewrites
   return onFail === "stop" ? "stop" : "revise-plan";
 }
