@@ -234,8 +234,9 @@ export function readJobFile(
 }
 
 /**
- * Meta fields the auto runner writes AFTER `startNewPipeline` (buildStartMeta
- * overwrites anything written earlier).
+ * Meta fields the auto runner folds into the SAME meta commit as the doc
+ * start / pointer resume (233 Phase 3, §2.1: the entry freeze predicate reads
+ * committed meta pre-dispatch — a post-start backfill would be too late).
  */
 export function buildAutoJobMeta(input: {
   jobId: string;

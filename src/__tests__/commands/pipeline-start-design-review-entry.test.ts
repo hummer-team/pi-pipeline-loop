@@ -39,7 +39,8 @@ import {
 import { clearAllDecisionTimers } from "../../core/flow-state";
 import { clearStageWatchdog } from "../../core/stage-watchdog";
 import { matchCommitExpectation } from "../../core/session-state";
-import type { MetaCommitExpectation, ReliableMetaCommitResult } from "../../types";
+import type { MetaCommitExpectation } from "../../core/session-state";
+import type { ReliableMetaCommitResult } from "../../types";
 import { makeTestConfig, makeTestMeta, auditLogFileFor } from "../helpers";
 import { getFlowState } from "../../core/flow-state";
 import type { PipelineConfig, SessionMeta } from "../../types";

@@ -1445,17 +1445,25 @@ export async function startNewPipeline(
         error: `${startEntryAuth.message} ${PLAN_START_GUIDANCE}`,
       };
     }
-    // Fold the entry patch (domain, or the child's deferred marker) and the
-    // caller's auto budget INTO the start patch — never a second write (§2.1
-    // contract 1). The reset contract inside `buildStartMeta` stays untouched.
+    // Fold the entry patch (domain, or the child's deferred marker) INTO the
+    // start patch — never a second write (§2.1 contract 1). The reset contract
+    // inside `buildStartMeta` stays untouched.
     const entryPatch = designReviewEntryPatch(startEntryAuth, newMeta);
-    if (Object.keys(entryPatch).length > 0 || entryAuth?.autoJob !== undefined) {
-      newMeta = {
-        ...newMeta,
-        ...entryPatch,
-        ...(entryAuth?.autoJob !== undefined ? { autoJob: entryAuth.autoJob } : {}),
-      };
+    if (Object.keys(entryPatch).length > 0) {
+      newMeta = { ...newMeta, ...entryPatch };
     }
+  }
+  // §2.1: the auto budget rides the SAME commit on EVERY start stage (the
+  // runner derives it before the start; the freeze predicate only reads it on
+  // design-review, but `autoJob` absence is "budget does not exist" — stamp it
+  // whenever the runner supplied one, including 0).
+  // The clarify LAUNCH decision below keeps reading the PRE-budget snapshot:
+  // the 223 D-8 branch (`autoJob present ⇒ advance in place / absent ⇒ defer
+  // to the runner's own advance`) is pinned to the runner's first-start
+  // semantics — the budget being in the same commit must not flip it.
+  const preBudgetMeta = newMeta;
+  if (entryAuth?.autoJob !== undefined) {
+    newMeta = { ...newMeta, autoJob: entryAuth.autoJob };
   }
 
   const startCarriesEntry = startEntryAuth !== undefined;
@@ -1575,7 +1583,7 @@ export async function startNewPipeline(
     // resets `meta.autoJob`, so the in-place advance branch of
     // `applyAutoClarifyPlan` can never fire here. The only host that advances is
     // `dispatchAfterResume`, which reads the fresh session meta itself.
-    const launched = await maybeAutoLaunchClarify(ctx, config, ui, newMeta, docFile, forwardArgs);
+    const launched = await maybeAutoLaunchClarify(ctx, config, ui, preBudgetMeta, docFile, forwardArgs);
     clarifyAdvancePending = launched?.confirmAdvancePending === true;
     clarifyBlockedReason = launched?.blockedReason;
   }

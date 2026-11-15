@@ -59,6 +59,12 @@ import { NEW_COMMIT_RE } from "../core/naming/doc-naming";
 // 220 D5: start-stage resolution + the evidence gate in front of every start.
 import { derivePlanDocPath, checkStartStageEvidence } from "../core/auto-pipeline/start-stage-evidence";
 import { resolveStartStage } from "../core/auto-pipeline/resolve-start-stage";
+// 233 Phase 3 (D12/D14): the ONE derivation point for the inherited review
+// budget — the start stamp and the restart preflight share it.
+import {
+  collectDiskReviewRounds,
+  deriveInheritedReviewRounds,
+} from "../core/auto-pipeline/review-round-derivation";
 import { planDocHasConfirmMarker } from "../core/verify-path-resolver";
 // 224 Phase 1: the auto track dispatches the start-stage executor itself (F1).
 import { dispatchAfterResume } from "./pipeline-start";
@@ -882,26 +888,24 @@ async function startPendingDoc(input: {
     return failDoc(input, target.index, "start_stage_unexecutable");
   }
 
-  const started = await startNewPipeline(ctx, config, ui, target.doc.doc, stage, undefined, undefined, "auto_job", {
-    // 233 Phase 2 (D8/F2): `buildStartMeta` clears `meta.autoJob`, so the start
-    // point CANNOT read the job id from meta — the runner passes it explicitly
-    // and the gate's auto channel stays reachable (never `tui_unavailable`).
-    // The derived budget rides the same commit from Phase 3 (§2.1).
-    autoJobId: jobId,
+  // 233 Phase 3 (R3/D9/D12): the inherited design-review budget is the DISK
+  // FLOOR — `max(sidecar counter, on-disk report max round)` — evaluated
+  // BEFORE the start so it can ride the SAME meta commit as the start itself
+  // (§2.1: the entry freeze predicate reads committed meta, pre-dispatch).
+  // A rebuilt sidecar zeroes the counter; the on-disk reports are the only
+  // unfalsifiable record of what this document already reviewed.
+  const inheritedDocKey = state.docs[target.index]?.doc ?? String(target.index);
+  const inheritedDesignReviewRounds = deriveInheritedReviewRounds({
+    sidecarCounter: state.counters.designReviewRounds?.[inheritedDocKey],
+    diskRounds: derivedPlan !== null ? collectDiskReviewRounds(config, derivedPlan) : [],
   });
-  if (!started.success) {
-    return failDoc(input, target.index, started.error ?? "start_failed");
-  }
 
-  // M2: written AFTER startNewPipeline — buildStartMeta's updateMeta(newMeta)
-  // would otherwise erase it.
-  // the design-review round budget is INHERITED
-  // from the sidecar of the SAME doc (sidecar lifetime = budget lifetime in
-  // the one auto job; a new job starts a fresh sidecar ⇒ a fresh budget).
-  const inheritedDocKey =
-    state.docs[target.index]?.doc ?? String(target.index);
-  const inheritedDesignReviewRounds = state.counters.designReviewRounds?.[inheritedDocKey] ?? 0;
-  ctx.session?.updateMeta?.({
+  const started = await startNewPipeline(ctx, config, ui, target.doc.doc, stage, undefined, undefined, "auto_job", {
+    // 233 Phase 2/3 (D8/F2/D12): `buildStartMeta` clears `meta.autoJob`, so the
+    // start point CANNOT read the job id or the budget from meta — the runner
+    // passes BOTH explicitly and they enter meta in the ONE start commit
+    // (never a post-start backfill; §2.1 contract 1).
+    autoJobId: jobId,
     autoJob: buildAutoJobMeta({
       jobId,
       jobPath: state.jobPath,
@@ -913,6 +917,9 @@ async function startPendingDoc(input: {
       inheritedLastCountedDesignReviewRound: inheritedDesignReviewRounds,
     }),
   });
+  if (!started.success) {
+    return failDoc(input, target.index, started.error ?? "start_failed");
+  }
 
   // 226 review #1 (High): the startup clarify round — and its failure
   // accounting — writes the sidecar DURING `startNewPipeline`
