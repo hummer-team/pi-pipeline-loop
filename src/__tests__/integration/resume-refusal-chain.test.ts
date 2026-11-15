@@ -112,7 +112,6 @@ async function buildScene(maxRounds: number): Promise<string> {
     ...base,
     status: "failed",
     stopReason: "session_fail",
-    finalizeKey: `${JOB_ID}:0:failed`,
     docs: [
       {
         ...base.docs[0]!,
@@ -120,10 +119,11 @@ async function buildScene(maxRounds: number): Promise<string> {
         failReason: "session_quit",
         pipelineId: POINTER_ID,
         lastStage: "review",
+        finalizeKey: `${JOB_ID}:0:failed`,
       },
     ],
     counters: { ...base.counters, designReviewRounds: {} },
-  } as never);
+  });
   // Config: the shipped template, verify blocks stripped (transaction scope).
   const template = JSON.parse(
     fsSync.readFileSync(
@@ -239,15 +239,12 @@ describe("233 Phase 6 — the refusal-then-config chain", () => {
     // 派生起点 = clarify（预检的可达性前提成立）。
     const facts = (await import("../../core/auto-pipeline/restart-preflight"))
       .collectRestartPreflightFacts;
-    const preflightFacts = await facts(
-      config,
-      (await import("../../core/auto-pipeline/job-schema")).parseAutoJob(
-        jobYaml(3),
-        jobPath,
-      ).job as never,
-      jobYaml(3),
-      state0.docs,
-    );
+    const { parseAutoJob } = await import("../../core/auto-pipeline/job-schema");
+    const parsedJob = parseAutoJob(jobYaml(3), jobPath);
+    if (!parsedJob.ok) {
+      throw new Error(`job yaml failed to parse: ${parsedJob.errors.join("; ")}`);
+    }
+    const preflightFacts = await facts(config, parsedJob.job, jobYaml(3), state0.docs);
     expect(preflightFacts.derivedStartStage).toBe("clarify");
     expect(preflightFacts.derivedConsumedRounds).toBe(5);
 
@@ -302,7 +299,7 @@ describe("233 Phase 6 — the refusal-then-config chain", () => {
     // sidecar untouched: status / finalizeKey / doc status all intact.
     const afterStep2 = readJobState(ROOT, JOB_ID)!;
     expect(afterStep2.status).toBe("failed");
-    expect(afterStep2.finalizeKey).toBe(`${JOB_ID}:0:failed`);
+    expect(afterStep2.docs[0]!.finalizeKey).toBe(`${JOB_ID}:0:failed`);
     expect(afterStep2.docs[0]!.status).toBe("failed");
     expect(
       await fsp.readFile(path.join(ROOT, ".pi", "auto_pipeline", JOB_ID, "state.json")),
@@ -334,7 +331,7 @@ describe("233 Phase 6 — the refusal-then-config chain", () => {
     const rebuilt = readJobState(ROOT, JOB_ID)!;
     expect(rebuilt.jobHash).toBe(hashJobBytes(jobYaml(6)));
     expect(rebuilt.status).toBe("running");
-    expect(rebuilt.finalizeKey).toBeUndefined();
+    expect(rebuilt.docs[0]!.finalizeKey).toBeUndefined();
     expect(rebuilt.counters.designReviewRounds).toEqual({});
     // The rebuild reset the docs to pending; the chained start then advanced
     // doc 0 to running under a NEW pipelineId (the old pointer is gone).
