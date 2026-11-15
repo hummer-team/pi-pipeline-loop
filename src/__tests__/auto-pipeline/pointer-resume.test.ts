@@ -5,7 +5,9 @@
  * Cases (plan §Phase 4 pointer-resume 单元测试目标):
  * 1. resumable pointer run ⇒ resumePipeline 1, startNewPipeline 0,
  *    `pipeline_resumed{reason:"pipeline_resume_auto"}`, the three sidecar
- *    bookkeeping facts, and the budget riding the SAME resume commit;
+ *    bookkeeping facts, and the budget riding the SAME resume commit
+ *    (`buildAutoJobMeta` called exactly once; `autoJob` appears in NO other
+ *    `updateMeta` patch — CR-1-2, Plan Phase 4 pointer-resume unit-test goal 1);
  * 2. idempotence: a second run finds the running doc (read-only refusal);
  * 3. pointer run `completed` ⇒ `pointer_run_not_resumable:stage_not_resumable`,
  *    no rebuild;
@@ -31,6 +33,7 @@ import * as pipelineStartReal from "../../commands/pipeline-start";
 import * as introspectReal from "../../utils/subagents-introspect";
 import * as overlayReal from "../../core/auto-pipeline/config-overlay";
 import * as coordinatorReal from "../../core/design-review/coordinator";
+import * as pipelineAutoMenuReal from "../../commands/pipeline-auto-menu";
 import type { CoordinatorContext, CoordinatorResult } from "../../core/design-review/coordinator";
 import { startAutoJob } from "../../commands/pipeline-auto";
 import { resolvePipelineConfig } from "../../core/json-config-loader";
@@ -58,8 +61,10 @@ const REAL_START_NEW = pipelineStartReal.startNewPipeline;
 const REAL_PROBE = introspectReal.probeAgentState;
 const REAL_ACTIVE_JOB_ID = overlayReal.getActiveJobId;
 const REAL_COORDINATOR = coordinatorReal.coordinateDesignReview;
+const REAL_BUILD_AUTO_JOB_META = pipelineAutoMenuReal.buildAutoJobMeta;
 
 let startNewCalls = 0;
+let buildAutoJobMetaCalls = 0;
 let captureStartOnly: boolean;
 let probeOverride: ((agentId: string) => "live" | "settled" | "unknown") | null = null;
 let foreignLockId: string | null = null; // when set, getActiveJobId reports this id
@@ -120,6 +125,16 @@ mock.module("../../core/design-review/coordinator", () => ({
   },
 }));
 
+// CR-1-2: count `buildAutoJobMeta` constructions — the budget builder must run
+// EXACTLY once for the pointer-resume commit (never for a second write point).
+mock.module("../../commands/pipeline-auto-menu", () => ({
+  ...pipelineAutoMenuReal,
+  buildAutoJobMeta: (input: Parameters<typeof REAL_BUILD_AUTO_JOB_META>[0]) => {
+    buildAutoJobMetaCalls++;
+    return REAL_BUILD_AUTO_JOB_META(input);
+  },
+}));
+
 afterAll(() => {
   mock.module("../../commands/pipeline-start", () => ({
     ...pipelineStartReal,
@@ -136,6 +151,10 @@ afterAll(() => {
   mock.module("../../core/design-review/coordinator", () => ({
     ...coordinatorReal,
     coordinateDesignReview: REAL_COORDINATOR,
+  }));
+  mock.module("../../commands/pipeline-auto-menu", () => ({
+    ...pipelineAutoMenuReal,
+    buildAutoJobMeta: REAL_BUILD_AUTO_JOB_META,
   }));
 });
 
@@ -245,10 +264,14 @@ async function writeDiskMeta(meta: Partial<SessionMeta>): Promise<void> {
 
 function makeRunnerCtx() {
   let meta: SessionMeta | undefined;
+  // CR-1-2: every `updateMeta` patch is recorded so the test can assert the
+  // budget rides ONLY the resume commit (no second write point).
+  const metaPatches: Array<Partial<SessionMeta>> = [];
   const ctx = {
     session: {
       getMeta: () => meta,
       updateMeta: (patch: Partial<SessionMeta>) => {
+        metaPatches.push(patch);
         meta = { ...(meta ?? ({} as SessionMeta)), ...patch } as SessionMeta;
         return meta;
       },
@@ -271,13 +294,14 @@ function makeRunnerCtx() {
       dispatchOutcome: "spawned_id" as const,
     }),
   };
-  return { ctx, meta: () => meta };
+  return { ctx, meta: () => meta, metaPatches };
 }
 
 beforeEach(async () => {
   ROOT = fsSync.mkdtempSync(path.join(os.tmpdir(), "pi-233-pointer-"));
   audits = [];
   startNewCalls = 0;
+  buildAutoJobMetaCalls = 0;
   captureStartOnly = false;
   probeOverride = null;
   foreignLockId = null;
@@ -341,7 +365,7 @@ describe("233 Phase 4 — pointer resume", () => {
       terminateReason: "session_quit",
       requirementDoc: DOC,
     });
-    const { ctx, meta } = makeRunnerCtx();
+    const { ctx, meta, metaPatches } = makeRunnerCtx();
     captureStartOnly = true; // count (never run) the new-start path
 
     const result = await startAutoJob({ config, ctx: ctx as never, jobId: JOB_ID });
@@ -360,6 +384,18 @@ describe("233 Phase 4 — pointer resume", () => {
     expect(state.docs[0]!.pipelineId).toBe(POINTER_ID);
     // Budget in the SAME resume commit (derived: sidecar 0, disk [1,2] ⇒ 2).
     expect(meta()?.autoJob?.designReviewRounds).toBe(2);
+    // CR-1-2 (Plan Phase 4 pointer-resume unit-test goal 1): behavioral pins
+    // for the §2.1 same-commit contract — the budget is CONSTRUCTED exactly
+    // once and rides ONLY the resume commit (no second write point).
+    expect(buildAutoJobMetaCalls).toBe(1);
+    const patchesWithAutoJob = metaPatches.filter((p) => p.autoJob !== undefined);
+    expect(patchesWithAutoJob.length).toBe(1);
+    // The single autoJob patch IS the resume commit: it carries the pointer
+    // run's pipelineId plus the freshly authorized design-review domain.
+    const resumePatch = patchesWithAutoJob[0]!;
+    expect(resumePatch.pipelineId).toBe(POINTER_ID);
+    expect(resumePatch.designReview).toBeDefined();
+    expect(resumePatch.autoJob!.designReviewRounds).toBe(2);
   });
 
   it("2. idempotent: a second run finds the running doc and refuses read-only", async () => {
