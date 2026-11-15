@@ -59,7 +59,17 @@ import { resolveAuditDir, resolvePiWorkDir } from "../utils/work-dir";
 import { appendPipelineIdMarker } from "../utils/pipeline-id-marker";
 // Round 5 (N-3): coordinator for design-review dispatch
 import { coordinateDesignReview } from "../core/design-review/coordinator";
-import { classifyDesignReviewFlow, isDevelopHandoffOperation } from "../core/design-review/state";
+import { classifyDesignReviewFlow, isDevelopHandoffOperation, isAuthorizationValid } from "../core/design-review/state";
+import {
+  authoriseDesignReviewEntry,
+  designReviewEntryPatch,
+  type DesignReviewEntryAuth,
+} from "../core/design-review/entry-automation";
+import type { RuntimeCtx } from "../core/runtime-ctx";
+import {
+  plainPatchBarrierViolation,
+  readSharedPipelineMeta,
+} from "../core/session-state";
 // 206 Phase 2: doc-candidate menu for empty-file starts
 import {
   listDocCandidates,
@@ -531,6 +541,63 @@ export function buildResumeMeta(
   };
 }
 
+/** Optional extra wiring for the shared resume unit (233 Phase 1). */
+export interface ResumePipelineOpts {
+  /**
+   * Which production call site is resuming (233 Phase 1 task 2, DR-2-5).
+   * Typed as `string` on purpose: the pre-existing 6th parameter `reason` is a
+   * plain string, so a 6-literal union would force an `as`-narrowing for the
+   * default value. The value domain is locked by the `RESUME_GATE_SOURCES`
+   * call-site constants below instead.
+   */
+  gateSource?: string;
+  /** Explicit design-review entry job id (D8 — takes priority over meta). */
+  autoJobId?: string;
+  /**
+   * §2.1: the auto budget that must ride the SAME commit as the resume — the
+   * caller (pipeline-auto.ts) derives it with `buildAutoJobMeta`; this unit
+   * never derives values and never writes twice.
+   */
+  autoJob?: NonNullable<SessionMeta["autoJob"]>;
+}
+
+/**
+ * Gate-source vocabulary for the shared resume unit (233 Phase 1 task 5).
+ * Every production `resumePipeline` call site passes exactly one member; the
+ * auto pointer-resume member (`pipelineResumeAuto`) gains its call site in
+ * Phase 4 (5 sites here → 6 across the repo).
+ */
+export const RESUME_GATE_SOURCES = {
+  resumeMenuRestore: "resume_menu_restore",
+  pipelineStartResume: "pipeline_start_resume",
+  pipelineStartAdopted: "pipeline_start_adopted",
+  pipelineStartConfirmResume: "pipeline_start_confirm_resume",
+  pipelineStartAskResume: "pipeline_start_ask_resume",
+  pipelineResumeAuto: "pipeline_resume_auto",
+} as const;
+
+export type ResumeGateSource = (typeof RESUME_GATE_SOURCES)[keyof typeof RESUME_GATE_SOURCES];
+
+/** Human copy appended to every authorisation refusal (233 Phase 1 task 2). */
+const PLAN_START_GUIDANCE =
+  "Start from plan instead: the design-review domain cannot be rebuilt across a quit.";
+
+/**
+ * Derive WHY a plain `updateMeta` returned `undefined` (233 Phase 1 task 2d):
+ * the only two causes are a shared-state barrier rejection (re-derived with the
+ * SAME production comparison — no second implementation) and the commit lock
+ * being busy. Reading the shared store once more is read-only and honest.
+ */
+function resolveMetaWriteRejection(config: PipelineConfig, newMeta: SessionMeta): string {
+  const baseDir = path.resolve(config.projectRoot, resolveAuditDir(config));
+  const raw = readSharedPipelineMeta(baseDir, newMeta.pipelineId ?? "");
+  if (raw.meta) {
+    const violation = plainPatchBarrierViolation(newMeta, raw.meta);
+    if (violation) return violation;
+  }
+  return "lock_busy";
+}
+
 /**
  * Unified resume execution path shared by auto / confirm / ask branches.
  *
@@ -538,12 +605,20 @@ export function buildResumeMeta(
  * (pipeline_start + pipeline_resumed) so that future field / audit changes
  * need only be made in one place (DRY).
  *
+ * 233 Phase 1 (R1/D5/D10): this is now the ONE gated resume execution unit —
+ * `authoriseDesignReviewEntry → fold the entry patch → ONE updateMeta with
+ * read-back validation → audits → dispatch`. Failure never masquerades as
+ * success: a rejected commit writes `pipeline_resume_failed` and returns
+ * `success:false` with zero writes, zero dispatch and zero `pipeline_resumed`.
+ *
  * @param ctx - pi extension context
  * @param meta - Current (aborted) session metadata
  * @param config - Pipeline configuration
  * @param ui - PipelineUI instance
  * @param file - User-supplied file argument (may be empty)
  * @param reason - Audit reason tag (pipeline_start_resume / _confirm_resume / _ask_resume)
+ * @param opts - gateSource (call-site constant) + explicit autoJobId + the
+ *               auto budget that must ride the same commit (§2.1)
  */
 export async function resumePipeline(
   ctx: any,
@@ -553,10 +628,105 @@ export async function resumePipeline(
   file: string,
   reason: string,
   forwardArgs?: string,
-): Promise<{ success: boolean; message?: string; pipelineId?: string; currentStage?: PipelineStage }> {
-  const newMeta = buildResumeMeta(meta, config);
-  ctx?.session?.updateMeta?.(newMeta);
+  opts?: ResumePipelineOpts,
+): Promise<{ success: boolean; message?: string; error?: string; pipelineId?: string; currentStage?: PipelineStage }> {
+  const gateSource = opts?.gateSource ?? reason;
+
+  // (a) Design-review entry authorisation — INSIDE the unit now, so every
+  // caller crosses exactly one gate (D5). Skipped when a valid authorization
+  // already exists (the same loop continues — never restart a live cycle).
+  let auth: DesignReviewEntryAuth | undefined;
+  if (
+    meta.currentStage === "design-review"
+    && (!meta.designReview || !isAuthorizationValid(meta.designReview))
+  ) {
+    auth = await authoriseDesignReviewEntry({
+      ctx: ctx as RuntimeCtx,
+      config,
+      meta,
+      ...(opts?.autoJobId !== undefined ? { autoJobId: opts.autoJobId } : {}),
+    });
+    if (auth.kind === "failed") {
+      const message = `${auth.message} ${PLAN_START_GUIDANCE}`;
+      await safeWriteStageAudit(config, "pipeline_resume_failed", meta, {
+        reason: auth.reason,
+        gateSource,
+      });
+      return { success: false, error: message };
+    }
+  }
+
+  // (b) Fold the entry patch into the pre-commit snapshot, then (c) build the
+  // resume patch from the post-gate state — `buildResumeMeta` preserves
+  // `designReview` verbatim, so an authorized domain rides the SAME commit.
+  const postGateMeta: SessionMeta = { ...meta, ...designReviewEntryPatch(auth, meta) };
+  let newMeta = buildResumeMeta(postGateMeta, config);
+  // `buildNewPeriodResetFields` clears the owner hand-off marker; a deferred
+  // (child) entry re-applies it AFTER the builder (227 D-8 semantics kept).
+  if (auth?.kind === "deferred") {
+    newMeta = { ...newMeta, ...designReviewEntryPatch(auth, meta) };
+  }
+  // (c′) §2.1: the auto budget joins the SAME commit. `buildResumeMeta` has
+  // already cleared `autoJob` (new-period semantics); the fold-back MUST land
+  // on this patch, never after (the dispatch below reads committed meta).
+  if (opts?.autoJob !== undefined) {
+    newMeta = { ...newMeta, autoJob: opts.autoJob };
+  }
+
+  // (d) ONE commit + read-back validation. The barrier does NOT protect this
+  // path (no domain existed in shared state before the unit), so the real
+  // defence is the read-back: a commit that silently dropped the domain or the
+  // budget must fail loudly, not report a resumed pipeline that is not there.
+  const committed = ctx?.session?.updateMeta?.(newMeta) as SessionMeta | undefined;
+  // A domain is expected on the read-back when the current stage is
+  // design-review AND the unit intended to carry one — a preserved valid
+  // authorization (no gate ran) or a fresh `authorized` grant. A `deferred`
+  // child entry intentionally commits NO domain (the owner completes it).
+  const domainExpected =
+    meta.currentStage === "design-review"
+    && (auth === undefined || auth.kind === "authorized");
+  const domainLost =
+    domainExpected
+    && (!committed?.designReview || !isAuthorizationValid(committed.designReview));
+  const budgetLost = opts?.autoJob !== undefined && committed?.autoJob === undefined;
+  if (!committed || domainLost || budgetLost) {
+    const failReason = !committed
+      ? resolveMetaWriteRejection(config, newMeta)
+      : domainLost
+        ? "design_review_domain_lost_after_commit"
+        : "auto_job_lost_after_commit";
+    await safeWriteStageAudit(config, "pipeline_resume_failed", newMeta, {
+      reason: failReason,
+      gateSource,
+    });
+    return {
+      success: false,
+      error:
+        `Pipeline resume failed: the meta commit did not land (${failReason}). `
+        + `Nothing was resumed.`,
+    };
+  }
   syncStageStatusBar(ui, ctx);
+
+  // 227 D-8: a child session cannot authorise — the domain entry is deferred
+  // to the owner settle (`designReviewEntryPending` was committed above). The
+  // child neither dispatches nor claims a resumed pipeline (no
+  // `pipeline_resumed` audit either — the resume is NOT complete).
+  if (auth?.kind === "deferred") {
+    armStageWatchdog(ctx, config, { progressSource: "stage_advance" });
+    await safeWriteAuditLog("design_review_entry_pending", {
+      pipelineId: newMeta.pipelineId ?? "",
+      stage: newMeta.currentStage,
+      gateSource,
+    }, "warn");
+    return {
+      success: false,
+      error:
+        "Design-review entry deferred to the owner session — a child cannot authorise the stage.",
+      pipelineId: newMeta.pipelineId,
+      currentStage: newMeta.currentStage,
+    };
+  }
 
   // 210 review issue 2: arm the new stage visit immediately after the resumed
   // meta is committed. `dispatchAfterResume` also arms (below), but it is
@@ -574,6 +744,7 @@ export async function resumePipeline(
     fromStage: meta.currentStage,
     toStage: newMeta.currentStage,
     reason,
+    gateSource,
     requirementDoc: newMeta.requirementDoc ?? "",
   });
 
@@ -1752,7 +1923,11 @@ async function handleAbortedPipeline(
 
   // --- Resume branch ---
   if (resumeEligible) {
-    return resumePipeline(ctx, meta, config, ui, file, "pipeline_start_resume", forwardArgs);
+    return resumePipeline(ctx, meta, config, ui, file, "pipeline_start_resume", forwardArgs, {
+      // 233 Phase 1 (D5): the same-document aborted branch now crosses the
+      // shared gate too — one execution unit, no second resume path.
+      gateSource: RESUME_GATE_SOURCES.pipelineStartResume,
+    });
   }
 
   // --- Terminal stage: completed → Phase 2b (173) D2: allow fresh start ---
@@ -2032,7 +2207,7 @@ export function createPipelineStartCommand(config: PipelineConfig): Command {
               if (adoptedSessionFile) {
                 await registerSession(config, adoptedSessionFile, top.pipelineId);
               }
-              return resumePipeline(ctx, adoptedMeta, config, ui, file, "pipeline_start_adopted", forwardArgs);
+              return resumePipeline(ctx, adoptedMeta, config, ui, file, "pipeline_start_adopted", forwardArgs, { gateSource: RESUME_GATE_SOURCES.pipelineStartAdopted });
             }
           }
         } catch (e: unknown) {
@@ -2092,7 +2267,7 @@ async function handleAbortedWithMode(
         `Resume at "${meta.currentStage}"? [Confirm / Cancel]`,
       );
       if (confirmed) {
-        return resumePipeline(ctx, meta, config, ui, file, "pipeline_start_confirm_resume", forwardArgs);
+        return resumePipeline(ctx, meta, config, ui, file, "pipeline_start_confirm_resume", forwardArgs, { gateSource: RESUME_GATE_SOURCES.pipelineStartConfirmResume });
       }
       // Cancelled → no meta change
       return { success: false, error: "Pipeline start cancelled." };
@@ -2180,7 +2355,7 @@ async function handleAskMenu(
     if (!existingMeta) {
       return { success: false, error: "No pipeline to resume." };
     }
-    return resumePipeline(ctx, existingMeta, config, ui, file, "pipeline_start_ask_resume", forwardArgs);
+    return resumePipeline(ctx, existingMeta, config, ui, file, "pipeline_start_ask_resume", forwardArgs, { gateSource: RESUME_GATE_SOURCES.pipelineStartAskResume });
   }
 
   // ── New pipeline ──

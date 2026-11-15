@@ -50,9 +50,6 @@ import type { ReliableMetaCommitResult } from "../types";
 import { clearDecisionDeadline, clearDecisionTimer } from "../core/decision-menu-runtime";
 import { clearStageWatchdog } from "../core/stage-watchdog";
 import { isAuthorizationValid } from "../core/design-review/state";
-import { designReviewAuthorisationGate } from "../core/design-review/authorization";
-import { autoPipelineAuthOpts } from "../core/auto-pipeline/config-overlay";
-import type { RuntimeCtx } from "../core/runtime-ctx";
 import { resolveCurrentDocOption } from "../core/doc-discovery";
 // 213 Phase 2 (D14/D5/D13): the shared execution units — one doc menu shell,
 // one new-pipeline runner, one resume-branch runner, one stage-eligibility
@@ -62,6 +59,7 @@ import {
   resumePipeline,
   startNewPipeline,
   getSpecEligibleStages,
+  RESUME_GATE_SOURCES,
 } from "./pipeline-start";
 
 /** The lifecycle states that get a `/pipeline-resume` skeleton menu (D5/D4/D6). */
@@ -499,66 +497,19 @@ export async function runNewPipelineBranch(
  *  1. outside `RESUMABLE_STAGES` (e.g. `completed`) ⇒ degrade to the
  *     new-pipeline skeleton (same judgment as /pipeline-start's resumable
  *     matrix — no second rule here).
- *  2. design-review without a VALID authorization ⇒ the SAME authorisation
- *     gate as choose_stage; refusal ⇒ ZERO state change; grant ⇒ strict
- *     commit of the new state (same anchored write as the choose_stage path).
- *  3. `resumePipeline` (the shared execution unit: keeps pipelineId/stage/doc,
- *     clears `terminateReason`, arms the watchdog, audits
- *     `pipeline_resumed(reason=resume_menu_restore)`).
- *  4. a VALID authorization is KEPT (this is the same loop continuing, not a
- *     re-entry — buildResumeMeta already preserves `designReview`).
+ *  2. otherwise delegate ENTIRELY to the shared resume execution unit
+ *     (`resumePipeline`, 233 Phase 1): the design-review authorisation gate,
+ *     the entry patch, the single validated commit and the dispatch all live
+ *     INSIDE that unit now — this branch keeps no gate/commit block of its own.
+ *  3. a reported failure surfaces honestly (`changed:false` + the unit's error
+ *     + "Nothing was changed."); a valid authorization kept is the unit's own
+ *     skip-the-gate semantics.
  */
 export async function runRestoreBranch(deps: ResumeMenuDeps): Promise<ResumeBranchResult> {
   const { ctx, config, ui, meta, forwardArgs } = deps;
 
   if (!RESUMABLE_STAGES.includes(meta.currentStage)) {
     return runNewPipelineBranch(deps);
-  }
-
-  if (meta.currentStage === "design-review" && (!meta.designReview || !isAuthorizationValid(meta.designReview))) {
-    // SAFETY: the authorisation gate consumes ONLY the role-detection surface
-    // (`_ctx`/`ui`/`session`), the same subset flow-state.ts's choose_stage
-    // path passes through its `buildRoleCtxForGate` cast.
-    const gateCtx = {
-      _ctx: ctx._ctx,
-      ui: ctx.ui,
-      session: ctx.session,
-    } as unknown as RuntimeCtx;
-    const gateResult = await designReviewAuthorisationGate(
-      gateCtx,
-      config,
-      meta,
-      // 219 Phase 3 (G3/B3): the auto channel must be reachable from BOTH
-      // production call sites, otherwise it is dead code at runtime.
-      autoPipelineAuthOpts(),
-    );
-    if (!gateResult.ok) {
-      return {
-        changed: false,
-        message: `Cannot restore design-review: ${gateResult.reason}. Nothing was changed.`,
-      };
-    }
-    const authCommit = strictCommitMeta(
-      ctx.session,
-      { designReview: gateResult.state, designReviewRecheck: undefined },
-      expectedFromCurrent(meta),
-    );
-    if (authCommit.status !== "persisted") {
-      await safeWriteAuditLog("design_review_authorisation", {
-        pipelineId: meta.pipelineId,
-        action: "gate_commit_failed",
-        status: authCommit.status,
-        reason: authCommit.reason,
-        authorizationId: gateResult.state.authorizationId,
-        source: "resume_menu_restore",
-      }, "error");
-      return {
-        changed: false,
-        message:
-          `Design-review authorization commit failed: ${authCommit.status} (${authCommit.reason}). ` +
-          `Nothing was resumed; no authorization was persisted.`,
-      };
-    }
   }
 
   const resumed = await resumePipeline(
@@ -569,7 +520,16 @@ export async function runRestoreBranch(deps: ResumeMenuDeps): Promise<ResumeBran
     meta.requirementDoc ?? "",
     "resume_menu_restore",
     forwardArgs || undefined,
+    // 233 Phase 1: the restore branch is one of the two explicit D5 entries —
+    // it passes the call-site constant, never a bare literal.
+    { gateSource: RESUME_GATE_SOURCES.resumeMenuRestore },
   );
+  if (resumed.success === false) {
+    return {
+      changed: false,
+      message: `${resumed.error ?? "Pipeline restore failed."} Nothing was changed.`,
+    };
+  }
   return {
     changed: true,
     pipelineId: resumed.pipelineId,

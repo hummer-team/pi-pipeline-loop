@@ -3,15 +3,23 @@
  * coverage — Plan Phase 3 acceptance item 4 ("授权门拒绝 ⇒ meta 逐字段不变")
  * and unit-boundary item 1 ("RESUMABLE_STAGES 外的 aborted ⇒ 走新建骨架").
  *
- * The previously ZERO-covered arms (grep `runRestoreBranch | Cannot restore
- * design-review | gate_commit_failed` found no test):
- *  ① real authorisation gate REFUSAL ⇒ "Cannot restore design-review: …" and
- *    the meta byte-for-byte unchanged (deep-equal);
- *  ② gate GRANTED ⇒ ONE strict commit (designReview rebound, designReviewRecheck
- *    cleared) and `resumePipeline` entered with reason `resume_menu_restore`;
- *  ③ granted but the strict commit CONFLICTS ⇒ error-level
- *    `design_review_authorisation{action:"gate_commit_failed",
- *    source:"resume_menu_restore"}` and ZERO restore (no resumePipeline);
+ * 233 Phase 1 RESTATEMENT (plan §Phase 1 任务 6): the design-review
+ * authorisation gate and its strict-commit block were REMOVED from
+ * `runRestoreBranch` — both manual entries now delegate to the ONE gated
+ * resume execution unit (`resumePipeline`), which owns gate → patch → single
+ * validated commit → audits → dispatch. The four cases are restated to
+ * "the gate lives INSIDE the shared unit":
+ *  ① real authorisation gate REFUSAL inside the shared unit ⇒ "Cannot
+ *    restore" wording is gone; the unit refuses with `Start from plan
+ *    instead`, the branch surfaces `changed:false` + "Nothing was changed."
+ *    and the meta byte-for-byte unchanged (deep-equal);
+ *  ② gate GRANTED inside the (stubbed) shared unit ⇒ the branch itself
+ *    performs ZERO writes (the old in-branch strict commit is gone) and
+ *    delegates with reason + gate source `resume_menu_restore`;
+ *  ③ the unit's commit FAILS (stub returns `undefined`) ⇒ `changed:false`,
+ *    NO `design_review_authorisation{action:"gate_commit_failed"}` (that
+ *    in-branch audit died with the strict-commit block), honest delegation
+ *    failure instead;
  *  ④ `completed` (outside RESUMABLE_STAGES) + aborted ⇒ degrades to the
  *    new-pipeline branch (the stage menu opens first; cancel ⇒ zero writes).
  *
@@ -65,8 +73,21 @@ let gateStub: GateStub | null = null;
 interface ResumeCall {
   file: string;
   reason: string;
+  gateSource?: string;
 }
 let resumeCalls: ResumeCall[] = [];
+/** When null the REAL shared unit runs (cases ① and ③). */
+type ResumeStub = (
+  ctx: unknown,
+  meta: SessionMeta,
+  config: PipelineConfig,
+  ui: unknown,
+  file: string,
+  reason: string,
+  forwardArgs?: string,
+  opts?: { gateSource?: string },
+) => Promise<unknown>;
+let resumeStub: ResumeStub | null = null;
 
 mock.module("../../core/design-review/authorization", () => ({
   ...authorizationReal,
@@ -88,21 +109,13 @@ mock.module("../../commands/pipeline-start", () => ({
     file: string,
     reason: string,
     forwardArgs?: string,
+    opts?: { gateSource?: string },
   ) => {
-    // The RESTORE branch is the only production caller exercised here; the
-    // recorder stands in for the real execution unit so the resumed dispatch
-    // chain never runs. `file`/`reason` are the fields under test.
-    void ctx;
-    void config;
-    void ui;
-    void forwardArgs;
-    resumeCalls.push({ file, reason });
-    return Promise.resolve({
-      success: true,
-      message: "stubbed resume executed",
-      pipelineId: meta.pipelineId,
-      currentStage: meta.currentStage,
-    });
+    resumeCalls.push({ file, reason, gateSource: opts?.gateSource });
+    if (resumeStub) {
+      return resumeStub(ctx, meta, config, ui, file, reason, forwardArgs, opts);
+    }
+    return REAL_RESUME_PIPELINE(ctx, meta, config, ui, file, reason, forwardArgs, opts);
   },
 }));
 
@@ -132,6 +145,7 @@ beforeEach(() => {
   audits = [];
   resumeCalls = [];
   gateStub = null;
+  resumeStub = null;
   __setSafeWriteAuditLogOverride(async (event, message, level) => {
     audits.push({ event, message: (message ?? {}) as Record<string, unknown>, level });
   });
@@ -152,7 +166,7 @@ function makeHarness(
   meta: SessionMeta,
   config: PipelineConfig,
   answers: Array<string | undefined> = [],
-  opts: { verifyConflict?: string } = {},
+  opts: { verifyConflict?: string; updateMetaReturnsUndefined?: boolean } = {},
 ) {
   const calls: MenuCall[] = [];
   const updates: Array<Partial<SessionMeta>> = [];
@@ -161,7 +175,8 @@ function makeHarness(
 
   const session = {
     getMeta: (): SessionMeta => meta,
-    updateMeta: (patch: Partial<SessionMeta>): SessionMeta => {
+    updateMeta: (patch: Partial<SessionMeta>): SessionMeta | undefined => {
+      if (opts.updateMetaReturnsUndefined) return undefined;
       Object.assign(meta, patch);
       updates.push({ ...patch });
       return meta;
@@ -220,10 +235,10 @@ const AUTH_STATE: DesignReviewState = {
   updatedAt: 1_700_000_000_000,
 };
 
-// ─── ① real gate refusal: zero-side-effect, byte-identical meta ─────────────
+// ─── ① real gate refusal INSIDE the shared unit: zero-side-effect meta ──────
 
-describe("213 review issue 1: runRestoreBranch — design-review authorisation gate", () => {
-  it("REAL gate refusal (requirement_doc_missing): 'Cannot restore design-review' sentence and the meta byte-for-byte unchanged", async () => {
+describe("233 Phase 1: runRestoreBranch — the gate lives in the shared unit", () => {
+  it("REAL gate refusal (requirement_doc_missing) inside the REAL unit: 'Start from plan instead' surfaced, meta byte-for-byte unchanged", async () => {
     const config = makeTestConfig();
     const meta = makeTestMeta({
       currentStage: "design-review",
@@ -235,17 +250,20 @@ describe("213 review issue 1: runRestoreBranch — design-review authorisation g
     });
     const snapshot = JSON.parse(JSON.stringify(meta));
     const h = makeHarness(meta, config);
+    resumeStub = null; // the REAL shared unit runs — the refusal happens inside it
 
     const result = await runRestoreBranch(h.deps);
 
     expect(result.changed).toBe(false);
-    expect(result.message).toContain("Cannot restore design-review:");
-    expect(result.message).toContain("requirement_doc_missing");
+    // The in-branch "Cannot restore design-review:" wording is GONE — the
+    // refusal now comes from the unit's own failure exit (auth.message +
+    // the plan-start guidance).
+    expect(result.message).toContain("the requirement document is missing");
+    expect(result.message).toContain("Start from plan instead");
     expect(result.message).toContain("Nothing was changed");
-    // Deep-equal proof: NOTHING moved — no strict commit, no resume execution.
+    // Deep-equal proof: NOTHING moved — no commit, no dispatch.
     expect(JSON.parse(JSON.stringify(h.current()))).toEqual(snapshot);
     expect(h.updates.length).toBe(0);
-    expect(resumeCalls.length).toBe(0);
     expect(h.calls.length).toBe(0); // no dialog was ever opened
     // The real gate's own honest rejection is in the log (fact, not stub).
     expect(
@@ -258,10 +276,10 @@ describe("213 review issue 1: runRestoreBranch — design-review authorisation g
   });
 });
 
-// ─── ② granted: ONE strict commit + resume with the restore reason ──────────
+// ─── ② granted gate inside the (stubbed) unit: delegation, zero branch writes ──
 
-describe("213 review issue 1: runRestoreBranch — granted gate enters the strict commit + restore", () => {
-  it("gate granted: ONE strict commit rebinds designReview / clears designReviewRecheck, then resumePipeline runs with reason resume_menu_restore", async () => {
+describe("233 Phase 1: runRestoreBranch — granted gate delegates to the shared unit", () => {
+  it("gate granted: the branch itself performs ZERO writes and delegates with reason + gateSource resume_menu_restore", async () => {
     const config = makeTestConfig();
     const meta = makeTestMeta({
       currentStage: "design-review",
@@ -274,19 +292,31 @@ describe("213 review issue 1: runRestoreBranch — granted gate enters the stric
     });
     gateStub = async () => ({ ok: true, state: AUTH_STATE });
     const h = makeHarness(meta, config);
+    // The recorder stands in for the granted shared unit so the resumed
+    // dispatch chain never runs; the branch's OWN zero-write claim is the
+    // subject under test.
+    resumeStub = async (
+      _ctx: unknown,
+      stubMeta: SessionMeta,
+    ) => Promise.resolve({
+      success: true,
+      message: "stubbed resume executed",
+      pipelineId: stubMeta.pipelineId,
+      currentStage: stubMeta.currentStage,
+    });
 
     const result = await runRestoreBranch(h.deps);
 
-    // ONE strict commit — exactly the two anchored fields, nothing else.
-    expect(h.updates.length).toBe(1);
-    expect(Object.keys(h.updates[0]!).sort()).toEqual(["designReview", "designReviewRecheck"]);
-    expect(h.current().designReview).toEqual(AUTH_STATE);
-    expect(h.current().designReviewRecheck).toBeUndefined();
+    // The in-branch gate/strict-commit block is GONE: the branch writes
+    // NOTHING itself — the domain now rides the shared unit's own commit.
+    expect(h.updates.length).toBe(0);
     // Execution entered the shared resume unit with the honest restore reason
-    // and the RECORDED doc (not a fresh selection).
+    // and the RECORDED doc (not a fresh selection), plus the call-site
+    // gate-source constant (never a bare literal).
     expect(resumeCalls.length).toBe(1);
     expect(resumeCalls[0]!.reason).toBe("resume_menu_restore");
     expect(resumeCalls[0]!.file).toBe("docs/design/213_Req.md");
+    expect(resumeCalls[0]!.gateSource).toBe("resume_menu_restore");
     expect(result.changed).toBe(true);
     expect(result.message).toContain("stubbed resume executed");
     // No contradictory failure audit was produced on the happy path.
@@ -300,10 +330,10 @@ describe("213 review issue 1: runRestoreBranch — granted gate enters the stric
   });
 });
 
-// ─── ③ granted but commit conflicts: error audit + zero restore ─────────────
+// ─── ③ the unit's commit fails: honest delegation failure, no dead audit ────
 
-describe("213 review issue 1: runRestoreBranch — granted gate with a FAILED strict commit", () => {
-  it("strict commit conflict: error-level gate_commit_failed audit (source resume_menu_restore) and resumePipeline NEVER runs", async () => {
+describe("233 Phase 1: runRestoreBranch — the shared unit reports a failed commit", () => {
+  it("REAL unit with a rejected commit: changed:false + 'Nothing was changed.', and NO gate_commit_failed audit (that block is gone)", async () => {
     const config = makeTestConfig();
     const meta = makeTestMeta({
       currentStage: "design-review",
@@ -313,34 +343,28 @@ describe("213 review issue 1: runRestoreBranch — granted gate with a FAILED st
       terminateReason: "session_quit",
       requirementDoc: "docs/design/213_Req.md",
     });
-    const beforeJson = JSON.stringify(meta.designReview);
     gateStub = async () => ({ ok: true, state: AUTH_STATE });
-    const h = makeHarness(meta, config, [], { verifyConflict: "state_drifted" });
+    const h = makeHarness(meta, config, [], { updateMetaReturnsUndefined: true });
+    resumeStub = null; // the REAL shared unit runs — its commit is rejected
 
     const result = await runRestoreBranch(h.deps);
 
     expect(result.changed).toBe(false);
-    expect(result.message).toContain("Design-review authorization commit failed: conflict (state_drifted)");
-    expect(result.message).toContain("Nothing was resumed");
-    // Zero restore: the shared unit was never invoked, nothing was written.
-    expect(resumeCalls.length).toBe(0);
+    expect(result.message).toContain("Nothing was changed");
+    // The old in-branch `design_review_authorisation{action:
+    // "gate_commit_failed"}` audit died with the strict-commit block — the
+    // commit failure is now the unit's own `pipeline_resume_failed` evidence.
+    expect(
+      audits.some(
+        (a) =>
+          a.event === "design_review_authorisation" &&
+          a.message.action === "gate_commit_failed",
+      ),
+    ).toBe(false);
+    // The delegated unit was the only writer attempt — zero branch writes.
     expect(h.updates.length).toBe(0);
-    expect(JSON.stringify(h.current().designReview)).toBe(beforeJson);
-    // The ERROR-level honest line with the full identity of the lost commit.
-    const failed = audits.filter(
-      (a) =>
-        a.event === "design_review_authorisation" &&
-        a.message.action === "gate_commit_failed",
-    );
-    expect(failed.length).toBe(1);
-    expect(failed[0]!.level).toBe("error");
-    expect(failed[0]!.message).toMatchObject({
-      pipelineId: "pipe-213-rb-conflict",
-      status: "conflict",
-      reason: "state_drifted",
-      authorizationId: AUTH_STATE.authorizationId,
-      source: "resume_menu_restore",
-    });
+    expect(resumeCalls.length).toBe(1);
+    expect(resumeCalls[0]!.gateSource).toBe("resume_menu_restore");
   });
 });
 

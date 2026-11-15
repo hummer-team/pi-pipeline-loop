@@ -174,11 +174,25 @@ describe("design-review auto authorisation — human path unchanged", () => {
 });
 
 describe("design-review auto authorisation — B3 wiring", () => {
-  it("BOTH production call sites pass autoPipelineAuthOpts()", () => {
-    for (const rel of ["src/core/flow-state.ts", "src/commands/pipeline-resume-menu.ts"]) {
-      const text = fs.readFileSync(path.join(SRC_ROOT, rel), "utf8");
-      expect(text).toContain("designReviewAuthorisationGate(");
-      expect(text).toContain("autoPipelineAuthOpts()");
-    }
+  it("BOTH production resume entries reach the auto channel through the shared unit", () => {
+    // 233 Phase 1 restate: the resume-menu's own gate block was removed — the
+    // auto channel is now reachable from BOTH entries via the shared unit
+    // (`resumePipeline` → `authoriseDesignReviewEntry`), which resolves the
+    // jobId from the explicit `autoJobId` / `meta.autoJob` and passes it as
+    // `opts.autoPipeline.jobId`. flow-state keeps its direct choose_stage gate.
+    const flowState = fs.readFileSync(path.join(SRC_ROOT, "src/core/flow-state.ts"), "utf8");
+    expect(flowState).toContain("designReviewAuthorisationGate(");
+    expect(flowState).toContain("autoPipelineAuthOpts()");
+    // The resume-menu delegates to the shared execution unit (call-site
+    // gate-source constants — never a bare literal).
+    const resumeMenu = fs.readFileSync(path.join(SRC_ROOT, "src/commands/pipeline-resume-menu.ts"), "utf8");
+    expect(resumeMenu).toContain("resumePipeline(");
+    expect(resumeMenu).toContain("RESUME_GATE_SOURCES");
+    // The shared unit hosts the authorisation entry; the entry-automation seam
+    // wires the auto channel (explicit jobId wins over meta.autoJob).
+    const pipelineStart = fs.readFileSync(path.join(SRC_ROOT, "src/commands/pipeline-start.ts"), "utf8");
+    expect(pipelineStart).toContain("authoriseDesignReviewEntry(");
+    const entryAutomation = fs.readFileSync(path.join(SRC_ROOT, "src/core/design-review/entry-automation.ts"), "utf8");
+    expect(entryAutomation).toContain("autoPipeline: { jobId }");
   });
 });

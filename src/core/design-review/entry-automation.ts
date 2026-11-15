@@ -60,19 +60,28 @@ function describeEntryFailure(reason: string): string {
  * lock); human => TUI gate; child => `deferred`. The gate itself rejects child
  * sessions on BOTH tracks — a human-track child has the same limitation, so the
  * deferral is uniform.
+ *
+ * 233 Phase 1 (D8, the ONLY jobId landing point): `args.autoJobId` — when the
+ * caller already knows the job id (e.g. the auto runner resuming a pointer
+ * before any meta carries `autoJob`) it takes PRIORITY over
+ * `meta.autoJob?.jobId`; the same value becomes both the
+ * `authorizationSource: "auto"` selector and `opts.autoPipeline.jobId`, so the
+ * auto channel never degenerates into `tui_unavailable`.
  */
 export async function authoriseDesignReviewEntry(args: {
   ctx: RuntimeCtx;
   config: PipelineConfig;
   meta: SessionMeta;
+  autoJobId?: string;
 }): Promise<DesignReviewEntryAuth> {
   const { ctx, config, meta } = args;
   if (detectSessionRole(ctx).isChild) return { kind: "deferred" };
 
   // The job id comes from the INHERITED meta, not `autoPipelineAuthOpts()`:
   // a child process has no in-process lock, so the gate would mis-read
-  // `tui_unavailable` on the auto channel.
-  const jobId = meta.autoJob?.jobId;
+  // `tui_unavailable` on the auto channel. 233 Phase 1: an explicitly passed
+  // `autoJobId` wins — the caller's id is fresher than any meta snapshot.
+  const jobId = args.autoJobId ?? meta.autoJob?.jobId;
   const result = await designReviewAuthorisationGate(ctx, config, meta, {
     authorizationSource: jobId ? "auto" : "direct-entry",
     ...(jobId ? { autoPipeline: { jobId } } : {}),

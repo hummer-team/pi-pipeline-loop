@@ -62,7 +62,7 @@ describe("createPipelineStartCommand", () => {
     const ctx = {
       session: {
         getMeta: () => meta,
-        updateMeta: (m: any) => { updatedMeta = m; },
+        updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
       },
     };
 
@@ -87,7 +87,7 @@ describe("createPipelineStartCommand", () => {
     const ctx = {
       session: {
         getMeta: () => meta,
-        updateMeta: (m: any) => { updatedMeta = m; },
+        updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
       },
     };
 
@@ -116,7 +116,7 @@ describe("createPipelineStartCommand", () => {
     const ctx = {
       session: {
         getMeta: () => meta,
-        updateMeta: (m: any) => { updatedMeta = m; },
+        updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
       },
     };
 
@@ -145,7 +145,7 @@ describe("createPipelineStartCommand", () => {
     const ctx1 = {
       session: {
         getMeta: () => meta1,
-        updateMeta: (m: any) => { updatedMeta1 = m; },
+        updateMeta: (m: any) => { updatedMeta1 = m; Object.assign(meta1, m); return meta1; },
       },
     };
     const cmd1 = createPipelineStartCommand(config);
@@ -161,7 +161,7 @@ describe("createPipelineStartCommand", () => {
     const ctx2 = {
       session: {
         getMeta: () => meta2,
-        updateMeta: (m: any) => { updatedMeta2 = m; },
+        updateMeta: (m: any) => { updatedMeta2 = m; Object.assign(meta2, m); return meta2; },
       },
     };
     const cmd2 = createPipelineStartCommand(config);
@@ -260,7 +260,7 @@ describe("createPipelineStartCommand", () => {
     const ctx = {
       session: {
         getMeta: () => meta,
-        updateMeta: (m: any) => { updatedMeta = m; },
+        updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
       },
     };
 
@@ -562,7 +562,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -625,7 +625,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -657,7 +657,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -686,7 +686,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -731,7 +731,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -775,7 +775,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -959,7 +959,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -985,7 +985,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -1022,7 +1022,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
       };
 
@@ -1075,7 +1075,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
       };
 
@@ -1157,7 +1157,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1198,7 +1198,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1228,7 +1228,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: (msg: string) => { notifyMessages.push(msg); },
@@ -1257,7 +1257,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1288,7 +1288,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1326,7 +1326,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1360,7 +1360,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1389,7 +1389,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1418,7 +1418,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1449,7 +1449,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => { notifyCalled = true; },
@@ -1478,7 +1478,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1515,7 +1515,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1549,7 +1549,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1583,7 +1583,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1622,7 +1622,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1681,7 +1681,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: (m: any) => { updatedMeta = m; },
+          updateMeta: (m: any) => { updatedMeta = m; Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -1769,7 +1769,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: { notify: () => {}, setStatus: () => {} },
         pi: { sendUserMessage: (msg: string) => { sentMessages.push(msg); } },
@@ -1815,7 +1815,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: { notify: () => {}, setStatus: () => {} },
         pi: { sendUserMessage: (msg: string) => { sentMessages.push(msg); } },
@@ -1855,7 +1855,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: { notify: (msg: string) => { notifyMsg = msg; }, setStatus: () => {} },
         pi: { sendUserMessage: (msg: string) => { sentMessages.push(msg); } },
@@ -1880,7 +1880,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: { notify: (msg: string) => { notifyMsg = msg; }, setStatus: () => {} },
         // No pi object (undefined)
@@ -1921,7 +1921,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: (msg: string) => { notifyMessages.push(msg); },
@@ -1978,7 +1978,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
@@ -2034,7 +2034,7 @@ describe("createPipelineStartCommand", () => {
       const ctx = {
         session: {
           getMeta: () => meta,
-          updateMeta: () => {},
+          updateMeta: (m: any) => { Object.assign(meta, m); return meta; },
         },
         ui: {
           notify: () => {},
