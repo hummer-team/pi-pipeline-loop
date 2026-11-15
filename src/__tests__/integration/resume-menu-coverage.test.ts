@@ -569,8 +569,11 @@ describe("213 P4 coverage row 4: authorized + review_running ⇒ running skeleto
     expect(h.calls.length).toBe(1);
     expect(h.calls[0]!.title).toContain('Pipeline is running at "design-review"');
     expect(h.calls[0]!.options[0]).toBe('Continue current stage "design-review" (default)');
-    expect(h.calls[0]!.options[1]).toBe("Start a new pipeline at a chosen stage…");
-    expect(h.calls[0]!.options[2]).toBe("Cancel");
+    // 233 Phase 4: a review_running record with NO live executor is a STALLED
+    // run — the skeleton gains the restore row after the default Continue row.
+    expect(h.calls[0]!.options[1]).toBe('Restore interrupted stage "design-review" (no default document)');
+    expect(h.calls[0]!.options[2]).toBe("Start a new pipeline at a chosen stage…");
+    expect(h.calls[0]!.options[3]).toBe("Cancel");
     expect((out["message"] as string)).toContain("Resume cancelled");
 
     // The row-4 lock: NOTHING was written, the meta is identical FIELD BY FIELD.

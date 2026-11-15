@@ -36,9 +36,16 @@ import { dispatchAfterResume } from "./pipeline-start";
 import { createPipelineUI, syncStageStatusBar } from "../core/pipeline-ui";
 import { detectPendingConfirmGate, maybeHandleConfirmGate, recordConfirmGateOutcome } from "../core/stage-advancer";
 import { detectSessionRole } from "../core/session-role";
-import { safeWriteAuditLog, setAuditPipelineContext } from "../utils/auditLog";
+import { safeWriteAuditLog, safeWriteStageAudit, setAuditPipelineContext } from "../utils/auditLog";
 import { probeAgentState } from "../utils/subagents-introspect";
 import { isSpawnableStage } from "../utils/subagent-rpc";
+// 233 Phase 4 (D7/D11): the ONE resumability predicate + the one refusal copy.
+import {
+  buildRunningDocEvidence,
+  describeNotResumable,
+  isResumableRun,
+} from "../core/resume/resumability";
+import { isAutoJobActive, getActiveJobId } from "../core/auto-pipeline/config-overlay";
 // 218 Phase 3 (T3.5): same-stage live evidence (probe + reserved window).
 import { scanActiveSpawnEvidence } from "../utils/spawn-evidence";
 import { staleConfigNotice } from "../utils/config-staleness";
@@ -341,6 +348,37 @@ export function createPipelineResumeCommand(config: PipelineConfig): Command {
       // for a dismissed gate. The gate keeps priority over the 213 skeleton: a
       // pending owner confirmation is the one dialog that must answer first.
       if (!isFrozen(lifecycleMeta)) {
+        // 233 Phase 4 (D7/D11): the ONE resumability judgment decides BOTH the
+        // "stalled ⇒ restorable skeleton" upgrade and the explicit refusal for
+        // a dead stage. The lock evidence is bound to the AUTO track only
+        // (DR-2-3): a human run has no `meta.autoJob`, so another job's lock
+        // must never be mis-read as "your run cannot be resumed".
+        const runningFlowState = getFlowState(lifecycleMeta);
+        const verdict = isResumableRun(lifecycleMeta, {
+          flowState: runningFlowState,
+          stalledEvidence: buildRunningDocEvidence(lifecycleMeta, {
+            probeAgent: probeAgentState,
+            now: Date.now(),
+          }),
+          autoLockHeldElsewhere:
+            lifecycleMeta.autoJob !== undefined
+            && isAutoJobActive()
+            && getActiveJobId() !== lifecycleMeta.autoJob.jobId,
+        });
+        if (!verdict.resumable && verdict.reason !== "run_not_interrupted") {
+          // D11 explicit refusal — zero writes, zero menus, zero dispatch; the
+          // copy is `describeNotResumable` (the ONLY refusal source) and the
+          // failure lands in the D10 audit key. Returned BEFORE the status bar
+          // sync: a non-resumable run has no confirm gate to present.
+          const refusalText = describeNotResumable(verdict.reason ?? "stage_not_resumable", lifecycleMeta);
+          await safeWriteStageAudit(config, "pipeline_resume_failed", lifecycleMeta, {
+            reason: verdict.reason ?? "stage_not_resumable",
+            gateSource: "pipeline_resume_running",
+          });
+          ui.notify(ctx, refusalText);
+          return { message: refusalText };
+        }
+
         // Restore the persistent status bar (parity with /pipeline-start).
         syncStageStatusBar(ui, ctx);
 
@@ -397,7 +435,13 @@ export function createPipelineResumeCommand(config: PipelineConfig): Command {
         // (continue/cancel only); a row-6 continuation shows its pending
         // reason in the title.
         const outcome = menuCapable
-          ? await runResumeSkeleton(makeMenuDeps(lifecycleMeta), "running", { isChild, recoveryPendingReason })
+          ? await runResumeSkeleton(makeMenuDeps(lifecycleMeta), "running", {
+              isChild,
+              recoveryPendingReason,
+              // 233 Phase 4: a STALLED run gets the restore row appended; a
+              // run with a live executor keeps today's skeleton verbatim.
+              stalledResumable: verdict.resumable,
+            })
           : await noUiExit(makeMenuDeps(lifecycleMeta), "running");
         return { message: outcome.message };
       }

@@ -88,6 +88,12 @@ export interface ResumeMenuExtras {
   isChild?: boolean;
   /** Issue 6: D2 row-6 continuation ⇒ the coordinator's pending reason in the title. */
   recoveryPendingReason?: string;
+  /**
+   * 233 Phase 4 (D7): the recorded run is STALLED (no live executor) — the
+   * running skeleton gains the `Restore interrupted stage` row (default row
+   * stays Continue). A live executor keeps today's skeleton verbatim.
+   */
+  stalledResumable?: boolean;
 }
 
 /** Result of a menu branch: `changed` is true only when meta actually moved. */
@@ -212,6 +218,33 @@ export function buildResumeMenu(
             "Cancel",
           ],
           intents: [{ kind: "continue-current" }, { kind: "cancel" }],
+        };
+      }
+      // 233 Phase 4: a STALLED recorded run is restorable — the restore row is
+      // appended AFTER the default Continue row (防误触: the default must stay
+      // Continue so a stray Enter never resets the loop counters), and the
+      // title carries the same recorded-running fact the running-doc guard
+      // uses — no second wording.
+      if (extras?.stalledResumable) {
+        const first = currentDocRel !== undefined
+          ? `Restore interrupted stage "${stage}" with "${currentDocRel}"`
+          : `Restore interrupted stage "${stage}" (no default document)`;
+        return {
+          title:
+            `Pipeline is running at "${stage}"${pendingSuffix} ` +
+            `(recorded running, no live executor) — choose an action:`,
+          options: [
+            `Continue current stage "${stage}" (default)`,
+            first,
+            "Start a new pipeline at a chosen stage…",
+            "Cancel",
+          ],
+          intents: [
+            { kind: "continue-current" },
+            { kind: "restore-current-stage" },
+            { kind: "recreate-with-selection" },
+            { kind: "cancel" },
+          ],
         };
       }
       return {

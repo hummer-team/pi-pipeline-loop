@@ -23,10 +23,11 @@ import type { Command, PipelineConfig, PipelineJsonConfig, PipelineStage, Sessio
 import { docsDirsOf } from "../docs-paths";
 import { CONFIG_DIR_NAME } from "../constants";
 import { createPipelineUI } from "../core/pipeline-ui";
+import { getFlowState } from "../core/flow-state";
 import { advanceConfirmedClarifyOnStartup } from "../core/clarify-startup-advance";
 import { startNewPipeline } from "./pipeline-start";
 import { safeWriteAuditLog } from "../utils/auditLog";
-import { shouldRecordAutoDecision } from "../core/auto-pipeline/auto-audit";
+import { shouldRecordAutoDecision, auditAutoDecision } from "../core/auto-pipeline/auto-audit";
 import { parseAutoJob, hashJobBytes, type AutoJobConfig } from "../core/auto-pipeline/job-schema";
 // D-8/D-10: ONE enablement predicate shared with the overlay consumers.
 import { isDesignReviewStageEnabled } from "../core/design-review/authorization";
@@ -65,6 +66,16 @@ import {
   collectDiskReviewRounds,
   deriveInheritedReviewRounds,
 } from "../core/auto-pipeline/review-round-derivation";
+// 233 Phase 4 (D6/D7/D11): the pointer-resume read path + the shared
+// doc-start bookkeeping + the resumability predicate.
+import { readRunMeta } from "../core/resume/run-lookup";
+import {
+  buildRunningDocEvidence,
+  describeNotResumable,
+  isResumableRun,
+} from "../core/resume/resumability";
+import { markDocStarted } from "../core/auto-pipeline/doc-start-bookkeeping";
+import { resumePipeline, RESUME_GATE_SOURCES } from "./pipeline-start";
 import { planDocHasConfirmMarker } from "../core/verify-path-resolver";
 // 224 Phase 1: the auto track dispatches the start-stage executor itself (F1).
 import { dispatchAfterResume } from "./pipeline-start";
@@ -777,6 +788,130 @@ async function startPendingDoc(input: {
   };
   await writeJobState(projectRoot, state);
 
+  // 233 Phase 4 (D6/D7/D11): the sidecar pointer decides RESUME vs NEW. A doc
+  // that already ran once carries its pipelineId — the run it points at is
+  // read back from disk and judged by the ONE resumability predicate:
+  // resumable ⇒ resume THAT run (budget rides the resume commit); not
+  // resumable ⇒ explicit failure (never a silent rebuild); unreadable
+  // pointer ⇒ fall through to the existing new-start path (zero drift).
+  const ui = createPipelineUI(config);
+  const pointerId = state.docs[target.index]?.pipelineId;
+  if (pointerId) {
+    const lookup = readRunMeta(config, pointerId);
+    if (!lookup.meta) {
+      await auditAutoDecision(config, {
+        gate: "pointer_unreadable",
+        jobId,
+        doc: target.doc.doc,
+        choice: "fallback_new_start",
+      });
+      // fall through to the new-start path below (3.c)
+    } else {
+      const diskMeta = lookup.meta;
+      const verdict = isResumableRun(diskMeta, {
+        flowState: getFlowState(diskMeta),
+        stalledEvidence: buildRunningDocEvidence(diskMeta, {
+          probeAgent: probeAgentState,
+          now: Date.now(),
+        }),
+        // D7 auto-track lock evidence: the run lock is judged against THIS
+        // job (a different job holding the lock ⇒ `run_active`).
+        autoLockHeldElsewhere: isAutoJobActive() && getActiveJobId() !== jobId,
+      });
+      if (!verdict.resumable) {
+        // 3.b explicit failure: never rebuild over a run the job still owns.
+        const reason = verdict.reason ?? "stage_not_resumable";
+        return failDoc(
+          input,
+          target.index,
+          `pointer_run_not_resumable:${reason} — ${describeNotResumable(reason, diskMeta)}`,
+        );
+      }
+
+      // 3.a resume — the derived budget rides the SAME resume commit (§2.1):
+      // `buildResumeMeta` clears `autoJob`, and `dispatchAfterResume` inside
+      // the shared unit dispatches design-review from the COMMITTED meta, so
+      // the fold MUST be part of that one patch, never a post-call write.
+      const resumeDocKey = state.docs[target.index]?.doc ?? String(target.index);
+      const resumeDiskRounds = target.doc.doc.endsWith(".md")
+        ? collectDiskReviewRounds(config, derivePlanDocPath(target.doc.doc))
+        : [];
+      const resumeInheritedRounds = deriveInheritedReviewRounds({
+        sidecarCounter: state.counters.designReviewRounds?.[resumeDocKey],
+        diskRounds: resumeDiskRounds,
+      });
+      const resumed = await resumePipeline(
+        ctx,
+        diskMeta,
+        config,
+        ui,
+        target.doc.doc,
+        "pipeline_resume_auto",
+        undefined,
+        {
+          gateSource: RESUME_GATE_SOURCES.pipelineResumeAuto,
+          autoJobId: jobId,
+          autoJob: buildAutoJobMeta({
+            jobId,
+            jobPath: state.jobPath,
+            docIndex: target.index,
+            totalDocs: state.jobTotalDocs,
+            designReviewMaxRounds: job.designReview.maxRounds,
+            totalLoopsBudget: job.stopConditions.maxTotalLoops,
+            inheritedDesignReviewRounds: resumeInheritedRounds,
+            inheritedLastCountedDesignReviewRound: resumeInheritedRounds,
+          }),
+        },
+      );
+      if (resumed.success === false) {
+        // D10 (auto side): the shared unit said no — the doc fails with the
+        // unit's reason. NEVER fall back to a new start over a live run.
+        return failDoc(input, target.index, resumed.error ?? "resume_failed");
+      }
+
+      // Bookkeeping == the SAME transaction the new-start path uses (R3's
+      // other half: without it the job would re-pick this doc next round).
+      // The historical "how this doc first started" evidence is preserved; a
+      // doc without one gets its CURRENT stage evidence re-proven (same
+      // production primitive as the start gate).
+      let resumeEvidence: { basis: string; derivation: "auto" } | undefined;
+      if (!state.docs[target.index]!.startStageBasis) {
+        const pointerEvidence = await checkStartStageEvidence({
+          config,
+          meta: { requirementDoc: target.doc.doc },
+          startStage: diskMeta.currentStage,
+          projectRoot,
+          derivation: "auto",
+        });
+        resumeEvidence = pointerEvidence.ok
+          ? { basis: pointerEvidence.basis, derivation: "auto" }
+          : undefined;
+      }
+      markDocStarted(state, {
+        index: target.index,
+        pipelineId: pointerId,
+        stage: diskMeta.currentStage,
+        now: Date.now(),
+        evidence: resumeEvidence,
+      });
+      try {
+        await writeJobState(projectRoot, state);
+      } catch {
+        // 233 Phase 4 (D10): a failed sidecar write must NEVER report success —
+        // the job does not know the doc is running. No second `failDoc` write
+        // on top of a failed disk.
+        auditAutoDiagnostic("sidecar_write_failed", "Pointer-resume bookkeeping could not be written.", {});
+        return { success: false, error: "pointer_resume_bookkeeping_failed" };
+      }
+      return {
+        success: true,
+        message:
+          `Auto pipeline resumed: job ${jobId}, doc ${target.index + 1}/${state.jobTotalDocs} ` +
+          `(${target.doc.doc}) at stage "${diskMeta.currentStage}" (sidecar pointer).`,
+      };
+    }
+  }
+
   // D-13 hard rule 4: `enabled: false` is a DELIBERATE topology change — make
   // the branch removal visible in the audit trail (applyOverlay stays a pure
   // write path and never audits).
@@ -839,7 +974,6 @@ async function startPendingDoc(input: {
       derivation,
     }, "warn");
   }
-  const ui = createPipelineUI(config);
   const evidence = await checkStartStageEvidence({
     config,
     meta: { requirementDoc: target.doc.doc },
@@ -961,20 +1095,17 @@ async function startPendingDoc(input: {
   }
   if (persisted) Object.assign(state, persisted);
 
-  state.docs[target.index]!.pipelineId = started.pipelineId;
-  state.docs[target.index]!.status = "running";
-  state.docs[target.index]!.updatedAt = Date.now();
-  // 220 D5: the evidence the start stage was verified against (B7) — same
-  // resolved value that was handed to `startNewPipeline` (H4 consistency).
-  state.docs[target.index]!.startStageBasis = evidence.basis;
-  state.docs[target.index]!.startStageDerivation = derivation;
-  // M3: `docIndex` = the doc CURRENTLY executing — advanced only here.
-  state.docIndex = target.index;
-  // H4: the startup stage is the ONLY other `lastStage` write besides settle.
-  noteDocStage(state, target.index, stage, Date.now());
-  // Review round 2 (issue 3): the outstanding continuation hop is ANSWERED —
-  // the reconcile must never fire for a doc that really started.
-  clearPendingContinuation(state);
+  // 233 Phase 4 (R3): the ONE doc-start bookkeeping transaction — shared with
+  // the pointer-resume path below; a second divergent copy is forbidden.
+  markDocStarted(state, {
+    index: target.index,
+    pipelineId: started.pipelineId!,
+    stage,
+    now: Date.now(),
+    // 220 D5: the evidence the start stage was verified against (B7) — same
+    // resolved value that was handed to `startNewPipeline` (H4 consistency).
+    evidence: { basis: evidence.basis, derivation },
+  });
   await writeJobState(projectRoot, state);
 
   // 223 Phase 2: the document already carried a model-confirmation marker, so the clarify
