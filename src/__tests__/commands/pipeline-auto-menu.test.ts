@@ -375,6 +375,48 @@ describe("job-menu — command guards", () => {
     expect(readJobState(ROOT, "alpha_loop")?.status).toBe("completed");
   });
 
+  // 233 Phase 5 (D13): a `failed` job now pops the SAME `Restart job` entry —
+  // the label was previously missing entirely and the job stayed unfreeable.
+  it("a failed sidecar pops Restart job and keeps the state on cancel", async () => {
+    writeJobFile("alpha_loop");
+    await writeSidecar("alpha_loop", {
+      status: "failed",
+      stopReason: "session_fail",
+    } as never);
+    const { ctx } = ctxWithSelect([formatJobMenuLabel(scanJobFiles(ROOT).rows[0]!), "Cancel"]);
+    const result = await runPipelineAuto(config(), {}, ctx);
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("cancelled");
+    // Zero sidecar effect on cancel.
+    expect(readJobState(ROOT, "alpha_loop")?.status).toBe("failed");
+  });
+
+  it("233: restart on a failed sidecar REBUILDS the progress (no silent 'already finished')", async () => {
+    writeJobFile("alpha_loop");
+    await writeSidecar("alpha_loop", {
+      status: "failed",
+      stopReason: "session_fail",
+      docs: [
+        { doc: "docs/design/a.md", status: "failed", updatedAt: 0, failReason: "start_failed" },
+        { doc: "docs/design/b.md", status: "failed", updatedAt: 0, failReason: "start_failed" },
+      ],
+      docIndex: 0,
+    } as never);
+    const { ctx } = ctxWithSelect([formatJobMenuLabel(scanJobFiles(ROOT).rows[0]!), "Restart job"]);
+    const result = await runPipelineAuto(config(), {}, ctx);
+
+    // The restart REBUILT the sidecar (the refreshed hash + both docs back to
+    // non-failed pending rows — only a rebuild resets them); the missing doc
+    // file makes the runner fail fast afterwards, which is fine.
+    const state = readJobState(ROOT, "alpha_loop")!;
+    expect(state.jobHash).toBe(hashJobBytes(JOB_YAML));
+    expect(state.docs[1]?.status).toBe("pending");
+    expect(state.docIndex).toBe(0);
+    // Whatever the start outcome, the job was NOT silently skipped.
+    expect(result.message ?? result.error ?? "").not.toContain("already finished");
+  });
+
   it("restart on a completed sidecar REBUILDS the progress (no 'already finished')", async () => {
     writeJobFile("alpha_loop");
     // Every doc already completed: without a rebuild `pickNextDoc` finds

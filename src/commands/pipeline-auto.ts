@@ -76,6 +76,9 @@ import {
 } from "../core/resume/resumability";
 import { markDocStarted } from "../core/auto-pipeline/doc-start-bookkeeping";
 import { resumePipeline, RESUME_GATE_SOURCES } from "./pipeline-start";
+// 233 Phase 5 (D13/D14): `Restart job` behind the budget preflight — ONE
+// implementation point shared by the completed, drift and failed entries.
+import { restartJobWithPreflight, type RestartPreflightInput } from "../core/auto-pipeline/restart-preflight";
 import { planDocHasConfirmMarker } from "../core/verify-path-resolver";
 // 224 Phase 1: the auto track dispatches the start-stage executor itself (F1).
 import { dispatchAfterResume } from "./pipeline-start";
@@ -316,22 +319,124 @@ async function runMenu(config: PipelineConfig, ctx: AutoPipelineCommandCtx): Pro
 
   let state = row.state;
   if (row.drifted && state) {
+    // 233 Phase 5 (DR-2-6): the four drift outcomes are mapped HONESTLY —
+    // only a real cancel (or unparseable bytes) says "cancelled"; a preflight
+    // refusal and a rebuild failure are both `{success:false}` with their own
+    // copy.
     const resolved = await resolveDrift(row, jobFile.raw, jobFile.hash, config, ctx);
-    if (!resolved) return { success: true, message: "Auto pipeline cancelled" };
-    state = resolved;
+    switch (resolved.kind) {
+      case "cancelled":
+        return { success: true, message: "Auto pipeline cancelled" };
+      case "blocked":
+      case "failed":
+        return { success: false, error: resolved.message };
+      case "rebuilt":
+        state = resolved.state;
+        break;
+    }
   }
+  // 233 Phase 5 (D13/D14): BOTH terminal labels get the SAME `Restart job`
+  // entry behind the SAME preflight — two explicit branches (the prompt names
+  // the terminal fact), one shared transaction, zero forked behavior.
   if (state?.status === "completed") {
     const choice = await ctx.ui?.select?.("This job is already completed.", [RESTART_CHOICE, CANCEL_CHOICE]);
     if (choice !== RESTART_CHOICE) return { success: true, message: "Auto pipeline cancelled" };
     // 219 Phase 4 §2 + review issue 3: the restart choice must REBUILD the sidecar.
     // Clearing a local variable changed nothing: `startAutoJob` re-reads the
-    // same completed sidecar, `pickNextDoc` finds no pending doc and the job
-    // ends as `job_completed` ("already finished"). The drift branch already
-    // shows the correct construction — reuse the SAME one.
-    const rebuilt = await rebuildJobState(config, row, jobFile.raw, jobFile.hash);
-    if (!rebuilt.ok) return { success: false, error: rebuilt.error };
+    // same terminal sidecar, `pickNextDoc` finds no pending doc and the job
+    // ends as `job_completed` ("already finished").
+    const restarted = await restartJobWithPreflight(
+      {
+        // DR-2-6: a rebuild failure (throw from `writeJobState`) is an honest
+        // `{ok:false}` outcome — never an "already cancelled" translation.
+        rebuild: (raw, hash) =>
+          rebuildJobState(config, row, raw, hash).catch((err: unknown) => ({
+            ok: false as const,
+            error: err instanceof Error ? err.message : String(err),
+          })),
+        audit: async (payload) => {
+          await safeWriteAuditLog("auto_job_restart_blocked_budget", payload, "warn");
+        },
+        notify: async (message) => {
+          ctx.ui?.notify?.(message);
+        },
+      },
+      await terminalRestartPreflightInput(config, row, jobFile, state),
+    );
+    if (!restarted.ok) return { success: false, error: restarted.message };
+  }
+  if (state?.status === "failed") {
+    // 233 Phase 5 (D13): `failed` had NO menu entry at all — the job fell to
+    // `startAutoJob` and finalize skipped it as "already finished". Now the
+    // same `Restart job` choice is offered, and the SAME preflight refuses a
+    // necessarily-frozen rebuild BEFORE any sidecar write (D14).
+    const failLabel =
+      state?.stopReason ?? state?.docs.find((d) => d.failReason)?.failReason ?? "unknown";
+    const choice = await ctx.ui?.select?.(
+      `This job ended as failed (${failLabel}).`,
+      [RESTART_CHOICE, CANCEL_CHOICE],
+    );
+    if (choice !== RESTART_CHOICE) return { success: true, message: "Auto pipeline cancelled" };
+    const restarted = await restartJobWithPreflight(
+      {
+        // DR-2-6: a rebuild failure (throw from `writeJobState`) is an honest
+        // `{ok:false}` outcome — never an "already cancelled" translation.
+        rebuild: (raw, hash) =>
+          rebuildJobState(config, row, raw, hash).catch((err: unknown) => ({
+            ok: false as const,
+            error: err instanceof Error ? err.message : String(err),
+          })),
+        audit: async (payload) => {
+          await safeWriteAuditLog("auto_job_restart_blocked_budget", payload, "warn");
+        },
+        notify: async (message) => {
+          ctx.ui?.notify?.(message);
+        },
+      },
+      await terminalRestartPreflightInput(config, row, jobFile, state),
+    );
+    if (!restarted.ok) return { success: false, error: restarted.message };
   }
   return startAutoJob({ config, ctx, jobId: row.jobId });
+}
+
+/** 233 Phase 5: the preflight input shape (re-exported type alias for wiring). */
+type RestartJobWithPreflightInput = RestartPreflightInput;
+
+/**
+ * 233 Phase 5 (D14): the preflight INPUT for the terminal-restart entries —
+ * the parsed job facts; a job file that no longer parses degrades to a
+ * `blocked:false` verdict path that keeps the honest rebuild failure (it was
+ * never a budget question).
+ */
+async function terminalRestartPreflightInput(
+  config: PipelineConfig,
+  row: JobMenuRow,
+  jobFile: { ok: true; raw: string; hash: string },
+  state: AutoJobState | undefined,
+): Promise<RestartJobWithPreflightInput> {
+  const parsedForPreflight = parseAutoJob(jobFile.raw, row.jobPath);
+  return {
+    config,
+    // A job config is REQUIRED by the preflight; unparseable bytes keep the
+    // honest rebuild failure instead of inventing budget facts.
+    job: parsedForPreflight.ok
+      ? parsedForPreflight.job
+      : // Unparseable bytes: a zero-budget config never blocks (the budget
+        // predicate is inert at max 0) — the rebuild then reports the honest
+        // parse errors instead of inventing budget facts.
+        ({
+          docs: { list: [], skipCompleted: false, onFailure: "stop" },
+          defaults: { startStage: "clarify" },
+          designReview: { maxRounds: 0 },
+          stopConditions: {},
+        } as unknown as AutoJobConfig),
+    raw: jobFile.raw,
+    hash: jobFile.hash,
+    docs: state?.docs ?? [],
+    jobId: row.jobId,
+    doc: state?.docs[0]?.doc ?? "",
+  };
 }
 
 /**
@@ -358,16 +463,25 @@ async function rebuildJobState(
 }
 
 /**
- * `jobHash` drift → three-way choice. Returns the (possibly rebuilt) sidecar,
- * or `null` when the user cancelled.
+ * `jobHash` drift → three-way choice. 233 Phase 5 (DR-2-6): the return is a
+ * DISCRIMINATED union — `cancelled` (user cancel / unparseable bytes, whose
+ * user-visible result today is "cancelled" and stays that way), `blocked`
+ * (the preflight refused), `failed` (the REBUILD itself failed — never again
+ * silently translated into "cancelled"), and `rebuilt`.
  */
+type DriftResolution =
+  | { kind: "cancelled" }
+  | { kind: "blocked"; message: string }
+  | { kind: "failed"; message: string }
+  | { kind: "rebuilt"; state: AutoJobState };
+
 async function resolveDrift(
   row: JobMenuRow,
   raw: string,
   hash: string,
   config: PipelineConfig,
   ctx: AutoPipelineCommandCtx,
-): Promise<AutoJobState | null> {
+): Promise<DriftResolution> {
   const choice = await ctx.ui?.select?.("The job file changed since this run started.", [
     RESUME_WITH_NEW_JOB_CHOICE,
     RESTART_CHOICE,
@@ -381,13 +495,41 @@ async function resolveDrift(
       choice: choice ?? "cancelled",
     });
   }
-  if (choice === CANCEL_CHOICE || choice === undefined) return null;
+  if (choice === CANCEL_CHOICE || choice === undefined) return { kind: "cancelled" };
 
   const parsed = parseAutoJob(raw, row.jobPath);
-  if (!parsed.ok) return null;
+  if (!parsed.ok) return { kind: "cancelled" };
   if (choice === RESTART_CHOICE) {
-    const rebuilt = await rebuildJobState(config, row, raw, hash);
-    return rebuilt.ok ? rebuilt.state : null;
+    // 233 Phase 5 (D14): the drift `Restart job` runs the SAME preflight as
+    // the completed/failed menu branches — one refusal implementation.
+    const outcome = await restartJobWithPreflight(
+      {
+        // DR-2-6: same honest mapping here — a rebuild failure is `failed`,
+        // never "cancelled".
+        rebuild: (rawBytes, rawHash) =>
+          rebuildJobState(config, row, rawBytes, rawHash).catch((err: unknown) => ({
+            ok: false as const,
+            error: err instanceof Error ? err.message : String(err),
+          })),
+        audit: async (payload) => {
+          await safeWriteAuditLog("auto_job_restart_blocked_budget", payload, "warn");
+        },
+        notify: async (message) => {
+          ctx.ui?.notify?.(message);
+        },
+      },
+      {
+        config,
+        job: parsed.job,
+        raw,
+        hash,
+        docs: row.state?.docs ?? [],
+        jobId: row.jobId,
+        doc: row.state?.docs[0]?.doc ?? "",
+      },
+    );
+    if (!outcome.ok) return { kind: outcome.blocked ? "blocked" : "failed", message: outcome.message } as DriftResolution;
+    return { kind: "rebuilt", state: outcome.state };
   }
 
   // "resume with the new job file": keep per-doc statuses aligned BY DOC PATH, then fall back
@@ -411,7 +553,7 @@ async function resolveDrift(
     updatedAt: Date.now(),
   };
   await writeJobState(config.projectRoot, next);
-  return next;
+  return { kind: "rebuilt", state: next };
 }
 
 /**

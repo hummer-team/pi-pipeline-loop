@@ -110,7 +110,7 @@ mock.module("../../core/design-review/coordinator", () => ({
   coordinateDesignReview: (
     ctx: CoordinatorContext,
     meta: SessionMeta,
-    trigger: string,
+    trigger: "advance" | "settle" | "handoff" | "verify",
   ): Promise<CoordinatorResult> => {
     coordinatorSamples.push({
       autoJobRounds: meta.autoJob?.designReviewRounds,
