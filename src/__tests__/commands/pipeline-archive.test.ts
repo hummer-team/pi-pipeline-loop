@@ -53,11 +53,15 @@ afterEach(async () => {
 const NOW = Date.now();
 const DAY = 86_400_000;
 
-async function writeOld(rel: string, content = "x, older content"): Promise<string> {
+async function writeOld(
+  rel: string,
+  content = "x, older content",
+  at = NOW - 30 * DAY,
+): Promise<string> {
   const abs = path.join(ROOT, rel);
   await fsp.mkdir(path.dirname(abs), { recursive: true });
   await fsp.writeFile(abs, content, "utf-8");
-  await fsp.utimes(abs, new Date(NOW - 30 * DAY), new Date(NOW - 30 * DAY));
+  await fsp.utimes(abs, new Date(at), new Date(at));
   return abs;
 }
 
@@ -270,7 +274,9 @@ describe("pipeline-archive command (206 Phase 4)", () => {
       };
       const presetZip = path.join(HOME_DIR, "2026_10_19_142507420_pipeline.zip");
       await fsp.writeFile(presetZip, "PRECIOUS-UNCHANGED", "utf-8");
-      await writeOld("docs/design/207_Preserved.md");
+      // The mtime must be anchored to the FROZEN clock (not real now), or the
+      // fixture rots once real time drifts past the frozen date + 23 days.
+      await writeOld("docs/design/207_Preserved.md", "x, older content", new Date(2026, 8, 19).getTime());
 
       const ctx = withScriptedSelects(
         makeTuiCtx({ confirmReturn: true }),
