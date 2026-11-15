@@ -16,18 +16,21 @@
  */
 
 import type { PipelineStage, SessionMeta } from "../../types";
+import { isReviewBudgetExhausted } from "./review-round-derivation";
 
 /**
  * TRUE only when an auto job set a threshold AND this doc already used it up.
  * `designReviewMaxRounds` missing ⇒ budget not configured ⇒ never exhausted
  * (human mode and auto jobs that never set the field).
+ *
+ * 233 Phase 0: the `(rounds, maxRounds)` decision is delegated to the shared
+ * pure predicate so the restart preflight and this runtime check can never
+ * drift apart (D14). Human mode (no `autoJob`) stays inert.
  */
 export function isDesignReviewRoundBudgetExhausted(meta: SessionMeta): boolean {
   const auto = meta.autoJob;
   if (!auto) return false;
-  const max = auto.designReviewMaxRounds;
-  if (max === undefined || max <= 0) return false;
-  return (auto.designReviewRounds ?? 0) >= max;
+  return isReviewBudgetExhausted(auto.designReviewRounds ?? 0, auto.designReviewMaxRounds);
 }
 
 /**

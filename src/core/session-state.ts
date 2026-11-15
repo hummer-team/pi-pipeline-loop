@@ -172,8 +172,12 @@ function resolveSharedStateBaseDir(options?: SessionStateOptions): string {
  * 192 Phase 1: raw read of the shared meta.json for strict-commit purposes.
  * Unlike getMeta() this does NOT fall back to local snapshots and does NOT
  * strip staleness markers — it reports exactly what shared storage says.
+ *
+ * 233 Phase 0: promoted from private `readSharedRaw` to an exported function
+ * (visibility only, same implementation and same return shape) so
+ * `src/core/resume/run-lookup.ts` can read one run's disk meta by pipelineId.
  */
-function readSharedRaw(baseDir: string, pipelineId: string): {
+export function readSharedPipelineMeta(baseDir: string, pipelineId: string): {
   meta?: SessionMeta;
   error?: "missing" | "read_failed" | "corrupt" | "foreign_pipeline";
 } {
@@ -534,7 +538,7 @@ export function createSessionState(
           // shared snapshot is the merge base — a stale local meta (even one
           // flagged _sharedStale) never overwrites healthy shared state.
           // Only a genuinely absent file may fall back to the local state.
-          const raw = readSharedRaw(instanceBaseDir, preliminary.pipelineId);
+          const raw = readSharedPipelineMeta(instanceBaseDir, preliminary.pipelineId);
           const base = raw.meta ?? current ?? preliminary;
           if (raw.meta) {
             const violation = plainPatchBarrierViolation(patch, raw.meta);
@@ -642,7 +646,7 @@ export function createSessionState(
 
         // Shared health precheck. "missing" is tolerated (first strict write
         // creates the file); every other read problem is a health failure.
-        const pre = readSharedRaw(instanceBaseDir, expected.pipelineId);
+        const pre = readSharedPipelineMeta(instanceBaseDir, expected.pipelineId);
         if (pre.error === "read_failed") return unavailable("shared_read_failed");
         if (pre.error === "corrupt") return unavailable("shared_corrupt");
         if (pre.error === "foreign_pipeline") return unavailable("shared_pipeline_stale");
@@ -680,7 +684,7 @@ export function createSessionState(
           // Expectation comparison against the authoritative snapshot RE-READ
           // inside the lock (shared when healthy; getMeta() result otherwise —
           // never used as shared-success proof, only as pre-write comparison).
-          const pre2 = readSharedRaw(instanceBaseDir, expected.pipelineId);
+          const pre2 = readSharedPipelineMeta(instanceBaseDir, expected.pipelineId);
           if (pre2.error === "read_failed") return unavailable("shared_read_failed");
           if (pre2.error === "corrupt") return unavailable("shared_corrupt");
           if (pre2.error === "foreign_pipeline") return unavailable("shared_pipeline_stale");
@@ -735,7 +739,7 @@ export function createSessionState(
 
           // Read-back verification from SHARED storage. A local snapshot (even
           // after _sharedStale stripping) is never accepted as proof.
-          const back = readSharedRaw(instanceBaseDir, expected.pipelineId);
+          const back = readSharedPipelineMeta(instanceBaseDir, expected.pipelineId);
           if (back.error || !back.meta) {
             return unavailable(`shared_readback_${back.error ?? "missing"}`);
           }
