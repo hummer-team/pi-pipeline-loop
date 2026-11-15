@@ -1012,6 +1012,19 @@ Per-stage 提取提示词（`verify_extract_{stage}`）支持按阶段定制提�
 
 **存量项目迁移提示**：`/pipeline-init` 不覆盖已有 `stage_executor_*` Scheduling 段。存量 `.pi/prompts/` 中的阶段提示词需**手动**把「## Stage Executor Scheduling」段落替换为「插件拥有派发」措辞（参考模板 `src/template/references/pipeline-stage-prompt.yml`），否则模型仍会尝试自行 @mention 派发。
 
+**234 新增审计事件**（项目外临时目录 / 章节声明语法 / 完成闸假阴性引入）：
+
+| 事件                            | 触发时机                                                                                                                                                    | 关键字段                                        |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| `scratch_write_allowed`         | 白名单模式阶段（只读阶段 + auto 作业）的 write/edit 命中允许外根**严格子路径**并被放行（每 stage 60s 节流）                                                    | pipelineId, stage, path, root                     |
+| `scratch_destructive_allowed`   | 白名单模式阶段 bash `rm`/`mv` 的目标命中允许外根严格子路径并被放行（每 stage 60s 节流；`chmod`/`chown`/根本身/glob 恒不写此事件）                              | pipelineId, stage, path, root                     |
+| `scratch_roots_replaced`        | `protect.allowOutsideRoot` 非空（**替换**了 OS 临时默认根）时的**启动期一次性**审计 + 同时发一条一次性通知（60s 进程内节流）；`source:"default"` 时**不写不提示** | roots, droppedDefaults (os.tmpdir,/tmp,/private/tmp), source=config |
+| `scratch_root_config_invalid`   | LIVE 配置解析出的允许根非法（非绝对 / 含 glob 元字符 / 无法 canonicalize），运行期安全解析失败（warn；节流一次性，不 crash 工具调用）                          | reason, source=config                             |
+| `design_review_update_feedback` | UPDATE 收据格式缺陷触发域纠正反馈渲染（verify-advance 注入；与 `report/plan_doc/git_delivery_feedback` 同族）                                                  | pipelineId, stage, method, receiptDoc, defectCount, defects(截断 500) |
+| `completion_gate_deferred`      | child 子会话判 `completion_gate_unsatisfied` 时不写 hard-stop marker，只转交评估权（8b-B；owner 在其 settle 重跑闸门）                                        | pipelineId, stage, reason, result=deferred_to_owner |
+| `auto_stop_pending_obsolete`    | owner 消费过期 marker：管线已 `completed`（result=completed）或同 reason 闸门复评通过（result=gate_satisfied）——否定结论被证据落地追认过期的显式丢弃（8a-A） | pipelineId, reason, result                        |
+
+
 **Agent 速查表**：
 
 | Agent                       | 阶段         | 文件名                                    | 职责                     |
@@ -1992,6 +2005,8 @@ design-review 派发的子代理（plan-review / update / develop-executor）对
 
 FAIL → plan 修正的回执**不再内嵌 plan 正文**：插件派生独立回执文档（`{updateReceiptDoc}`，形如 `<plan 目录>/Design_Review_Update_<round>_<operationId>_<reqBase>_Design.md`，201 Phase 4 统一命名），update prompt 的两个来源（内置默认与 YAML 自定义）均强制携带该 token。自定义 YAML 模板缺少 `{updateReceiptDoc}` 时 dispatch 以 `missing-token` **阻断**（不回退默认模板）。plan 正文出现 `## Design Review Update` 协议段将被验证拒绝；`completionMarker` 预检机制仅属于 clarify 交互阶段，**不能**用于 update 的代理验证。
 
+**234 登记 R3（standalone receipt 的 `section:` 声明语法收紧）**：`### Changes Made` 的 `section:` 声明支持引号形式 `section:"<标题原文>"`（半角 `"` 或全角 `“”`，同对开闭；一行可含多个声明）。**含 `section:` 但引号未闭合的历史 standalone receipt 由「静默忽略」改为显式失败**（失败码 `section_quote_unclosed`，失败文案自带可照抄的合法语法样例）。未加引号的兼容层保留既有行为且标题纳入中文标点 `，。`；该兼容层的吞并噪声由 `declared_but_unchanged` 暴露（R2，见 §19）。引号内的 ASCII `, ; | — –` 全量保留；引号语法**不提供转义**（含 `"` 的标题须改用全角 `“…”`）。
+
 ### 18.3 部署预检与资源阻断
 
 `/pipeline-init` 必须部署 design-review agent/skill 资产与 `references/design-review_spec/verify.md` 契约。资产缺失时 preflight 阻断派发：阶段停留在 `review_ready`，**零 RPC、零 operation、零 run**，重复 settle 幂等（无重试风暴）。补齐资产并重启会话后即可正常派发。
@@ -2162,6 +2177,12 @@ byReason[reason] → 显式 onExhausted[loop] → onFreeze → 回环默认 adva
 | 显式放宽 | false | `ask` | `ask`（弹窗，仍非放行） |
 
 **故意不读新键**的三处：越界目标（`OUTSIDE_PATH_CLASS`）、edit/write 的越界 `absPath`、`gitModify:"block"` 的 fallback gate —— 策略键（`ask`/`destructiveCommand`/`protectedPathPolicy`）依旧不治理越界目标，但越界目标现在**另有**一条 `protect.allowOutsideRoot` 早期放行通道（在对话框策略之前判定；未设置/空 = OS 临时根）。系统路径安全网（`rm/mv/chmod/chown` + 系统路径判定）与任何 `protect` **策略键**（`ask`/`destructiveCommand`/`protectedPathPolicy`）无关；唯一例外是 `protect.allowOutsideRoot` 的严格子路径 `rm`/`mv`（同 §3.2.2）。
+
+**234 风险登记（R1/R2/R4）**：
+
+- **R1 —— `allowOutsideRoot` 非空后 `/tmp` 静默失效**：处置为三件套 —— ① 启动期审计 `scratch_roots_replaced`（配置替换默认根时写一次，60s 进程内节流）+ 同时发一条一次性通知；② 三条 whitelist-miss FORBIDDEN 文案统一携带 `allowed outside roots: <roots>` 摘要（配置非法时回显错误原因而非空列表）。**排障口径**：`/tmp` 写被拒时**先看 `scratch_roots_replaced`**（确认配置已替换默认根）**再看 `scratch_root_config_invalid`**（确认配置值本身是否非法）。
+- **R2 —— 非引号兼容层吞并**：`section:A，B，说明` 整段进标题，**不静默通过** —— 多出的 key 必然触发 `declared_but_unchanged` 噪声；提示词以引号形式为主推（§18.2 R3）。
+- **R4 —— `deferred_to_owner` 期间闸门不落审计**：已由 `completion_gate_deferred`（234 新增事件，见 §7.5）补齐；**排障口径** = `completion_gate_deferred`（child 已转交）+ 4 个既有 `evaluateCompletionGate` 调用点（stage-advancer / flow-state / verify-advance / pipeline-handoff）；owner 侧过期 marker 的丢弃证据为 `auto_stop_pending_obsolete`。
 
 ### 19.9 审计事件
 
