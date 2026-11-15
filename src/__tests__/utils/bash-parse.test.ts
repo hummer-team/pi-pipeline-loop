@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { extractBashFileTargets, splitShellSegments, tokenize } from "../../utils/bash-parse";
+import { extractBashFileTargets, splitShellSegments, tokenize, stripInlineQuotes } from "../../utils/bash-parse";
 
 describe("extractBashFileTargets", () => {
   describe("redirect targets", () => {
@@ -395,6 +395,39 @@ describe("tokenize (exported)", () => {
 
   it("handles double-quoted strings with spaces", () => {
     expect(tokenize('echo "hello world"')).toEqual(["echo", '"hello world"']);
+  });
+});
+
+// ─── 234 CR-2-1: full shell quote removal for governed operands ──────────────
+
+describe("stripInlineQuotes (234 CR-2-1)", () => {
+  it("keeps the bare form untouched", () => {
+    expect(stripInlineQuotes("/tmp/x")).toBe("/tmp/x");
+    expect(stripInlineQuotes("/etc/pi-outside.txt")).toBe("/etc/pi-outside.txt");
+  });
+
+  it("still strips a fully-wrapping pair (stripQuotes semantics preserved)", () => {
+    expect(stripInlineQuotes('"/tmp/x"')).toBe("/tmp/x");
+    expect(stripInlineQuotes("'/tmp/x'")).toBe("/tmp/x");
+  });
+
+  it("removes quotes straddling the root boundary inside ONE token", () => {
+    // Both shapes are shell-equivalent to /tmp/x; a wrapping-pair-only strip
+    // left them canonicalizing outside the governance domain (a 7-A bypass).
+    // `//` is NOT collapsed here on purpose: path canonicalization is the
+    // matcher's single-point job (DR-1-4), and `path.resolve` collapses it.
+    expect(stripInlineQuotes('/tmp"/x"')).toBe("/tmp/x");
+    expect(stripInlineQuotes('"/tmp/"/x')).toBe("/tmp//x");
+    expect(stripInlineQuotes("/tmp/'x")).toBe("/tmp/x");
+    expect(stripInlineQuotes("'/tmp'/x")).toBe("/tmp/x");
+  });
+
+  it("removes quotes on out-of-domain operands too (pass-through unchanged)", () => {
+    expect(stripInlineQuotes('/etc"/x"')).toBe("/etc/x");
+    expect(stripInlineQuotes('"/etc/"x')).toBe("/etc/x");
+  });
+  it("keeps backslash escape handling from stripQuotes", () => {
+    expect(stripInlineQuotes("/tmp/a\\ b")).toBe("/tmp/a b");
   });
 });
 

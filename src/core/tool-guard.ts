@@ -58,7 +58,7 @@ import {
 import { ALLOWED_WRITE_ALL, AUDIT_THROTTLE_WINDOW_MS, DEFAULT_DESIGN_DIR, FROZEN_ABORT_EXEMPT_TOOLS, FROZEN_BLOCKED_READONLY_TOOLS, SPAWN_TOOL_NAMES } from "../constants";
 import { resolveGitignoreSkipDirs } from "../utils/work-dir";
 import { loadGitignoreInfo, isGitignored, type GitignoreInfo } from "../utils/gitignore";
-import { splitShellSegments, extractBashFileTargets, tokenize, stripQuotes } from "../utils/bash-parse";
+import { splitShellSegments, extractBashFileTargets, tokenize, stripInlineQuotes } from "../utils/bash-parse";
 import { createPipelineUI } from "./pipeline-ui";
 import { isFrozen, getFlowState, formatFrozenReason, formatAbortedNotifyText, formatDecisionMenuHint } from "./flow-state";
 import { safeWriteAuditLog, setAuditPipelineContext } from "../utils/auditLog";
@@ -597,8 +597,12 @@ async function checkBashFileTargets(
   // pass-through (the generic extractor never produced a target for them),
   // so the refusal surface is NOT extended beyond the frozen decision.
   // Operand tokenization reuses bash-parse `tokenize` + `stripQuotes`, which
-  // closes the `chmod 600 "/tmp/x"` quoted-operand bypass. Full mode is
-  // untouched (E2: byte-identical authorization there).
+  // closes the `chmod 600 "/tmp/x"` quoted-operand bypass. 234 CR-2-1: the
+  // operand normalization is full shell quote removal (`stripInlineQuotes`) —
+  // quotes may straddle the root boundary INSIDE one token (`/tmp"/x"`,
+  // `"/tmp/"/x`), and a wrapping-pair-only strip would classify them as `miss`
+  // (outside the governance domain) instead of refusing them like their bare
+  // form. Full mode is untouched (E2: byte-identical authorization there).
   if (isWhitelistStage(stageConfig)) {
     const baseCommand = segment.trim().split(/\s+/)[0] ?? "";
     if (baseCommand === "chmod" || baseCommand === "chown") {
@@ -608,8 +612,11 @@ async function checkBashFileTargets(
       const safeRoots = resolveAllowOutsideRootsSafe(config);
       for (const token of tokenize(segment.trim()).slice(1)) {
         if (token.startsWith("-") || token === "--") continue;
-        const operand = stripQuotes(token);
-        if (!path.isAbsolute(operand)) continue;
+        // 234 CR-2-1: remove quote characters at ANY token position so a
+        // quote straddling the root boundary (`/tmp"/x"`, `"/tmp/"/x`)
+        // canonicalizes to the same literal (`/tmp/x`) its bare form does.
+        const operand = stripInlineQuotes(token);
+        if (!operand || !path.isAbsolute(operand)) continue;
         if (targets.some((t) => t.target === operand)) continue;
         if (!safeRoots.ok) {
           targets.push({ kind: "file-arg", target: operand });

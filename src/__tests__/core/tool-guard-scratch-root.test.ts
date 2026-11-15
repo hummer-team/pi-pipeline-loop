@@ -138,6 +138,27 @@ describe("234 Phase 3: scratch-root behavior matrix (plan + whitelistMiss deny)"
     expectBlocked(chmod.result);
   });
 
+  // 234 CR-2-1: quotes straddling the root boundary INSIDE one token are
+  // shell-equivalent to `chmod 600 /tmp/x`; a wrapping-pair-only strip used
+  // to canonicalize them OUT of the governance domain (fail-open `miss`).
+  it("bash: chmod 600 /tmp\"/x\" → blocked (quote straddling the root boundary, CR-2-1)", async () => {
+    const chmod = await run(config(), m(), { name: "bash", arguments: { command: 'chmod 600 /tmp"/x"' } });
+    expectBlocked(chmod.result);
+  });
+
+  it("bash: chmod 600 \"/tmp/\"/x → blocked (quote straddling the root boundary, CR-2-1)", async () => {
+    const chmod = await run(config(), m(), { name: "bash", arguments: { command: 'chmod 600 "/tmp/"/x' } });
+    expectBlocked(chmod.result);
+  });
+
+  // 234 CR-2-1: the same normalization keeps the pre-234 pass-through for
+  // out-of-project operands — the shell-equivalent `/etc/x` stays allowed.
+  it("bash: chmod 600 /etc\"/x\" → allowed (quote-normalized out-of-domain operand, pre-234 pass-through)", async () => {
+    const { result, audit } = await run(config(), m(), { name: "bash", arguments: { command: 'chmod 600 /etc"/x"' } });
+    expectAllowed(result);
+    expect(audit).not.toContain("scratch_");
+  });
+
   it("bash: chmod 600 /tmp → blocked (the root itself stays refused, 7-A)", async () => {
     const chmod = await run(config(), m(), { name: "bash", arguments: { command: "chmod 600 /tmp" } });
     expectBlocked(chmod.result);

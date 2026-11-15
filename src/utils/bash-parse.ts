@@ -118,6 +118,25 @@ export function stripQuotes(s: string): string {
 }
 
 /**
+ * 234 CR-2-1: full shell quote removal — strips quote characters at ANY
+ * position of a token, not only a fully-wrapping pair.
+ *
+ * `stripQuotes` alone only handles a token that opens and closes with the
+ * SAME quote character. A quote may straddle a path boundary inside one
+ * token (`/tmp"/x"`, `"/tmp/"/x`): the shell still passes the single literal
+ * `/tmp/x`, while the partially-stripped form canonicalizes elsewhere and
+ * escapes a domain check. Removing every remaining `'`/`"` character after
+ * `stripQuotes` (which keeps the escape handling) makes such operands reach
+ * the SAME classification as their bare form.
+ *
+ * @param s - Token as produced by `tokenize` (quote characters preserved)
+ * @returns The literal operand the shell would pass (quotes removed)
+ */
+export function stripInlineQuotes(s: string): string {
+  return stripQuotes(s).replace(/['"]/g, "");
+}
+
+/**
  * Checks if a token looks like a flag (starts with -)
  */
 function isFlag(token: string): boolean {
