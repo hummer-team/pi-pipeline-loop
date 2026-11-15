@@ -31,6 +31,7 @@ import {
   extractLegacyUpdateSections,
   narrowUpdateArtifact,
 } from "../../../core/design-review/update-artifact";
+import { computeSectionHashes } from "../../../core/design-review/section-hashes";
 import { standaloneReceiptContent } from "../../helpers";
 
 const PLAN = "/abs/proj/docs/194_Feat_plan.md";
@@ -134,6 +135,22 @@ describe("194 Phase 1: standalone update receipt validation", () => {
     );
     expect(verdict.status).toBe("paused");
     if (verdict.status === "paused") expect(verdict.reason).toBe("no-change");
+  });
+
+  it("an unclosed section quote is an EXPLICIT failure (234: pre-234 it was silently ignored)", () => {
+    const receipt = validReceipt({ changesMade: ['- DR-4-1: section:"未闭合 — x'] });
+    const verdict = validateDesignReviewUpdate(
+      baseInput({
+        baselineSectionHashes: computeSectionHashes(BASELINE_PLAN),
+        output: standaloneOutput(receipt),
+      }),
+    );
+    expect(verdict.status).toBe("invalid");
+    if (verdict.status === "invalid") {
+      expect(verdict.failures.some((f) => f.startsWith("section_quote_unclosed"))).toBe(true);
+      // The failure line echoes the verbatim source line for the feedback renderer.
+      expect(verdict.failures.join(" ")).toContain('section:"未闭合 — x');
+    }
   });
 
   describe("the receipt is never back-filled from the plan body", () => {

@@ -99,7 +99,7 @@ describe("229 Phase 3: parseChangesMadeLocations / parseChangesMadeIssueLinks", 
   it("parses Phase numbers + `section:<title>` declarations in order", () => {
     expect(
       parseChangesMadeLocations(["- Phase 2 — a", "- section:验收 — b", "- 阶段 5 — c"]),
-    ).toEqual({ phases: [2, 5], sections: ["验收"] });
+    ).toEqual({ phases: [2, 5], sections: ["验收"], diagnostics: [] });
   });
 
   it("per-issue links: `- DR-2-1: Phase 3 — …`", () => {

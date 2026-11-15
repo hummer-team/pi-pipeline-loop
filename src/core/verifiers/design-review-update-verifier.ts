@@ -393,6 +393,17 @@ function validateStandaloneReceipt(
   } else {
     // ── mechanical declared-vs-actual scope ─────────────
     const declared = parseChangesMadeLocations(changeEntries);
+    // 234 (4a-A): an UNCLOSED quote is an explicit failure (the pre-234
+    // parser silently ignored such declarations, which then surfaced as an
+    // unrelated scope_violation). `section_title_unparsed` stays
+    // feedback-only — it must NOT hard-fail a receipt with no out-of-scope
+    // edits, and the failure copy must not duplicate scope_violation content.
+    for (const diagnostic of declared.diagnostics) {
+      if (diagnostic.code !== "section_quote_unclosed") continue;
+      failures.push(
+        `section_quote_unclosed — ${diagnostic.rawLine} (a quoted section title must be closed with the same quote; use section:"<exact heading>")`,
+      );
+    }
     const perIssueLinks = parseChangesMadeIssueLinks(changeEntries);
     const linkByIssue = new Map(perIssueLinks.map((l) => [l.issueId, l]));
     const current = computeSectionHashes(input.planContent);

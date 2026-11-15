@@ -263,12 +263,29 @@ export const RECEIPT_IDENTITY_FIELDS = {
  */
 const PHASE_LOCATION_RE = /(phase\s*\d+|阶段\s*\d+)/i;
 
-// a `### Changes Made` entry may also declare a NON-Phase
-// top-level section by its title (`section:<title>`; B15 all-section coverage). The
-// regex stays LOCAL to this module (single source, reused by
-// parseChangesMadeLocations below). The title is bounded by the natural
-// entry separators (dash/pipe/comma/colon) so trailing prose never leaks in.
-const SECTION_LOCATION_RE = /section[:：]\s*([^，。,;|—\-]+?)(?=\s*(?:—|–|,|;|\||$))/i;
+/**
+ * A `### Changes Made` entry may also declare a NON-Phase top-level section.
+ * 234 (4a-A/4b-A): the declaration grammar is a two-constant scanner instead
+ * of one monolithic regex:
+ *   - SECTION_DECL_SCAN_RE finds every `section:` start on a line (a single
+ *     entry may declare SEVERAL locations);
+ *   - an opening quote (half or full width) switches to QUOTED mode where the
+ *     title is verbatim up to the SAME closing quote (no escaping; a title
+ *     containing `"` must use the full-width pair);
+ *   - otherwise the BARE title keeps the legacy ASCII-separator bound but
+ *     Chinese punctuation (`，` `。`) now belongs to the title (the old class
+ *     excluded them, which made such headings unparseable).
+ */
+const SECTION_DECL_SCAN_RE = /section[:：]\s*/gi;
+
+/** Accepted opening→closing quote pairs (half/full width, no escaping). */
+const SECTION_QUOTE_PAIRS: ReadonlyMap<string, string> = new Map([
+  ['"', '"'],
+  ["\u201C", "\u201D"],
+]);
+
+/** Bare (unquoted) title: bounded by ASCII separators; Chinese punctuation (`，` `。`) is PART of the title. */
+const UNQUOTED_SECTION_TITLE_RE = /^([^,;|—\-]+?)(?=\s*(?:—|–|,|;|\||$))/;
 
 /** Global form of the SAME Phase-location pattern (single source). */
 const PHASE_LOCATION_RE_GLOBAL = /(?:phase|阶段)\s*[:：\-—]?\s*(\d+)/gi;
@@ -292,31 +309,94 @@ export function hasPhaseLocationMarker(lines: readonly string[]): boolean {
 export interface DeclaredUpdateScope {
   phases: number[];
   sections: string[];
+  /** 234: line-level syntax diagnostics (`section_quote_unclosed` etc.). */
+  diagnostics: SectionDeclarationDiagnostic[];
+}
+
+/**
+ * 234 (4a-A): one line-level syntax diagnostic of a `section:` declaration.
+ * `section_quote_unclosed` FAILS the receipt (explicit channel instead of the
+ * old silent-ignore); `section_title_unparsed` is feedback-only.
+ */
+export interface SectionDeclarationDiagnostic {
+  /** `section_quote_unclosed` fails the receipt; `section_title_unparsed` is feedback-only. */
+  code: "section_quote_unclosed" | "section_title_unparsed";
+  /** Verbatim (trimmed) source line, echoed to the model. */
+  rawLine: string;
+  /** Recoverable title, when the heuristic found one. */
+  title?: string;
+  /** Ready-to-paste fragment, e.g. `section:"前置实测（A，B）"`. */
+  suggestedDeclaration?: string;
+}
+
+/**
+ * Collect every `section:` declaration on ONE line into the declared set
+ * (first-declaration order, deduped by title) plus syntax diagnostics.
+ * Pure; shared by parseChangesMadeLocations only (single source, E4).
+ */
+function collectSectionDeclarations(
+  line: string,
+  sections: string[],
+  seenSection: Set<string>,
+  diagnostics: SectionDeclarationDiagnostic[],
+): void {
+  const pushTitle = (title: string): void => {
+    if (title !== "" && !seenSection.has(title)) {
+      seenSection.add(title);
+      sections.push(title);
+    }
+  };
+  for (const m of line.matchAll(SECTION_DECL_SCAN_RE)) {
+    const body = line.slice((m.index ?? 0) + m[0].length);
+    const closeQuote = SECTION_QUOTE_PAIRS.get(body[0] ?? "");
+    if (closeQuote !== undefined) {
+      // QUOTED mode: the title is verbatim up to the SAME closing quote;
+      // outer whitespace is trimmed but NO trailing punctuation is stripped
+      // (the bare form's strip stays bare-form-only).
+      const endIdx = body.indexOf(closeQuote, 1);
+      if (endIdx === -1) {
+        diagnostics.push({ code: "section_quote_unclosed", rawLine: line.trim() });
+        continue;
+      }
+      pushTitle(body.slice(1, endIdx).trim());
+      continue;
+    }
+    // BARE mode (compat layer): ASCII separators bound the title.
+    const bare = UNQUOTED_SECTION_TITLE_RE.exec(body);
+    if (bare && bare[1] !== undefined) {
+      pushTitle(bare[1].trim().replace(/[，。,;|]+$/, "").trim());
+      continue;
+    }
+    // Nothing recoverable: feedback-only diagnostic with a ready-to-paste fix.
+    const heuristic = body.split(/[—–,;|]/)[0]?.trim() ?? "";
+    diagnostics.push({
+      code: "section_title_unparsed",
+      rawLine: line.trim(),
+      ...(heuristic !== "" ? { title: heuristic } : {}),
+      suggestedDeclaration: `section:“${heuristic}”`,
+    });
+  }
 }
 
 /**
  * parse the DECLARED scope from `### Changes Made`
  * entries. Accepts the same bilingual "Phase <n>" markers as
  * `hasPhaseLocationMarker` PLUS the `section:<title>` form for non-Phase
- * top-level sections (B15). Pure; order follows the first declaration.
+ * top-level sections (B15). 234: a line may declare SEVERAL sections
+ * (`matchAll`), quoted titles are verbatim, unclosed quotes surface as
+ * diagnostics. Pure; order follows the first declaration.
  */
 export function parseChangesMadeLocations(lines: readonly string[]): DeclaredUpdateScope {
   const phases: number[] = [];
   const sections: string[] = [];
+  const diagnostics: SectionDeclarationDiagnostic[] = [];
   const seenPhase = new Set<number>();
   const seenSection = new Set<string>();
   for (const line of lines) {
     extractPhaseNumbers(line, phases, seenPhase);
-    const sectionMatch = SECTION_LOCATION_RE.exec(line);
-    if (sectionMatch && sectionMatch[1] !== undefined) {
-      const title = sectionMatch[1].trim().replace(/[，。,;|]+$/, "").trim();
-      if (title !== "" && !seenSection.has(title)) {
-        seenSection.add(title);
-        sections.push(title);
-      }
-    }
+    collectSectionDeclarations(line, sections, seenSection, diagnostics);
   }
-  return { phases, sections };
+  return { phases, sections, diagnostics };
 }
 
 /** one `- <issueId>: <phase note>` entry. */
