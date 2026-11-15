@@ -21,6 +21,7 @@ import { freezeAndPrompt } from "./flow-state";
 import { armStageWatchdog } from "./stage-watchdog";
 // 193 Phase 0: report-domain failures carry the complete corrective template
 import { buildDesignReviewReportFeedback } from "./design-review/report-feedback";
+import { buildDesignReviewUpdateFeedback } from "./design-review/update-feedback";
 import { buildPlanDocFeedback } from "./plan-doc-feedback";
 // 225 Phase 1: commit-evidence corrective feedback (plan-doc-feedback pattern).
 import { buildGitDeliveryFeedback } from "./git-delivery-feedback";
@@ -1148,6 +1149,26 @@ export async function applyVerifyFail(
     }, "warn");
   }
 
+  // 234 Phase 1 (5-B): an UPDATE RECEIPT format defect gets the exact
+  // `### Changes Made` grammar plus line-level syntax diagnostics parsed from
+  // the trusted receipt document (never reverse-inferred from failure prose).
+  // Update feedback keeps priority over plan-doc feedback (ruleType-gated).
+  const updateFeedback = await buildDesignReviewUpdateFeedback({
+    meta,
+    stageName,
+    failures: verifyFailures,
+  });
+  if (updateFeedback) {
+    await safeWriteAuditLog("design_review_update_feedback", {
+      pipelineId: meta.pipelineId,
+      stage: stageName,
+      method,
+      receiptDoc: updateFeedback.receiptDoc,
+      defectCount: String(updateFeedback.failures.length),
+      defects: updateFeedback.failures.join("; ").slice(0, 500),
+    }, "warn");
+  }
+
   // 225 Phase 1 (T4): commit-evidence / git-invariant corrective feedback.
   // Git feedback is structurally disjoint from report/plan feedback by stage
   // in the common case, and keeps the documented `??` precedence (report >
@@ -1168,18 +1189,25 @@ export async function applyVerifyFail(
     }, "warn");
   }
 
-  // One corrective text for every consumer below (report wins over plan).
+  // One corrective text for every consumer below (report wins over update,
+  // update wins over plan).
   //
-  // 204 invariant (review issue 3): the `??` precedence is UNCONSTRUCTIBLE as a
-  // both-present case, not merely untested. `buildDesignReviewReportFeedback()`
-  // can only fire on the design-review stages and `buildPlanDocFeedback()` can
-  // only fire when `stageName === "plan"`, so at most one of the two is ever
-  // non-null here. Do NOT "fix" the ordering by adding a precedence test — a
-  // test for it cannot exist. Keep the stage gates in those two builders as the
-  // single source of this contract.
-  const correctiveMessage = reportFeedback?.message ?? planFeedback?.message ?? gitFeedback?.message;
+  // 204 invariant (review issue 3), 234 extension: the `??` precedence is
+  // UNCONSTRUCTIBLE as a both-present case, not merely untested. The three
+  // corrective builders are pairwise exclusive by ruleType / stage:
+  // - report  = ruleType `designReviewReport` on the design-review stage;
+  // - update  = ruleType `designReviewUpdate` on stage `plan` (234);
+  // - plan-doc = ruleTypes `requiredFile|requiredFiles|fileContentPattern` on
+  //   stage `plan` — a DISJOINT rule set from update's, so even though update
+  //   and plan-doc share the `plan` stage they can never both fire; the
+  //   ruleType gates in the two builders are the single source of this
+  //   contract. Do NOT "fix" the ordering by adding a precedence test — a test
+  //   for a both-present case cannot exist.
+  const correctiveMessage =
+    reportFeedback?.message ?? updateFeedback?.message ?? planFeedback?.message ?? gitFeedback?.message;
   let failLabel = "verify failed";
   if (planFeedback) failLabel = "plan doc invalid";
+  if (updateFeedback) failLabel = "update receipt invalid"; // 234 Phase 1
   if (reportFeedback) failLabel = "report format invalid";
   if (gitFeedback) failLabel = "commit evidence invalid"; // 225 Phase 1 (T4)
 

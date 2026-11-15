@@ -534,4 +534,48 @@ describe("194 Phase 4: standalone update-receipt asset consistency", () => {
     expect(yml).toContain("`{completionMarker}` marker");
     expect(yml).toContain("auto-verifies (completionMarker)");
   });
+
+  it("234: BOTH update sources teach the section declaration syntax, line-by-line in sync", () => {
+    const yml = readTemplate(path.join("references", "pipeline-stage-prompt.yml"));
+    const yamlBody = extractYamlBlock(yml, DESIGN_REVIEW_UPDATE_PROMPT_KEY);
+
+    // Both sources carry the quoted `section:` form …
+    expect(yamlBody).toContain('section:"');
+    expect(DEFAULT_DESIGN_REVIEW_UPDATE_PROMPT).toContain('section:"');
+    // … and NEVER teach the over-tight "quotes REQUIRED" wording (the bare
+    // form stays legal — frozen decision 4a-④ / review DR-1-7).
+    expect(yamlBody).not.toMatch(/quotes are REQUIRED/i);
+    expect(DEFAULT_DESIGN_REVIEW_UPDATE_PROMPT).not.toMatch(/quotes are REQUIRED/i);
+
+    // The 234 `### Changes Made` syntax segment is IDENTICAL in both sources
+    // (after dedenting the YAML block) — the existing YAML ↔ default
+    // line-by-line sync contract extends to the appended segment.
+    const syntaxSegment = [
+      '- <issueId>: Phase <n> — <note>                                  (plan Phase sections)',
+      '- <issueId>: section:"<exact `## <heading>` text>" — <note>       (non-Phase top-level sections; PREFER the quoted form — the only form that can declare ANY heading verbatim, incl. ASCII , ; | —)',
+      '- one entry may declare SEVERAL locations: `- DR-2-1: Phase 3, section:"前置实测（A，B）"`',
+      '- quotes: ASCII "…" or full-width “…” (same pair to open/close); an unclosed quote is an ERROR (section_quote_unclosed), never silently ignored',
+      "- the bare form `section:<heading>` still works, but its title stops at ASCII , ; | — or line end (Chinese ，。 belong to the title)",
+    ];
+    const yamlSegment = extractSegmentAfter(yamlBody, "### Changes Made");
+    const defaultSegment = extractSegmentAfter(DEFAULT_DESIGN_REVIEW_UPDATE_PROMPT, "### Changes Made");
+    for (const syntaxLine of syntaxSegment) {
+      expect(yamlSegment).toContain(syntaxLine);
+      expect(defaultSegment).toContain(syntaxLine);
+    }
+  });
 });
+
+/** Dedented content lines of the block following `heading` (until a blank tail/next heading). */
+function extractSegmentAfter(source: string, heading: string): string[] {
+  const lines = source.split("\n");
+  const start = lines.findIndex((l) => l.trim() === heading);
+  const out: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i]!.replace(/^ {3}/, "").trimEnd(); // dedent the YAML 3-space block
+    if (line === "```" || line === "..." || /^#{1,3} /.test(line)) break;
+    if (line.trim() === "") continue;
+    out.push(line);
+  }
+  return out;
+}

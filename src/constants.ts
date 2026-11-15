@@ -542,6 +542,11 @@ sub-sections are exact; the receipt document carries EXACTLY ONE such section):
 ### Changes Made
 
 - <issueId>: <where in the plan the issue was addressed, citing the plan Phase (e.g. "Phase 3")>
+- <issueId>: Phase <n> — <note>                                  (plan Phase sections)
+- <issueId>: section:"<exact \`## <heading>\` text>" — <note>       (non-Phase top-level sections; PREFER the quoted form — the only form that can declare ANY heading verbatim, incl. ASCII , ; | —)
+- one entry may declare SEVERAL locations: \`- DR-2-1: Phase 3, section:"前置实测（A，B）"\`
+- quotes: ASCII "…" or full-width “…” (same pair to open/close); an unclosed quote is an ERROR (section_quote_unclosed), never silently ignored
+- the bare form \`section:<heading>\` still works, but its title stops at ASCII , ; | — or line end (Chinese ，。 belong to the title)
 ...
 \`\`\`
 

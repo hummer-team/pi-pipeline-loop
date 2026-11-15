@@ -299,6 +299,11 @@ design_review_update_prompt: |
    ### Changes Made
 
    - where in the plan each fixed issue was addressed, citing the plan Phase (e.g. "Phase 3"), for the next review round
+   - <issueId>: Phase <n> — <note>                                  (plan Phase sections)
+   - <issueId>: section:"<exact `## <heading>` text>" — <note>       (non-Phase top-level sections; PREFER the quoted form — the only form that can declare ANY heading verbatim, incl. ASCII , ; | —)
+   - one entry may declare SEVERAL locations: `- DR-2-1: Phase 3, section:"前置实测（A，B）"`
+   - quotes: ASCII "…" or full-width “…” (same pair to open/close); an unclosed quote is an ERROR (section_quote_unclosed), never silently ignored
+   - the bare form `section:<heading>` still works, but its title stops at ASCII , ; | — or line end (Chinese ，。 belong to the title)
    ```
 
    **Constraints**:
