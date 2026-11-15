@@ -586,9 +586,11 @@ describe("193 Phase 0: consumeDesignReviewResult is honest and counts once", () 
     }
   });
 
-  it("UPDATE-domain failures record budget but never render the report template", async () => {
-    // update_running IS a running phase (budget applies), but the failure
-    // belongs to the update deliverable domain → existing generic text only.
+  it("UPDATE-domain failures record budget and render the DEDICATED update feedback (234)", async () => {
+    // update_running IS a running phase (budget applies). The failure belongs
+    // to the update deliverable domain: pre-234 it kept the generic text only;
+    // 234 Phase 1 (5-B) now renders the DEDICATED update receipt feedback
+    // (never the report template — that stays report-domain exclusive).
     const meta = updateMeta();
     const ctx = makeCtx(meta);
     const outcome: DesignReviewEntryOutcome = await consumeDesignReviewResult({
@@ -605,8 +607,11 @@ describe("193 Phase 0: consumeDesignReviewResult is honest and counts once", () 
     });
     expect(outcome.failureRecorded).toBe(true);
     expect(outcome.toolResult!.success).toBe(false);
+    // Still never the REPORT template.
     expect(outcome.toolResult!.message).not.toContain(TEMPLATE_MARKER);
-    expect(outcome.toolResult!.message).toContain("SKILL output format requirements");
+    // The dedicated update-domain corrective copy (234 Phase 1).
+    expect(outcome.toolResult!.message).toContain("is NOT a valid update receipt");
+    expect(outcome.toolResult!.message).toContain("### Changes Made — exact syntax");
     expect(ctx.currentMeta.verifyAttempts).toBe(1);
   });
 });

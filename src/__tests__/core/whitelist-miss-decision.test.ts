@@ -392,7 +392,9 @@ describe("whitelist-miss decision routing (218 Phase 2)", () => {
   // ── Case 5b (T2.6, Q24-B): out-of-root absolute file-arg targets ─────────
   it("out-of-root bash file-arg → ONE @outside ask; Deny counts '@outside'; session Allow stores absolute path", async () => {
     boot("ask");
-    const OUT = join(tmpdir(), "pi-wlmiss-out-" + Date.now());
+    // 234: tmpdir() is now a GRANTED scratch root — the out-of-root sample base
+    // moved to /etc (never an allowed root); the guard only inspects the path.
+    const OUT = "/etc/pi-wlmiss-out-" + Date.now();
     const outTarget = join(OUT, "o.txt");
     const meta = makeTestMeta({ pipelineId: "wl5c", currentStage: "develop" });
 
@@ -420,7 +422,8 @@ describe("whitelist-miss decision routing (218 Phase 2)", () => {
 
   it("out-of-root write tool → ONE @outside ask, Deny counts '@outside' (no violation)", async () => {
     boot("ask");
-    const OUT = join(tmpdir(), "pi-wlmiss-out-w-" + Date.now());
+    // 234: same as above — /etc keeps this genuinely out-of-root.
+    const OUT = "/etc/pi-wlmiss-out-w-" + Date.now();
     const outTarget = join(OUT, "w.txt");
     const meta = makeTestMeta({ pipelineId: "wl5d", currentStage: "develop" });
     const { ctx, menus } = harness(meta, W_DENY);

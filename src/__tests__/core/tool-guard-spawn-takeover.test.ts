@@ -269,7 +269,8 @@ describe("G5 (188): protect.ask dialog for out-of-project path blocks", () => {
 
     const meta = makeTestMeta({ currentStage: "develop" });
     const ctx = createMockCtx(meta, { selectReturn: COMMAND_ASK_OPTIONS[1] });
-    ctx.toolCall = { name: "write", arguments: { file_path: "/tmp/outside-ask-allow.md" } };
+    // 234: /tmp is now a granted scratch root — the outside sample moved to /etc.
+    ctx.toolCall = { name: "write", arguments: { file_path: "/etc/pi-outside-ask-allow.md" } };
 
     const hook = createToolGuard(config);
     const result = await hook.handler(ctx as any);
@@ -295,7 +296,7 @@ describe("G5 (188): protect.ask dialog for out-of-project path blocks", () => {
 
     const meta = makeTestMeta({ currentStage: "develop" });
     const ctx = createMockCtx(meta, { selectReturn: COMMAND_ASK_OPTIONS[0] });
-    ctx.toolCall = { name: "write", arguments: { file_path: "/tmp/outside-ask-deny.md" } };
+    ctx.toolCall = { name: "write", arguments: { file_path: "/etc/pi-outside-ask-deny.md" } };
 
     const hook = createToolGuard(config);
     const result = await hook.handler(ctx as any);
@@ -323,7 +324,7 @@ describe("G5 (188): protect.ask dialog for out-of-project path blocks", () => {
 
     const meta = makeTestMeta({ currentStage: "develop" });
     const ctx = createMockCtx(meta);
-    ctx.toolCall = { name: "write", arguments: { file_path: "/tmp/outside-noask.md" } };
+    ctx.toolCall = { name: "write", arguments: { file_path: "/etc/pi-outside-noask.md" } };
     let selectCalled = false;
     ctx.ui.select = async () => { selectCalled = true; return COMMAND_ASK_OPTIONS[1]; };
 
