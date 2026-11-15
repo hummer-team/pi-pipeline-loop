@@ -98,6 +98,18 @@ export function isSystemPath(targetPath: string): boolean {
 import * as path from "node:path";
 
 /**
+ * 234 Phase 3 (7-A): optional relaxer for the tier-2 system-path heuristic.
+ * Injected ONLY by whitelist-mode stages: `rm`/`mv` on STRICT subpaths of an
+ * allowed outside root skip the tier-2 rejection; `chmod`/`chown`, the root
+ * itself, glob targets and tier-1 patterns are never relaxed. Without opts
+ * the behaviour is byte-identical to pre-234.
+ */
+export interface DestructiveCommandOptions {
+  /** Sync relaxer consulted per tier-2 system-path hit: true ⇒ skip this target. */
+  relaxTarget?: (target: string, baseCommand: string) => boolean;
+}
+
+/**
  * Checks if a bash command is potentially destructive.
  *
  * Two-tier detection:
@@ -106,16 +118,17 @@ import * as path from "node:path";
  * 2. Path heuristic — checks if destructive file commands target system paths
  *
  * @param command - The bash command to check
+ * @param opts - Optional relaxer injection (whitelist-mode scratch roots only)
  * @returns true if the command appears destructive
  */
-export function isDestructiveCommand(command: string): boolean {
+export function isDestructiveCommand(command: string, opts?: DestructiveCommandOptions): boolean {
   // Normalize path traversal tricks (/./ and multiple slashes) before pattern matching
   // This prevents bypass like `> /dev/./sda` evading `>\s*\/dev\/sd` pattern
   const normalizedCommand = command
     .replace(/\/\.\//g, "/")   // /dev/./sda → /dev/sda
     .replace(/\/\/+/g, "/");   // collapse multiple slashes
 
-  // Tier 1: Pattern matching (on normalized command)
+  // Tier 1: Pattern matching (on normalized command) — NEVER relaxed.
   for (const pattern of DESTRUCTIVE_COMMAND_PATTERNS) {
     if (pattern.test(normalizedCommand)) {
       return true;
@@ -127,13 +140,15 @@ export function isDestructiveCommand(command: string): boolean {
   if (targets.length > 0) {
     // Extract the base command (first token)
     const baseCommand = command.trim().split(/\s+/)[0];
-    
+
     if (DESTRUCTIVE_FILE_COMMANDS.has(baseCommand)) {
-      // Check if any target is a system-level path
+      // Check if any target is a system-level path. 234: a whitelist-mode
+      // relaxer may skip an allowed-root subpath target — the command stays
+      // destructive while ANY non-relaxed system target remains.
       for (const target of targets) {
-        if (isSystemPath(target.target)) {
-          return true;
-        }
+        if (!isSystemPath(target.target)) continue;
+        if (opts?.relaxTarget?.(target.target, baseCommand) === true) continue;
+        return true;
       }
     }
   }

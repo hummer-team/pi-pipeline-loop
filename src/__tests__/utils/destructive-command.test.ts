@@ -207,3 +207,51 @@ describe("DESTRUCTIVE_COMMAND_PATTERNS", () => {
     }
   });
 });
+
+describe("234 Phase 3: relaxTarget injection (whitelist-mode scratch roots only)", () => {
+  /** The production relaxer semantics: only rm/mv on strict subpaths of an allowed root. */
+  const relax = (target: string, baseCommand: string): boolean =>
+    (baseCommand === "rm" || baseCommand === "mv")
+    && !target.includes("*")
+    && /^\/tmp\//.test(target);
+
+  it("rm/mv on an allowed-root subpath is relaxed to not destructive", () => {
+    expect(isDestructiveCommand("rm /tmp/x.ts", { relaxTarget: relax })).toBe(false);
+    expect(isDestructiveCommand("mv /tmp/x.ts /tmp/y.ts", { relaxTarget: relax })).toBe(false);
+  });
+
+  it("a MIXED target list stays destructive (only allowed-root targets are skipped)", () => {
+    expect(isDestructiveCommand("rm /tmp/x.ts /etc/passwd", { relaxTarget: relax })).toBe(true);
+  });
+
+  it("chmod/chown are never relaxed (tier-1 forms; tier-2 never extracts their operands)", () => {
+    // chmod/chown are not in the generic FILE_ARG extractor (pre-existing),
+    // so tier-2 never sees their plain operands — the guard's file-arg layer
+    // denies those in whitelist mode. What the destructive layer must prove:
+    // chmod/chown patterns are never relaxed away.
+    expect(isDestructiveCommand("chmod -R 777 /*", { relaxTarget: relax })).toBe(true);
+    expect(isDestructiveCommand("chown -R me /etc", { relaxTarget: relax })).toBe(true);
+    // A plain chmod stays non-destructive here exactly as pre-234 (no opts).
+    expect(isDestructiveCommand("chmod 600 /tmp/x")).toBe(false);
+  });
+
+  it("a glob target is never relaxed (tier-2 glob guard)", () => {
+    expect(isDestructiveCommand("rm /tmp/*", { relaxTarget: relax })).toBe(true);
+    expect(isDestructiveCommand("rm -rf /tmp/*", { relaxTarget: relax })).toBe(true);
+  });
+
+  it("tier-1 patterns are NEVER relaxed", () => {
+    expect(isDestructiveCommand("sudo rm /tmp/x.ts", { relaxTarget: relax })).toBe(true);
+    expect(isDestructiveCommand("rm -rf /", { relaxTarget: relax })).toBe(true);
+  });
+
+  it("the root itself is never relaxed", () => {
+    expect(isDestructiveCommand("rm /tmp", { relaxTarget: relax })).toBe(true);
+  });
+
+  it("NO opts ⇒ byte-identical pre-234 behaviour", () => {
+    expect(isDestructiveCommand("rm /tmp/x.ts")).toBe(true);
+    expect(isDestructiveCommand("rm /etc/passwd")).toBe(true);
+    expect(isDestructiveCommand("echo hello")).toBe(false);
+  });
+});

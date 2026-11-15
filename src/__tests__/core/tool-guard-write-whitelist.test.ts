@@ -268,8 +268,9 @@ describe("createToolGuard", () => {
 
       const meta = makeTestMeta();
       const ctx = createMockCtx(meta);
-      // Absolute path clearly outside project root
-      ctx.toolCall = { name: "write", arguments: { file_path: "/tmp/outside-x.md" } };
+      // 234: `/tmp` is now a GRANTED scratch root — the outside sample moved
+      // to /etc (never an allowed root) to keep the out-of-root denial cover.
+      ctx.toolCall = { name: "write", arguments: { file_path: "/etc/pi-outside-x.md" } };
 
       const hook = createToolGuard(config);
       const result = await hook.handler(ctx as any);

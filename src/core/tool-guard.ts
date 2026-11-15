@@ -72,6 +72,15 @@ import { resolveGitModifyPolicy, describeGitModifySource } from "../utils/protec
 import { staleConfigNotice } from "../utils/config-staleness";
 import { recordViolation, checkViolationBreaker } from "./violation-tracker";
 import { isDestructiveCommand, buildBlockedReason, isSystemPath } from "../utils/destructive-command";
+// 234 Phase 3 (6-A/7-A): the allowed OUTSIDE-project root set (single module).
+import {
+  classifyOutsideRootTarget,
+  describeAllowOutsideRoots,
+  isScratchRelaxableTarget,
+  matchAllowedOutsideRoot,
+  resolveAllowOutsideRootsSafe,
+  type SafeAllowRoots,
+} from "../utils/allow-outside-root";
 import { askCommandDecision } from "../utils/protect-ask";
 // 225 Phase 0: positive audit for ALLOWED git writes (never intercepts).
 import { recordAllowedGitWrite } from "./git-write-observability";
@@ -447,6 +456,79 @@ async function auditWhitelistAllowExempt(
   }
 }
 
+/**
+ * 234 (P3/E2 single-source): the whitelist-mode predicate — stage declares a
+ * write whitelist that does NOT include the full-access marker. Shared by the
+ * write branch, the bash file-arg branch and the destructive relaxer so the
+ * three call sites can never drift apart.
+ */
+function isWhitelistStage(stageConfig: { allowedWritePaths?: string[] }): boolean {
+  return (
+    stageConfig.allowedWritePaths !== undefined &&
+    !stageConfig.allowedWritePaths.includes(ALLOWED_WRITE_ALL)
+  );
+}
+
+/**
+ * 234: the allowed outside roots for THIS config. A bad LIVE config degrades
+ * to `[]` (every target denied — authorization identical to pre-234) while
+ * the reason is carried by `describeAllowOutsideRoots` into the FORBIDDEN copy.
+ */
+function allowRootsOrEmpty(config: PipelineConfig): string[] {
+  const safe = resolveAllowOutsideRootsSafe(config);
+  return safe.ok ? safe.resolved.roots : [];
+}
+
+/**
+ * 234 (R1): throttled audit for a write GRANTED by the scratch-root channel
+ * (key = `scratch_write_allowed:${stage}` — one record per stage per window).
+ */
+async function auditScratchWriteAllowed(
+  absPath: string,
+  stage: PipelineStage,
+  pipelineId: string,
+  root: string,
+): Promise<void> {
+  if (!shouldEmitWithinWindow(`scratch_write_allowed:${stage}`, AUDIT_THROTTLE_WINDOW_MS)) return;
+  try {
+    await safeWriteAuditLog("scratch_write_allowed", { pipelineId, stage, path: absPath, root });
+  } catch (err) {
+    await safeWriteAuditLog(
+      "tool_guard_diagnostic",
+      { action: "scratch_write_allowed_audit_failed", stage, path: absPath, error: String(err) },
+      "warn",
+    );
+  }
+}
+
+/** 234 (7-A): throttled audit for a destructive `rm`/`mv` granted on a scratch root subpath. */
+async function auditScratchDestructiveAllowed(
+  absTarget: string,
+  stage: PipelineStage,
+  pipelineId: string,
+  root: string,
+): Promise<void> {
+  if (!shouldEmitWithinWindow(`scratch_destructive_allowed:${stage}`, AUDIT_THROTTLE_WINDOW_MS)) return;
+  try {
+    await safeWriteAuditLog("scratch_destructive_allowed", { pipelineId, stage, path: absTarget, root });
+  } catch (err) {
+    await safeWriteAuditLog(
+      "tool_guard_diagnostic",
+      { action: "scratch_destructive_allowed_audit_failed", stage, path: absTarget, error: String(err) },
+      "warn",
+    );
+  }
+}
+
+/**
+ * 234 (R1): the allowed-roots suffix for the three whitelist-miss FORBIDDEN
+ * reasons. A bad config echoes the CONFIG ERROR (never a silent empty list).
+ */
+function describeAllowedRootsForReason(config: PipelineConfig): string {
+  const safe: SafeAllowRoots = resolveAllowOutsideRootsSafe(config);
+  return describeAllowOutsideRoots(safe);
+}
+
 // askProtectDecision is shared with pipeline-init (verify merge ask).
 // Implementation moved to ../utils/protect-ask.ts — imported below.
 import { askProtectDecision } from "../utils/protect-ask";
@@ -504,6 +586,23 @@ async function checkBashFileTargets(
   opts?: { skipGitDirTargets?: boolean; allowGitLockFiles?: boolean },
 ): Promise<{ block: true; reason: string } | undefined> {
   const targets = extractBashFileTargets(segment);
+  // 234 (7-A): chmod/chown are NOT in the generic FILE_ARG extractor, yet
+  // their absolute targets must NEVER be granted by the scratch channel
+  // (`chmod`/`chown` stay refused even on an allowed-root subpath). In
+  // whitelist mode their absolute operands are synthesized as file-arg
+  // targets so the SAME classification + whitelist-miss chain below denies
+  // them. Full mode is untouched (E2: byte-identical authorization there).
+  if (isWhitelistStage(stageConfig)) {
+    const baseCommand = segment.trim().split(/\s+/)[0] ?? "";
+    if (baseCommand === "chmod" || baseCommand === "chown") {
+      for (const token of segment.trim().split(/\s+/).slice(1)) {
+        if (token.startsWith("-") || token === "--") continue;
+        if (path.isAbsolute(token) && !targets.some((t) => t.target === token)) {
+          targets.push({ kind: "file-arg", target: token });
+        }
+      }
+    }
+  }
   // 222 Phase 5: resolved design directory for the user-facing guidance copy.
   const designDir = docsDirsOf(config).designDir;
 
@@ -835,15 +934,27 @@ async function checkBashFileTargets(
       // target of out-of-root candidates; honour it here.
       if (sessionPaths.includes(absTarget)) continue;
 
-      const isWhitelistMode =
-        stageConfig.allowedWritePaths !== undefined &&
-        !stageConfig.allowedWritePaths.includes(ALLOWED_WRITE_ALL);
+      const isWhitelistMode = isWhitelistStage(stageConfig);
 
       // Redirect-class out-of-project targets are always allowed
       if (t.kind === "redirect") continue;
 
       // file-arg class: block in whitelist mode
       if (isWhitelistMode) {
+        // 234 (6-A/7-A): ONLY whitelist-mode stages consult the allowed
+        // outside roots here — full mode never enters this branch (E2). The
+        // redirect grant above (E3) stays untouched and is evaluated FIRST.
+        const baseCmd = segment.trim().split(/\s+/)[0] ?? "";
+        const scratchClass = classifyOutsideRootTarget(allowRootsOrEmpty(config), absTarget, baseCmd);
+        if (scratchClass === "allow-destructive") {
+          const scratch = matchAllowedOutsideRoot(allowRootsOrEmpty(config), absTarget);
+          if (scratch.allowed) {
+            await auditScratchDestructiveAllowed(absTarget, meta.currentStage, meta.pipelineId, scratch.root);
+          }
+          continue;
+        }
+        if (scratchClass === "allow-write") continue;
+        // ── pre-234 whitelist-miss body (deny/ask) unchanged below ──
         // 218 Phase 2 (T2.6, Q24-B): an out-of-root file-arg miss is just a
         // whitelist miss with a coarse "@outside" breaker class — it joins
         // the ONE merged per-call decision. deny mode keeps the pre-218
@@ -864,7 +975,9 @@ async function checkBashFileTargets(
             continue; // user allowed this out-of-project target
           }
         }
-        const reason = `FORBIDDEN: Target '${absTarget}' is outside project root and not allowed by '${meta.currentStage}' stage whitelist.`;
+        // 234 (R1): the FORBIDDEN copy carries the allowed-roots summary so the
+        // model knows which directory to switch to (a bad config echoes the error).
+        const reason = `FORBIDDEN: Target '${absTarget}' is outside project root and not allowed by '${meta.currentStage}' stage whitelist (${describeAllowedRootsForReason(config)}).`;
         await trackViolation({
           type: "write_protected", tool: "bash", detail: reason,
           suggestion: `Stage whitelist: [${(stageConfig.allowedWritePaths || []).join(", ")}].`,
@@ -1000,7 +1113,13 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
         );
 
         // ── DESTRUCTIVE COMMAND CHECK (full command, pre-split) ──
-        if (isDestructiveCommand(command)) {
+        // 234 (7-A, E2): the relaxer is injected ONLY in whitelist mode — a
+        // full-mode (`develop`/`fix`) `rm /tmp/x.ts` must keep its pre-234
+        // block, so no relaxer is ever built there.
+        const relaxTarget = isWhitelistStage(stageConfig)
+          ? (t: string, base: string) => isScratchRelaxableTarget(base, t, allowRootsOrEmpty(config))
+          : undefined;
+        if (isDestructiveCommand(command, relaxTarget ? { relaxTarget } : undefined)) {
           const sessionCommands = meta.sessionAllowedCommands || [];
           if (!sessionCommands.includes(command)) {
             // 217 P2 (T3.3): a child must NOT depend on the host sharing the
@@ -1974,37 +2093,59 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
             ui.notify(ctx, reason);
             return { block: true, reason };
           }
-          const isWhitelistMode =
-            stageConfig.allowedWritePaths !== undefined &&
-            !stageConfig.allowedWritePaths.includes(ALLOWED_WRITE_ALL);
+          const isWhitelistMode = isWhitelistStage(stageConfig);
           // 218 Phase 2 (T2.6): bash parity — a session-level Allow recorded
           // the ABSOLUTE path of out-of-root candidates; honour it here.
           const outOfRootSessionAllowed = sessionPaths.includes(absPath);
           if (isWhitelistMode && !outOfRootSessionAllowed) {
-            // 218 Phase 2 (T2.6, Q24-B): an out-of-root miss joins the ONE
-            // merged per-call write decision with the coarse "@outside"
-            // breaker class. deny mode keeps the pre-218 askCommandDecision +
-            // hard-block flow byte-for-byte (global constraint 8).
-            if (whitelistMissMode !== "deny") {
-              const candidateSource = toolName === "edit" ? "edit" : "write";
-              const outcome = await applyCollectedWrites(
-                [{
-                  path: absPath,
-                  category: "whitelist_miss",
-                  source: candidateSource,
-                  pathClass: OUTSIDE_PATH_CLASS,
-                }],
-                writeDecisionDeps,
-              );
-              if (outcome.action === "block") return { block: true, reason: outcome.reason };
-              // pass (allow mode / approved ask) → fall through to hash recording.
-            } else if (config.protect?.ask) {
-              // G5 (188): when protect.ask is enabled, prompt the user before blocking
-              const outcome = await askCommandDecision(ctx, meta, absPath, config);
-              if (outcome.decision === "allow") {
-                // User allowed — skip the block, fall through to hash recording
+            // 234 (6-A/7-A): ONLY whitelist-mode stages (read-only stages +
+            // auto jobs) consult the allowed outside roots here — full mode
+            // never enters this branch, never resolves the roots and never
+            // writes a `scratch_*` audit (E2). The finished-release guard
+            // above already returned for pinned documents.
+            const scratch = matchAllowedOutsideRoot(allowRootsOrEmpty(config), absPath);
+            if (scratch.allowed) {
+              await auditScratchWriteAllowed(absPath, meta.currentStage, meta.pipelineId, scratch.root);
+            } else {
+              // ── pre-234 whitelist-miss decision body (deny/ask + merged
+              // write decision), byte-identical, only re-indented ──
+              // 218 Phase 2 (T2.6, Q24-B): an out-of-root miss joins the ONE
+              // merged per-call write decision with the coarse "@outside"
+              // breaker class. deny mode keeps the pre-218 askCommandDecision +
+              // hard-block flow byte-for-byte (global constraint 8).
+              if (whitelistMissMode !== "deny") {
+                const candidateSource = toolName === "edit" ? "edit" : "write";
+                const outcome = await applyCollectedWrites(
+                  [{
+                    path: absPath,
+                    category: "whitelist_miss",
+                    source: candidateSource,
+                    pathClass: OUTSIDE_PATH_CLASS,
+                  }],
+                  writeDecisionDeps,
+                );
+                if (outcome.action === "block") return { block: true, reason: outcome.reason };
+                // pass (allow mode / approved ask) → fall through to hash recording.
+              } else if (config.protect?.ask) {
+                // G5 (188): when protect.ask is enabled, prompt the user before blocking
+                const outcome = await askCommandDecision(ctx, meta, absPath, config);
+                if (outcome.decision === "allow") {
+                  // User allowed — skip the block, fall through to hash recording
+                } else {
+                  // 234 (R1): the FORBIDDEN copy carries the allowed-roots summary.
+                  const reason = `FORBIDDEN: Target '${absPath}' is outside project root and not allowed by '${meta.currentStage}' stage whitelist (${describeAllowedRootsForReason(config)}).`;
+                  await trackViolation({
+                    type: "write_protected",
+                    tool: toolName,
+                    detail: reason,
+                    suggestion: `Stage whitelist: [${(stageConfig.allowedWritePaths || []).join(", ")}].`,
+                  }, "read_only_path");
+                  ui.notify(ctx, reason);
+                  return { block: true, reason };
+                }
               } else {
-                const reason = `FORBIDDEN: Target '${absPath}' is outside project root and not allowed by '${meta.currentStage}' stage whitelist.`;
+                // 234 (R1): the FORBIDDEN copy carries the allowed-roots summary.
+                const reason = `FORBIDDEN: Target '${absPath}' is outside project root and not allowed by '${meta.currentStage}' stage whitelist (${describeAllowedRootsForReason(config)}).`;
                 await trackViolation({
                   type: "write_protected",
                   tool: toolName,
@@ -2014,16 +2155,6 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
                 ui.notify(ctx, reason);
                 return { block: true, reason };
               }
-            } else {
-              const reason = `FORBIDDEN: Target '${absPath}' is outside project root and not allowed by '${meta.currentStage}' stage whitelist.`;
-              await trackViolation({
-                type: "write_protected",
-                tool: toolName,
-                detail: reason,
-                suggestion: `Stage whitelist: [${(stageConfig.allowedWritePaths || []).join(", ")}].`,
-              }, "read_only_path");
-              ui.notify(ctx, reason);
-              return { block: true, reason };
             }
           }
           // Full mode: out-of-project paths bypass global chain (legacy behavior)
