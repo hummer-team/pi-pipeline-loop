@@ -36,6 +36,7 @@ import type {
 import { validateDecisionPolicy } from "./decision-policy/policy-config";
 import { loadClarifyProtocolConfig } from "./auto-pipeline/clarify-protocol-config";
 import { mergeCompletionMarkers, normalizeMarkerConfig } from "./auto-pipeline/clarify-anchors";
+import { resolveAllowOutsideRoots } from "../utils/allow-outside-root";
 import {
   buildStageTypeToolDefaults,
   deriveDocsDirs,
@@ -521,6 +522,24 @@ function parseProtectConfig(raw: unknown): ProtectConfig | undefined {
     } else {
       console.warn(
         `[pi-pipeline] Invalid protect.whitelistAllow — expected string[], ignoring`,
+      );
+    }
+  }
+
+  // 234: parse allowOutsideRoot — string[] of ABSOLUTE outside-project roots.
+  // UNLIKE whitelistAllow above (warn-and-ignore), a malformed value here
+  // THROWS (fail fast): an outside-root list that silently degrades would
+  // change the effective write boundary (the OS temp roots) without any
+  // user-visible signal. Only shape checks happen here (string[]); the
+  // absolute/glob/canonicalize validation lives in the resolver
+  // (`resolveAllowOutsideRoots` — existence/directory-ness is deliberately
+  // NOT checked: a not-yet-created temp dir is a legitimate root).
+  if (obj.allowOutsideRoot !== undefined) {
+    if (Array.isArray(obj.allowOutsideRoot) && obj.allowOutsideRoot.every((r) => typeof r === "string")) {
+      result.allowOutsideRoot = obj.allowOutsideRoot as string[];
+    } else {
+      throw new Error(
+        `[pi-pipeline] Invalid protect.allowOutsideRoot — expected string[] of absolute paths (fail fast: a degraded list would silently change the write boundary)`,
       );
     }
   }
@@ -1626,7 +1645,10 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
   const rawAuditDir = json.auditDir || `${CONFIG_DIR_NAME}/audit`;
   const rawDomainDir = json.domainDir || `${CONFIG_DIR_NAME}/domains`;
 
-  return {
+  // 234: build the object first so the startup canonicalize validation can run
+  // on the FULLY CONSTRUCTED config (early fail fast for illegal allowOutsideRoot
+  // entries: non-absolute / glob / uncanonicalizable — never existence).
+  const resolved: PipelineConfig = {
     stages,
     projectRoot,
     auditDir: rewritePiPrefix(rawAuditDir, piWorkDir),
@@ -1658,6 +1680,8 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
       destructiveCommand: json.protect?.destructiveCommand,
       protectedPathPolicy: json.protect?.protectedPathPolicy,
       whitelistAllow: json.protect?.whitelistAllow ?? [],
+      // 234: non-empty list REPLACES the OS temp roots (canonicalize-validated below).
+      allowOutsideRoot: json.protect?.allowOutsideRoot ?? [],
     },
     startStageMode: json.startStageMode ?? "auto",
     audit: {
@@ -1723,4 +1747,12 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
     // `.pi/pipeline_loop_job.json` declares at least one key.
     ...(clarifyProtocol ? { clarifyProtocol } : {}),
   };
+
+  // 234: startup canonicalize validation — a non-empty allowOutsideRoot list
+  // must resolve cleanly NOW (fail fast before any session starts); an empty
+  // list keeps the OS temp defaults and needs no validation.
+  if ((resolved.protect?.allowOutsideRoot?.length ?? 0) > 0) {
+    resolveAllowOutsideRoots(resolved);
+  }
+  return resolved;
 }

@@ -295,14 +295,14 @@ bun add @earendil-works/pi-pipeline
 - 例如：`"allow": ["docs/design/", "src/template/"]` 允许编辑设计文档和模板文件
 - 但 git add/commit 仍会拦截这些路径（gitignore 中的路径本不应提交）
 
-#### 3.2.2 protect 细粒度策略键（219 新增：destructiveCommand / protectedPathPolicy / whitelistAllow）
+#### 3.2.2 protect 细粒度策略键（219 新增：destructiveCommand / protectedPathPolicy / whitelistAllow；234 新增：allowOutsideRoot）
 
 `protect.ask` 是**全局兜底**开关；`destructiveCommand` / `protectedPathPolicy` 是**细粒度覆盖**，两级继承优先级如下：
 
 ```
 优先级 1：protect.destructiveCommand / protect.protectedPathPolicy 的显式值
 优先级 2：protect.ask（兜底）— true → "ask"；false / 缺省 → "deny"
-优先级 3：硬边界（永不参与上述解析）：系统路径安全网、PROTECTED_PATHS、git policy
+优先级 3：硬边界（永不参与上述解析）：系统路径安全网、PROTECTED_PATHS、git policy。系统路径安全网的唯一例外：允许外根严格子路径上的 `rm`/`mv`（由 `protect.allowOutsideRoot` 定义，见下方条目），且**不**经由上述 `destructiveCommand` 解析
 ```
 
 真值表：
@@ -314,9 +314,10 @@ bun add @earendil-works/pi-pipeline
 | 显式收紧 | true | `"deny"` | `deny`（不弹窗，直接拦） |
 | 显式放宽 | false | `"ask"` | `ask`（弹窗，仍非放行） |
 
-- **`protect.destructiveCommand`**：危险命令三选一对话框的开关（继承式）。**不变量**：永不放宽系统路径安全网（`rm/mv/chmod/chown` + 系统路径）；永不参与 `gitModify:"block"` 的 fallback gate —— 越界目标与 git fallback **只认 `protect.ask`**，新键不接入。
+- **`protect.destructiveCommand`**：危险命令三选一对话框的开关（继承式）。**不变量**（234 改写）：除允许外根严格子路径的 `rm`/`mv` 外不放松系统路径安全网（`rm/mv/chmod/chown` + 系统路径；定义见 §3.2.2 `allowOutsideRoot`）；永不参与 `gitModify:"block"` 的 fallback gate —— 越界目标与 git fallback **只认 `protect.ask`**，新键不接入。
 - **`protect.protectedPathPolicy`**：硬编码/gitignore 保护写对话框的开关（继承式）。**不变量**：只治理项目内受保护路径（`isPathProtectedForModify` 通道）；项目外目标（stage 白名单越界）与 gitModify fallback 不在其治理范围内。
-- **`protect.whitelistAllow`**：项目相对 glob 列表（如 `["docs/**", "src/*.ts"]`），**只豁免 `whitelist_miss` 分类**且在 deny 分类**之前**判定（`whitelistMiss:"deny"` 时依然生效），豁免命中写节流审计 `whitelist_allow_exempt`。**与 `allow` 不同**：`allow` 只豁免 gitignore 动态保护的编辑权限；`whitelistAllow` 豁免的是"未命中 stage 写白名单"这一分类本身。**永不豁免**：受保护路径（硬编码/gitignore）、git policy、项目外目标。
+- **`protect.whitelistAllow`**：项目相对 glob 列表（如 `["docs/**", "src/*.ts"]`），**只豁免 `whitelist_miss` 分类**且在 deny 分类**之前**判定（`whitelistMiss:"deny"` 时依然生效），豁免命中写节流审计 `whitelist_allow_exempt`。**与 `allow` 不同**：`allow` 只豁免 gitignore 动态保护的编辑权限；`whitelistAllow` 豁免的是"未命中 stage 写白名单"这一分类本身。**永不豁免**：受保护路径（硬编码/gitignore）、git policy、项目外目标。项目外目标由 `protect.allowOutsideRoot` 的严格子路径单独治理（是**另一条**早期放行通道，不是 `whitelistAllow` 的豁免）。
+- **`protect.allowOutsideRoot`**（234 新增）：**项目外**允许根的绝对路径列表。未设置/空数组 ⇒ 默认根 `{os.tmpdir() realpath, /tmp, /private/tmp}`；非空 ⇒ **替换**默认根（临时根不再隐含——替换发生时会写一次启动审计 `scratch_roots_replaced` 并发一条一次性通知）。语义：**只有严格子路径**可写（目标 ≠ 根且位于 `根/` 之下）；`chmod`/`chown`、根本身、glob 目标（`/tmp/*`）**恒拒**；`rm`/`mv` 在严格子路径上放行（破坏性判定在 `destructiveCommand` 解析**之前**由本通道处理）。归一化是 symlink-aware 的：解析后落在根外的链接目标一律拒绝；`/tmp/x/../..` 归一为 `/` 后按根外拒绝。**fail fast 口径**：配置项仅在三种情况启动报错 —— 非绝对路径、含 glob 元字符（`*` `?` `[` `{` `}`）、无法 canonicalize（如 ELOOP/EACCES）；**不要求**目录已存在、**不要求**是目录（临时目录稍后创建属正常）。
 - `audit.autoDecisions`：**只控制** `pipeline_auto_decision` 一个事件（受控白名单）；生命周期/安全类审计事件恒写。缺省 `true`。
 
 ### 3.3 Stage 级写白名单（allowedWritePaths）
@@ -2148,6 +2149,7 @@ byReason[reason] → 显式 onExhausted[loop] → onFreeze → 回环默认 adva
 | `protect.destructiveCommand` | `deny` / `ask` | 危险命令对话框的细粒度覆盖；未设置时继承 `protect.ask`（`true`→`ask`，否则 `deny`） |
 | `protect.protectedPathPolicy` | `deny` / `ask` | 受保护路径写对话框的细粒度覆盖；同一继承规则 |
 | `protect.whitelistAllow` | glob 列表 | 仅豁免 `whitelist_miss`（在 `deny` 分支之前生效）；受保护路径 / git policy / 越界目标**永不**豁免 |
+| `protect.allowOutsideRoot`（234） | 绝对路径列表 | 允许外根集合：未设置/空 = OS 临时根（`os.tmpdir()` realpath、`/tmp`、`/private/tmp`）；非空 = **替换**（临时根不再隐含，启动写一次 `scratch_roots_replaced` 审计 + 一次性通知）。仅严格子路径可写；根本身 / glob / `chmod` / `chown` 恒拒；非法条目（相对路径 / glob 元字符 / 无法 canonicalize）启动即报错 |
 | `audit.autoDecisions` | boolean（默认 `true`） | **只控制** `pipeline_auto_decision` 事件 |
 
 继承真值表：
@@ -2159,7 +2161,7 @@ byReason[reason] → 显式 onExhausted[loop] → onFreeze → 回环默认 adva
 | 显式收紧 | true | `deny` | `deny`（不弹窗） |
 | 显式放宽 | false | `ask` | `ask`（弹窗，仍非放行） |
 
-**故意不读新键**的三处：越界目标（`OUTSIDE_PATH_CLASS`）、edit/write 的越界 `absPath`、`gitModify:"block"` 的 fallback gate —— 它们只认 `protect.ask`；系统路径安全网 `rm/mv/chmod/chown` + 系统路径判定与任何 `protect` 键无关。
+**故意不读新键**的三处：越界目标（`OUTSIDE_PATH_CLASS`）、edit/write 的越界 `absPath`、`gitModify:"block"` 的 fallback gate —— 策略键（`ask`/`destructiveCommand`/`protectedPathPolicy`）依旧不治理越界目标，但越界目标现在**另有**一条 `protect.allowOutsideRoot` 早期放行通道（在对话框策略之前判定；未设置/空 = OS 临时根）。系统路径安全网（`rm/mv/chmod/chown` + 系统路径判定）与任何 `protect` **策略键**（`ask`/`destructiveCommand`/`protectedPathPolicy`）无关；唯一例外是 `protect.allowOutsideRoot` 的严格子路径 `rm`/`mv`（同 §3.2.2）。
 
 ### 19.9 审计事件
 

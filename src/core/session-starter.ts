@@ -28,6 +28,7 @@ import { formatAbortedNotifyText } from "./flow-state";
 import { staleConfigNotice } from "../utils/config-staleness";
 import { shouldEmitWithinWindow } from "../utils/audit-throttle";
 import { AUDIT_THROTTLE_WINDOW_MS } from "../constants";
+import { announceAllowOutsideRootReplacement } from "../utils/allow-outside-root";
 import { docsDirsOf } from "../docs-paths";
 import { probeAgentState } from "../utils/subagents-introspect";
 // 218 P0 (T0.5): one-shot ledger reconciliation on owner resume/reload.
@@ -630,6 +631,9 @@ export function createSessionStarter(config: PipelineConfig): Hook<"session_star
 
       // Preload prompt-config cache (failure silently returns {} — never blocks session start)
       await loadPromptConfig(projectRoot);
+
+      // 234 (R1, DR-2-4): one-time notify + audit when protect.allowOutsideRoot REPLACED the OS temp roots; placed OUTSIDE the resume/fresh branch so a brand-new /pipeline-start session sees it too (review option ②).
+      if (!detectSessionRole(ctx).isChild) await announceAllowOutsideRootReplacement(config, (message) => ui.notify(ctx, message));
 
       // ─── 219 Phase 2: auto-job config overlay replay (owner sessions only) ────
       // Four-state gate (plan Phase 2 §3-a): replay the sidecar-tracked job

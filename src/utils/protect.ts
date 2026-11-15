@@ -553,8 +553,14 @@ export type SymlinkResolution =
   | { ok: true; resolved: string }
   | { ok: false; reason: string };
 
-export async function resolveSymlinkPathStrict(absPath: string): Promise<SymlinkResolution> {
-  const fs = await import("node:fs");
+/**
+ * 234 Phase 2: SYNCHRONOUS core of the canonical resolution (extracted
+ * verbatim from `resolveSymlinkPathStrict`). Destructive-command relaxers
+ * must stay sync (`isDestructiveCommand` is a sync API), so the algorithm
+ * lives here and the async entry point below is a thin delegate.
+ */
+export function resolveSymlinkPathStrictSync(absPath: string): SymlinkResolution {
+  const fs = require("node:fs") as typeof import("node:fs");
   const lexical = path.resolve(absPath);
   // Walk up to the nearest existing ancestor (max depth guard for loops in
   // the lexical path itself).
@@ -594,6 +600,10 @@ export async function resolveSymlinkPathStrict(absPath: string): Promise<Symlink
     current = parent;
   }
   return { ok: false, reason: `path depth limit reached for ${lexical}` };
+}
+
+export async function resolveSymlinkPathStrict(absPath: string): Promise<SymlinkResolution> {
+  return resolveSymlinkPathStrictSync(absPath);
 }
 
 /**

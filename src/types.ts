@@ -2034,8 +2034,12 @@ export interface ProtectConfig {
    * - unset  : inherit `ask` (ask === true → "ask", else "deny")
    * - "deny" : hard block (no dialog, even when protect.ask is true)
    * - "ask"  : route to the existing 3-choice dialog (session allowlist still applies)
-   * Invariant: NEVER relaxes the system-path safety net
-   * (`["rm","mv","chmod","chown"]` + `isSystemPath(absTarget)` branch).
+   * Invariant (234-rewritten): NEVER relaxes the system-path safety net
+   * (`["rm","mv","chmod","chown"]` + `isSystemPath(absTarget)`) EXCEPT
+   * `rm`/`mv` on STRICT subpaths of an allowed outside root
+   * (`protect.allowOutsideRoot`; unset = the OS temp roots) — that single
+   * exception is granted by the allow-outside-root channel BEFORE this
+   * policy resolves, and never through `destructiveCommand` itself.
    * Invariant: NEVER participates in the `gitModify:"block"` fallback gate.
    * Read this value ONLY through `resolveDestructiveCommandPolicy` (defensive
    * normalization at the read point — never `config.protect?.xxx === "ask"`).
@@ -2064,6 +2068,14 @@ export interface ProtectConfig {
    * still honour the exemption.
    */
   whitelistAllow?: string[];
+
+  /**
+   * 234: allowed OUTSIDE-project roots (absolute, canonicalized).
+   * Unset/empty ⇒ the OS temp roots {os.tmpdir() realpath, /tmp, /private/tmp}.
+   * Non-empty ⇒ REPLACEMENT (the temp roots are no longer implied).
+   * Only STRICT subpaths are writable; the root itself, globs and chmod/chown stay refused.
+   */
+  allowOutsideRoot?: string[];
 }
 
 // ─── Pipeline Configuration ──────────────────────────────────────────────────

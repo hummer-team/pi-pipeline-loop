@@ -20,6 +20,7 @@ import {
   resolveWhitelistAllowGlobs,
 } from "../../utils/protect";
 import { makeTestConfig, makeTestMeta, createMockCtx, auditLogFileFor } from "../helpers";
+import { resolveAllowOutsideRoots, matchAllowedOutsideRoot } from "../../utils/allow-outside-root";
 import { writeFile, mkdir, readFile } from "node:fs/promises";
 import { writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -184,6 +185,57 @@ describe("protect policy keys — json-config-loader validation", () => {
     const json = loadJsonConfig(p);
     expect(warns.some((w) => w.includes("audit.autoDecisions"))).toBe(true);
     expect((resolvePipelineConfig(json)).audit?.autoDecisions).toBe(true);
+  });
+
+  // ─── 234: allowOutsideRoot — fail-fast parsing (DIFFERENT from whitelistAllow) ──
+
+  it("234: non-string[] allowOutsideRoot THROWS at load (fail fast, not warn-and-ignore)", () => {
+    const p = writeConfig({
+      stages: minimalStages(),
+      protect: { allowOutsideRoot: "/tmp/one-string" },
+    });
+    expect(() => loadJsonConfig(p)).toThrow(/allowOutsideRoot/);
+  });
+
+  it("234: valid allowOutsideRoot survives load + resolve with defaults", () => {
+    const p = writeConfig({
+      stages: minimalStages(),
+      protect: { allowOutsideRoot: [] },
+    });
+    const config = resolvePipelineConfig(loadJsonConfig(p));
+    expect(config.protect?.allowOutsideRoot).toEqual([]);
+    // Empty list ⇒ the OS temp roots (default source, no throw).
+    expect(() => resolveAllowOutsideRoots(config)).not.toThrow();
+    expect(resolveAllowOutsideRoots(config).source).toBe("default");
+  });
+
+  it("234: a RELATIVE configured entry throws at resolve (startup fail fast)", () => {
+    const p = writeConfig({
+      stages: minimalStages(),
+      protect: { allowOutsideRoot: ["tmp/scratch"] },
+    });
+    expect(() => resolvePipelineConfig(loadJsonConfig(p))).toThrow(/absolute/i);
+  });
+
+  it("234: a GLOB configured entry throws at resolve (startup fail fast)", () => {
+    const p = writeConfig({
+      stages: minimalStages(),
+      protect: { allowOutsideRoot: ["/tmp/**"] },
+    });
+    expect(() => resolvePipelineConfig(loadJsonConfig(p))).toThrow(/glob/i);
+  });
+
+  it("234: a NON-EXISTENT absolute entry does NOT throw and its subpath still matches (DR-1-5)", () => {
+    const missing = join(TMP, "scratch-not-created");
+    const p = writeConfig({
+      stages: minimalStages(),
+      protect: { allowOutsideRoot: [missing] },
+    });
+    let config: PipelineConfig | undefined;
+    expect(() => { config = resolvePipelineConfig(loadJsonConfig(p)); }).not.toThrow();
+    expect(config).toBeDefined();
+    const match = matchAllowedOutsideRoot(resolveAllowOutsideRoots(config!).roots, join(missing, "out.txt"));
+    expect(match.allowed).toBe(true);
   });
 });
 
