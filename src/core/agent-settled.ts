@@ -141,7 +141,7 @@ export function createAgentSettled(
       // over any hard-stop judgement inside the seam). Non-auto → no-op.
       // 227 Phase 2 (D-7): a CHILD-forwarded hard stop is consumed first — it is
       // the owner's terminal transaction and must win over ordinary seams.
-      if (rawMeta && (await consumeAutoStopPending(ctx, config, rawMeta))) return;
+      if (rawMeta && (await consumeAutoStopPending(ctx, config, rawMeta, { ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}) }))) return;
       // 227 Phase 2 (D-8): complete a child-deferred design-review entry — the
       // owner is the ONLY session that can authorise the domain.
       if (rawMeta && (await maybeEnterPendingDesignReview(ctx, config, rawMeta))) return;

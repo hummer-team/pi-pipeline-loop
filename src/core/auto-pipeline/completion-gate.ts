@@ -284,9 +284,15 @@ export async function enforceCompletionGate(
     auditEvent: "completion_gate_blocked",
     auditExtras: { code, detail },
   });
-  const stoppedMessage = stopResult === "retried"
-    ? "The auto job was woken once more — continue with corrected evidence."
-    : "The auto job was stopped.";
+  const stoppedMessage =
+    stopResult === "retried"
+      ? "The auto job was woken once more — continue with corrected evidence."
+      : stopResult === "deferred_to_owner"
+        ? // 234 (8b-B): the child deferred the negative verdict — the owner
+          // re-evaluates the gate on its next settle; retrying this turn would
+          // race the owner's own transaction.
+        "The owner session evaluates the completion gate on its next settle — do not retry this turn."
+      : "The auto job was stopped.";
   return {
     allowed: false,
     message: `Pipeline cannot complete: ${code} — ${detail} ${stoppedMessage}`,

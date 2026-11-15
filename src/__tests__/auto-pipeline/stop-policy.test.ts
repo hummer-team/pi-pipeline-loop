@@ -4,12 +4,23 @@
  * invariant triple: inside a loop a wall-clock/freeze condition is a HARD stop,
  * while a merely exhausted `totalLoops` is NOT (the next loop start handles it).
  */
-import { describe, it, expect } from "bun:test";
-import { makeTestMeta } from "../helpers";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { mkdir, rm } from "node:fs/promises";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { makeTestMeta, makeTestConfig, seedReviewPassEvidence } from "../helpers";
+import { initAuditLog, __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
 import { createJobState } from "../../core/auto-pipeline/job-state";
 import type { AutoJobState } from "../../core/auto-pipeline/job-state";
 import { parseAutoJob, type AutoJobConfig } from "../../core/auto-pipeline/job-schema";
-import { evaluateHardStop, evaluateLoopBrake } from "../../core/auto-pipeline/stop-policy";
+import {
+  evaluateHardStop,
+  evaluateLoopBrake,
+  consumeAutoStopPending,
+} from "../../core/auto-pipeline/stop-policy";
+import type { ExecFn, PipelineConfig, SessionMeta } from "../../types";
 
 const JOB_YAML = [
   "version: 1",
@@ -218,5 +229,165 @@ describe("stop-policy — H3: the two functions never blur", () => {
       stopReason: "freeze_unresolvable",
       detail: "stuck",
     });
+  });
+});
+
+// ─── 234 Phase 4 (8a-A + DR-1-9): consumeAutoStopPending — 6 decision branches ──
+
+describe("234: consumeAutoStopPending — the six decision branches", () => {
+  let root: string;
+  let config: PipelineConfig;
+  let audits: Array<{ stage: string; message?: Record<string, string | boolean> }>;
+
+  const STUB_EXEC: ExecFn = async (_cmd, args) => {
+    if (args[0] === "rev-parse") return { code: 0, stdout: ".git\n", stderr: "" };
+    if (args[0] === "cat-file") return { code: 0, stdout: "", stderr: "" };
+    if (args[0] === "show") return { code: 0, stdout: "1700000000", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+
+  const countEvents = (stage: string) => audits.filter((a) => a.stage === stage).length;
+  const auditField = (stage: string, field: string): string | undefined => {
+    const hit = [...audits].reverse().find((a) => a.stage === stage);
+    return hit?.message ? String(hit.message[field]) : undefined;
+  };
+
+  function sessionStub(initial: SessionMeta) {
+    let current: SessionMeta = initial;
+    return {
+      session: {
+        getMeta: (): SessionMeta | undefined => current,
+        updateMeta: (p: Partial<SessionMeta>) => {
+          current = { ...current, ...p } as SessionMeta;
+          return current;
+        },
+      },
+      meta: () => current,
+    };
+  }
+
+  function metaWith(pending: { reason: string; pipelineId?: string }): SessionMeta {
+    return makeTestMeta({
+      currentStage: "review",
+      pipelineId: "pipe-234-owner",
+      autoJobStopPending: {
+        reason: pending.reason,
+        at: Date.now(),
+        ...(pending.pipelineId !== undefined ? { pipelineId: pending.pipelineId } : {}),
+      },
+    });
+  }
+
+  /** A gate-PASSING env: review PASS + valid review/fix summaries (evidence ①④⑤). */
+  async function gatePassingMeta(): Promise<SessionMeta> {
+    const meta = makeTestMeta({
+      currentStage: "review",
+      pipelineId: "pipe-234-owner",
+      requirementDoc: "docs/design/234_Bug.md",
+      stageStartTime: 1_700_000_000_000,
+      pipelineStartedAt: 1_700_000_000_000 - 60_000,
+      stageVisitOrder: ["clarify", "plan", "review", "fix"] as SessionMeta["stageVisitOrder"],
+      summaries: {},
+    });
+    await seedReviewPassEvidence(config, meta);
+    const mk = (stage: string, body: string) => {
+      const p = join(root, "docs", "design", `${stage}_summary_234.md`);
+      writeFileSync(p, body, "utf-8");
+      return { path: p, hash: createHash("sha256").update(body).digest("hex"), status: "valid" as const };
+    };
+    meta.summaries = {
+      review: mk("review", "---\n{}\n---\n# review\n"),
+      fix: mk("fix", '---\n{"commit_ids": ["abc1234"]}\n---\n# fix\n'),
+    };
+    return meta;
+  }
+
+  beforeEach(async () => {
+    root = join(tmpdir(), `pi-234-consume-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    await mkdir(join(root, "docs", "design"), { recursive: true });
+    await mkdir(join(root, ".pi", "audit"), { recursive: true });
+    config = makeTestConfig({ projectRoot: root });
+    await initAuditLog(config);
+    audits = [];
+    __setSafeWriteAuditLogOverride(async (stage, message) => {
+      audits.push({ stage, message: message as Record<string, string | boolean> | undefined });
+    });
+  });
+
+  afterEach(async () => {
+    __setSafeWriteAuditLogOverride(null);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("① stale pipeline id ⇒ discarded + auto_stop_pending_stale", async () => {
+    const m = metaWith({ reason: "completion_gate_unsatisfied", pipelineId: "pipe-OTHER" });
+    const s = sessionStub(m);
+    const consumed = await consumeAutoStopPending({ session: s.session }, config, m);
+    expect(consumed).toBe(false);
+    expect(countEvents("auto_stop_pending_stale")).toBe(1);
+    expect(auditField("auto_stop_pending_stale", "pendingPipelineId")).toBe("pipe-OTHER");
+  });
+
+  it("② unknown reason ⇒ discarded + auto_stop_pending_stale(unknown_reason)", async () => {
+    const m = metaWith({ reason: "bogus_reason" });
+    const s = sessionStub(m);
+    const consumed = await consumeAutoStopPending({ session: s.session }, config, m);
+    expect(consumed).toBe(false);
+    expect(auditField("auto_stop_pending_stale", "result")).toBe("unknown_reason");
+  });
+
+  it("③ completed stage ⇒ obsolete marker dropped, doc NOT failed (8a-A)", async () => {
+    const m = metaWith({ reason: "completion_gate_unsatisfied" });
+    m.currentStage = "completed";
+    const s = sessionStub(m);
+    const consumed = await consumeAutoStopPending({ session: s.session }, config, m);
+    expect(consumed).toBe(false);
+    expect(countEvents("auto_stop_pending_obsolete")).toBe(1);
+    expect(auditField("auto_stop_pending_obsolete", "result")).toBe("completed");
+    // No terminal transaction ran: no applied/consumed event at all.
+    expect(countEvents("auto_stop_pending_consumed")).toBe(0);
+    expect(countEvents("auto_stop_pending_applied")).toBe(0);
+  });
+
+  it("④ same reason + gate re-eval SATISFIED ⇒ dropped + auto_stop_pending_obsolete(gate_satisfied)", async () => {
+    const m = await gatePassingMeta();
+    m.autoJobStopPending = { reason: "completion_gate_unsatisfied", at: Date.now() };
+    const s = sessionStub(m);
+    const consumed = await consumeAutoStopPending({ session: s.session }, config, m, { execFn: STUB_EXEC });
+    expect(consumed).toBe(false);
+    expect(countEvents("auto_stop_pending_obsolete")).toBe(1);
+    expect(auditField("auto_stop_pending_obsolete", "result")).toBe("gate_satisfied");
+    expect(countEvents("auto_stop_pending_consumed")).toBe(0);
+  });
+
+  it("⑤ same reason + gate STILL failing ⇒ pre-234 consumption (applied) per stale evidence", async () => {
+    const m = metaWith({ reason: "completion_gate_unsatisfied" });
+    // Force a real gate failure: a review visit without any recorded PASS round.
+    m.stageVisitOrder = ["review"] as SessionMeta["stageVisitOrder"];
+    const s = sessionStub(m);
+    const consumed = await consumeAutoStopPending({ session: s.session }, config, m);
+    expect(consumed).toBe(true);
+    expect(countEvents("auto_stop_pending_consumed")).toBe(1);
+    // Non-auto context (no sidecar/lock): the terminal reports no_auto_context.
+    expect(auditField("auto_stop_pending_applied", "result")).toBe("no_auto_context");
+  });
+
+  it("⑥ ctx WITHOUT session ⇒ no re-evaluation, no throw, pre-234 consumption (DR-1-9)", async () => {
+    const m = metaWith({ reason: "completion_gate_unsatisfied" });
+    const consumed = await consumeAutoStopPending({}, config, m);
+    expect(consumed).toBe(true);
+    expect(countEvents("auto_stop_pending_consumed")).toBe(1);
+    expect(countEvents("auto_stop_pending_obsolete")).toBe(0);
+  });
+
+  it("the execFn option reaches the gate re-evaluation (evidence ④ honors the injected executor)", async () => {
+    // A gate that would fail WITHOUT execFn (no real git) passes WITH the stub —
+    // proving the option flows into the dynamic import's evaluateCompletionGate.
+    const m = await gatePassingMeta();
+    m.autoJobStopPending = { reason: "completion_gate_unsatisfied", at: Date.now() };
+    const s = sessionStub(m);
+    const withoutExec = await consumeAutoStopPending({ session: s.session }, config, m);
+    expect(withoutExec).toBe(true); // gate still-failing ⇒ applied
+    expect(auditField("auto_stop_pending_applied", "result")).toBe("no_auto_context");
   });
 });

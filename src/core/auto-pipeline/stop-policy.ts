@@ -17,7 +17,7 @@
  * `recordStageVisit` stays a pure utility — all sidecar writes happen here.
  */
 
-import type { PipelineConfig, PipelineStage, SessionMeta } from "../../types";
+import type { PipelineConfig, PipelineStage, SessionMeta, ExecFn } from "../../types";
 import { docsDirsOf } from "../../docs-paths";
 import type { StageVisitResult } from "../../utils/stage-visit";
 import { recordStageVisit } from "../../utils/stage-visit";
@@ -227,6 +227,19 @@ const FORWARDABLE_STOP_REASONS: readonly string[] = [
   "completion_gate_unsatisfied",
 ];
 
+/**
+ * 234 Phase 4 (8b-B, E6): the authoritative stop result union. The new
+ * `deferred_to_owner` member means: a CHILD hit `completion_gate_unsatisfied`
+ * and handed the evaluation back to the owner WITHOUT persisting a hard-stop
+ * marker (the owner owns the gate evidence and re-evaluates on its settle).
+ */
+export type AutoDocStopResult =
+  | "stopped"
+  | "forwarded_to_owner"
+  | "deferred_to_owner"
+  | "no_auto_context"
+  | "retried";
+
 export async function stopAutoDocOnHardFailure(args: {
   ctx: unknown;
   config: PipelineConfig;
@@ -242,7 +255,7 @@ export async function stopAutoDocOnHardFailure(args: {
    * from `ctx` as before.
    */
   isChild?: boolean;
-}): Promise<"stopped" | "forwarded_to_owner" | "no_auto_context" | "retried"> {
+}): Promise<AutoDocStopResult> {
   const { config, meta, reason, auditEvent } = args;
   const verdict: HardStopVerdict = { kind: "hard", stopReason: reason };
   const auditBase: Record<string, string> = {
@@ -265,6 +278,14 @@ export async function stopAutoDocOnHardFailure(args: {
     }
   }
   if (isChild) {
+    if (reason === "completion_gate_unsatisfied") {
+      // 234 (8b-B): the owner owns evidence ⑤ (it generates the stage
+      // summaries), so a child-side negative verdict is deferred, never
+      // persisted as a hard stop. No `autoJobStopPending` marker is written;
+      // the one-line audit keeps the deferral diagnosable.
+      await safeWriteAuditLog("completion_gate_deferred", { ...auditBase, result: "deferred_to_owner" }, "warn");
+      return "deferred_to_owner";
+    }
     writeStopPending(args.ctx, meta, reason);
     await safeWriteAuditLog(auditEvent, { ...auditBase, result: "forwarded_to_owner" }, "warn");
     return "forwarded_to_owner";
@@ -496,6 +517,7 @@ export async function consumeAutoStopPending(
   ctx: unknown,
   config: PipelineConfig,
   meta: SessionMeta,
+  opts?: { execFn?: ExecFn },
 ): Promise<boolean> {
   if (isChildContext(ctx)) return false;
   const session = asStopCtx(ctx).session;
@@ -524,6 +546,48 @@ export async function consumeAutoStopPending(
       result: "unknown_reason",
     }, "warn");
     return false;
+  }
+
+  // 234 (8a-A): an EXPIRED negative verdict must never be retro-fitted onto a
+  // pipeline that has since satisfied the evidence (`completion_gate_unsatisfied`
+  // is judged on evidence that the owner produces later).
+  if (fresh.currentStage === "completed") {
+    await safeWriteAuditLog("auto_stop_pending_obsolete", {
+      pipelineId: fresh.pipelineId ?? "",
+      reason: pending.reason,
+      result: "completed",
+    }, "warn");
+    return false;
+  }
+  // 234 (8a-A, DR-1-9): the gate needs a LIVE session (it re-reads meta) while
+  // `asStopCtx(ctx).session` is OPTIONAL and structurally weaker than the
+  // gate's `CompletionGateInput.session` (optional methods vs required). Narrow
+  // BEFORE the call — both the presence check and the required-method adapter —
+  // so the re-evaluation is type-safe without `any`. Without a live session the
+  // gate cannot be re-evaluated, so keep the pre-234 behaviour (apply the stop)
+  // instead of guessing.
+  if (session?.getMeta && session.updateMeta && pending.reason === "completion_gate_unsatisfied") {
+    const { evaluateCompletionGate } = await import("./completion-gate");
+    const gate = await evaluateCompletionGate({
+      config,
+      meta: fresh,
+      session: {
+        getMeta: () => session.getMeta?.(),
+        updateMeta: (p) => {
+          session.updateMeta?.(p);
+          return session.getMeta?.();
+        },
+      },
+      ...(opts?.execFn ? { execFn: opts.execFn } : {}),
+    });
+    if (gate.ok) {
+      await safeWriteAuditLog("auto_stop_pending_obsolete", {
+        pipelineId: fresh.pipelineId ?? "",
+        reason: pending.reason,
+        result: "gate_satisfied",
+      }, "warn");
+      return false;
+    }
   }
 
   await safeWriteAuditLog("auto_stop_pending_consumed", {
