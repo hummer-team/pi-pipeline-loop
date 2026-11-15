@@ -97,10 +97,14 @@ function isDevPath(p: string): boolean {
 /**
  * Strips surrounding quotes and handles escape sequences from a string.
  *
+ * 234 CR-1-2: exported so the tool-guard chmod/chown operand synthesis can
+ * reuse the SAME tokenization + quote-stripping as the generic extractor
+ * (`chmod 600 "/tmp/x"` must reach the same refusal as `chmod 600 /tmp/x`).
+ *
  * @param s - Potentially quoted string
  * @returns Unquoted string
  */
-function stripQuotes(s: string): string {
+export function stripQuotes(s: string): string {
   // Handle single quotes
   if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
     return s.slice(1, -1);

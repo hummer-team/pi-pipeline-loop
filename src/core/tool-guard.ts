@@ -58,7 +58,7 @@ import {
 import { ALLOWED_WRITE_ALL, AUDIT_THROTTLE_WINDOW_MS, DEFAULT_DESIGN_DIR, FROZEN_ABORT_EXEMPT_TOOLS, FROZEN_BLOCKED_READONLY_TOOLS, SPAWN_TOOL_NAMES } from "../constants";
 import { resolveGitignoreSkipDirs } from "../utils/work-dir";
 import { loadGitignoreInfo, isGitignored, type GitignoreInfo } from "../utils/gitignore";
-import { splitShellSegments, extractBashFileTargets } from "../utils/bash-parse";
+import { splitShellSegments, extractBashFileTargets, tokenize, stripQuotes } from "../utils/bash-parse";
 import { createPipelineUI } from "./pipeline-ui";
 import { isFrozen, getFlowState, formatFrozenReason, formatAbortedNotifyText, formatDecisionMenuHint } from "./flow-state";
 import { safeWriteAuditLog, setAuditPipelineContext } from "../utils/auditLog";
@@ -587,18 +587,39 @@ async function checkBashFileTargets(
 ): Promise<{ block: true; reason: string } | undefined> {
   const targets = extractBashFileTargets(segment);
   // 234 (7-A): chmod/chown are NOT in the generic FILE_ARG extractor, yet
-  // their absolute targets must NEVER be granted by the scratch channel
-  // (`chmod`/`chown` stay refused even on an allowed-root subpath). In
-  // whitelist mode their absolute operands are synthesized as file-arg
-  // targets so the SAME classification + whitelist-miss chain below denies
-  // them. Full mode is untouched (E2: byte-identical authorization there).
+  // their targets inside the outside-root governance domain must NEVER be
+  // granted by the scratch channel (`chmod`/`chown` stay refused even on an
+  // allowed-root subpath, on the root itself and on glob targets). In
+  // whitelist mode such operands are synthesized as file-arg targets so the
+  // SAME classification + whitelist-miss chain below denies them.
+  // 234 CR-1-2: the synthesis is NARROWED to that governance domain —
+  // operands on other out-of-project absolute paths keep the pre-234
+  // pass-through (the generic extractor never produced a target for them),
+  // so the refusal surface is NOT extended beyond the frozen decision.
+  // Operand tokenization reuses bash-parse `tokenize` + `stripQuotes`, which
+  // closes the `chmod 600 "/tmp/x"` quoted-operand bypass. Full mode is
+  // untouched (E2: byte-identical authorization there).
   if (isWhitelistStage(stageConfig)) {
     const baseCommand = segment.trim().split(/\s+/)[0] ?? "";
     if (baseCommand === "chmod" || baseCommand === "chown") {
-      for (const token of segment.trim().split(/\s+/).slice(1)) {
+      // A bad LIVE config degrades the root set to `[]`; fail closed by
+      // synthesizing every absolute operand (the whitelist-miss chain then
+      // denies with the config error carried in the FORBIDDEN copy).
+      const safeRoots = resolveAllowOutsideRootsSafe(config);
+      for (const token of tokenize(segment.trim()).slice(1)) {
         if (token.startsWith("-") || token === "--") continue;
-        if (path.isAbsolute(token) && !targets.some((t) => t.target === token)) {
-          targets.push({ kind: "file-arg", target: token });
+        const operand = stripQuotes(token);
+        if (!path.isAbsolute(operand)) continue;
+        if (targets.some((t) => t.target === operand)) continue;
+        if (!safeRoots.ok) {
+          targets.push({ kind: "file-arg", target: operand });
+          continue;
+        }
+        // Inside the governance domain: an allowed-root strict subpath, the
+        // root itself or a glob target — all three stay refused (7-A).
+        const match = matchAllowedOutsideRoot(safeRoots.resolved.roots, operand);
+        if (match.allowed || match.reason === "root_itself" || match.reason === "glob") {
+          targets.push({ kind: "file-arg", target: operand });
         }
       }
     }

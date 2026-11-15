@@ -81,6 +81,32 @@ describe("234 Phase 0: quoted section declarations", () => {
     expect(r.sections).toEqual([]);
     expect(r.diagnostics[0]!.code).toBe("section_quote_unclosed");
   });
+
+  // 234 CR-1-1: a literal `section:` INSIDE a quoted title is quoted content,
+  // never a new declaration start (the old whole-line matchAll produced a
+  // phantom declared key that hard-failed the receipt).
+  it("a literal `section:` inside a quoted title yields exactly ONE declaration (CR-1-1)", () => {
+    expect(parseChangesMadeLocations(['- DR-4-1: section:"section: 语法说明" — x']).sections).toEqual([
+      "section: 语法说明",
+    ]);
+    expect(parseChangesMadeLocations(['- DR-4-1: section:"存在 section: 的标题" — x'])).toEqual({
+      phases: [],
+      sections: ["存在 section: 的标题"],
+      diagnostics: [],
+    });
+  });
+
+  it("a literal `section:` inside a FULL-WIDTH quoted title too (CR-1-1)", () => {
+    expect(parseChangesMadeLocations(["- DR-4-1: section:“冻结副本 section: 2”"]).sections).toEqual([
+      "冻结副本 section: 2",
+    ]);
+  });
+
+  it("scanning resumes AFTER the closing quote: a following declaration is still found", () => {
+    expect(
+      parseChangesMadeLocations(['- DR-4-1: section:"A section:B" , section:"风险登记"']).sections,
+    ).toEqual(["A section:B", "风险登记"]);
+  });
 });
 
 describe("234 Phase 0: one line, several declarations (4b-A)", () => {

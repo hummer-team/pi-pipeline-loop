@@ -275,6 +275,15 @@ const PHASE_LOCATION_RE = /(phase\s*\d+|阶段\s*\d+)/i;
  *   - otherwise the BARE title keeps the legacy ASCII-separator bound but
  *     Chinese punctuation (`，` `。`) now belongs to the title (the old class
  *     excluded them, which made such headings unparseable).
+ *
+ * 234 CR-1-1: the scanner is a PER-DECLARATION STATE MACHINE over a mutable
+ * cursor, never a whole-line `matchAll`. QUOTED mode consumes up to the SAME
+ * closing quote and the cursor resumes AFTER it, so a literal `section:`
+ * INSIDE a quoted title is never re-scanned as a new declaration start (a
+ * whole-line matchAll produced a phantom declared key — e.g.
+ * `section:"section: 语法说明"` also yielded `语法说明"` — which could never
+ * match an actually-changed section and hard-failed the receipt via
+ * `declared_but_unchanged`).
  */
 const SECTION_DECL_SCAN_RE = /section[:：]\s*/gi;
 
@@ -333,6 +342,11 @@ export interface SectionDeclarationDiagnostic {
  * Collect every `section:` declaration on ONE line into the declared set
  * (first-declaration order, deduped by title) plus syntax diagnostics.
  * Pure; shared by parseChangesMadeLocations only (single source, E4).
+ *
+ * 234 CR-1-1: per-declaration state machine over a mutable scan cursor.
+ * Quoted declarations CONSUME up to the same closing quote and the cursor
+ * resumes after it; the bare form keeps the legacy left-to-right `matchAll`
+ * advancement byte-for-byte (exec() resumes right after the `section:` match).
  */
 function collectSectionDeclarations(
   line: string,
@@ -346,8 +360,13 @@ function collectSectionDeclarations(
       sections.push(title);
     }
   };
-  for (const m of line.matchAll(SECTION_DECL_SCAN_RE)) {
-    const body = line.slice((m.index ?? 0) + m[0].length);
+  let cursor = 0;
+  while (cursor < line.length) {
+    SECTION_DECL_SCAN_RE.lastIndex = cursor;
+    const m = SECTION_DECL_SCAN_RE.exec(line);
+    if (m === null) break;
+    const start = m.index + m[0].length;
+    const body = line.slice(start);
     const closeQuote = SECTION_QUOTE_PAIRS.get(body[0] ?? "");
     if (closeQuote !== undefined) {
       // QUOTED mode: the title is verbatim up to the SAME closing quote;
@@ -356,25 +375,33 @@ function collectSectionDeclarations(
       const endIdx = body.indexOf(closeQuote, 1);
       if (endIdx === -1) {
         diagnostics.push({ code: "section_quote_unclosed", rawLine: line.trim() });
-        continue;
+        // Everything after the opening quote is INSIDE the unclosed quote —
+        // no further declaration start exists on this line.
+        break;
       }
       pushTitle(body.slice(1, endIdx).trim());
+      // Resume scanning AFTER the closing quote: a literal `section:` inside
+      // the quoted title is quoted content, never a new declaration (CR-1-1).
+      cursor = start + endIdx + 1;
       continue;
     }
     // BARE mode (compat layer): ASCII separators bound the title.
     const bare = UNQUOTED_SECTION_TITLE_RE.exec(body);
     if (bare && bare[1] !== undefined) {
       pushTitle(bare[1].trim().replace(/[，。,;|]+$/, "").trim());
-      continue;
+    } else {
+      // Nothing recoverable: feedback-only diagnostic with a ready-to-paste fix.
+      const heuristic = body.split(/[—–,;|]/)[0]?.trim() ?? "";
+      diagnostics.push({
+        code: "section_title_unparsed",
+        rawLine: line.trim(),
+        ...(heuristic !== "" ? { title: heuristic } : {}),
+        suggestedDeclaration: `section:“${heuristic}”`,
+      });
     }
-    // Nothing recoverable: feedback-only diagnostic with a ready-to-paste fix.
-    const heuristic = body.split(/[—–,;|]/)[0]?.trim() ?? "";
-    diagnostics.push({
-      code: "section_title_unparsed",
-      rawLine: line.trim(),
-      ...(heuristic !== "" ? { title: heuristic } : {}),
-      suggestedDeclaration: `section:“${heuristic}”`,
-    });
+    // Bare mode keeps the legacy matchAll advancement: the next exec() search
+    // resumes right after this `section:` match itself.
+    cursor = start;
   }
 }
 

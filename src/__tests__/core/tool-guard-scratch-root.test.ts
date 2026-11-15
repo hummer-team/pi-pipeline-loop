@@ -131,6 +131,27 @@ describe("234 Phase 3: scratch-root behavior matrix (plan + whitelistMiss deny)"
     expectBlocked(chown.result);
   });
 
+  // 234 CR-1-2: quoted operands are tokenized + quote-stripped, so they reach
+  // the SAME refusal as their bare form (no `chmod 600 "/tmp/x"` bypass).
+  it("bash: chmod 600 \"/tmp/x\" → blocked too (quoted operand, 7-A)", async () => {
+    const chmod = await run(config(), m(), { name: "bash", arguments: { command: 'chmod 600 "/tmp/x"' } });
+    expectBlocked(chmod.result);
+  });
+
+  it("bash: chmod 600 /tmp → blocked (the root itself stays refused, 7-A)", async () => {
+    const chmod = await run(config(), m(), { name: "bash", arguments: { command: "chmod 600 /tmp" } });
+    expectBlocked(chmod.result);
+  });
+
+  // 234 CR-1-2: the synthesis is NARROWED to the outside-root governance
+  // domain — a chmod/chown on a NON-allowed out-of-project path keeps the
+  // pre-234 pass-through (no file-arg target is synthesized there).
+  it("bash: chmod 600 /etc/pi-outside.txt → allowed (out-of-domain, pre-234 behavior)", async () => {
+    const { result, audit } = await run(config(), m(), { name: "bash", arguments: { command: "chmod 600 /etc/pi-outside.txt" } });
+    expectAllowed(result);
+    expect(audit).not.toContain("scratch_");
+  });
+
   it("write /tmp (the directory itself) → blocked", async () => {
     const { result } = await run(config(), m(), { name: "write", arguments: { file_path: "/tmp" } });
     expectBlocked(result);
