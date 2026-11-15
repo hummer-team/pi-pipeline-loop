@@ -165,6 +165,14 @@ describe("227 P6: design-review branch skipped by a late startStage", () => {
     expect(audits.some((a) => a.event === "design_review_skipped_by_start_stage")).toBe(false);
   });
 
+  // 233 Phase 2: the design-review START is a first-class entry now (the
+  // domain is built at the start) — the skip audit belongs ONLY to the
+  // late-start bypass branch, never to this one.
+  it("233: startStage design-review + branch enabled → NO skip audit", async () => {
+    const audits = await runCase({ startStage: "design-review", tier: "assisted" });
+    expect(audits.some((a) => a.event === "design_review_skipped_by_start_stage")).toBe(false);
+  });
+
   it("assisted WITHOUT a design-review branch → the start is rejected (Phase 0 conflict rule)", async () => {
     const root = fs.mkdtempSync(path.join(tmpdir(), "pi-227-start-audit-nobranch-"));
     __resetAutoJobLockForTests();

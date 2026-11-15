@@ -63,6 +63,7 @@ import { classifyDesignReviewFlow, isDevelopHandoffOperation, isAuthorizationVal
 import {
   authoriseDesignReviewEntry,
   designReviewEntryPatch,
+  dispatchDesignReviewEntry,
   type DesignReviewEntryAuth,
 } from "../core/design-review/entry-automation";
 import type { RuntimeCtx } from "../core/runtime-ctx";
@@ -1328,6 +1329,13 @@ export async function startNewPipeline(
   existingMeta?: SessionMeta,
   forwardArgs?: string,
   startedBy: PipelineStartedBy = "human",
+  /**
+   * 233 Phase 2 (D8/D12): explicit design-review entry wiring for the auto
+   * runner — `autoJobId` (the gate's auto channel; `meta.autoJob` was cleared
+   * by `buildStartMeta`, so it cannot be read here) and the derived budget
+   * that MUST ride the same commit (§2.1). Absent ⇒ human TUI gate, no budget.
+   */
+  entryAuth?: { autoJobId?: string; autoJob?: NonNullable<SessionMeta["autoJob"]> },
 ): Promise<{
   success: boolean;
   message?: string;
@@ -1400,9 +1408,87 @@ export async function startNewPipeline(
   }
 
   // Step 3: Build meta and initialize
-  const { pipelineId, newMeta } = buildStartMeta(existingMeta, config, docFile, startStage);
+  const built = buildStartMeta(existingMeta, config, docFile, startStage);
+  const pipelineId = built.pipelineId;
+  let newMeta = built.newMeta;
   await prepareAuditPipelineLog(pipelineId);
-  ctx?.session?.updateMeta?.(newMeta);
+
+  // 233 Phase 2 (R2/D4/D8/D12, DR-2-2): a design-review START builds the
+  // authorisation domain — the start is no longer a guaranteed deadlock
+  // (`design_review_entry_required` hard-reject on every later advance). The
+  // gate consumes `newMeta` (NEVER the stale `existingMeta` fallback): `buildStartMeta`
+  // always generates a fresh pipelineId and binds `requirementDoc` to THIS
+  // docFile, so `newMeta` is the only source of the domain-ownership facts
+  // (plan doc, plan hash, round, attribution). ONE commit then carries the
+  // domain + the auto budget + every other start field; the dispatch below
+  // reads the COMMITTED meta, so the budget is visible pre-dispatch (§2.1).
+  let startEntryAuth: DesignReviewEntryAuth | undefined;
+  if (startStage === "design-review") {
+    startEntryAuth = await authoriseDesignReviewEntry({
+      ctx: ctx as RuntimeCtx,
+      config,
+      meta: newMeta,
+      ...(entryAuth?.autoJobId !== undefined ? { autoJobId: entryAuth.autoJobId } : {}),
+    });
+    if (startEntryAuth.kind === "failed") {
+      // Reuse the existing key with a new action value — no third audit key
+      // (§1.1); the gate's own result/reason row is `design_review_authorisation_gate`.
+      await safeWriteAuditLog("design_review_authorisation", {
+        pipelineId: pipelineId,
+        action: "entry_rejected",
+        startStage,
+        reason: startEntryAuth.reason,
+        source: "pipeline_start",
+      }, "warn");
+      return {
+        success: false,
+        error: `${startEntryAuth.message} ${PLAN_START_GUIDANCE}`,
+      };
+    }
+    // Fold the entry patch (domain, or the child's deferred marker) and the
+    // caller's auto budget INTO the start patch — never a second write (§2.1
+    // contract 1). The reset contract inside `buildStartMeta` stays untouched.
+    const entryPatch = designReviewEntryPatch(startEntryAuth, newMeta);
+    if (Object.keys(entryPatch).length > 0 || entryAuth?.autoJob !== undefined) {
+      newMeta = {
+        ...newMeta,
+        ...entryPatch,
+        ...(entryAuth?.autoJob !== undefined ? { autoJob: entryAuth.autoJob } : {}),
+      };
+    }
+  }
+
+  const startCarriesEntry = startEntryAuth !== undefined;
+  const startCarriesBudget = entryAuth?.autoJob !== undefined;
+  const committedStartMeta = ctx?.session?.updateMeta?.(newMeta) as SessionMeta | undefined;
+  // Read-back validation ONLY for commits that were supposed to carry the
+  // domain, the deferred marker, or the budget — a plain clarify start keeps
+  // today's fire-and-forget write semantics (zero drift, plan §任务 1).
+  const startEntryLost =
+    (startCarriesEntry
+      && (startEntryAuth!.kind === "authorized"
+        ? !isAuthorizationValid(committedStartMeta?.designReview)
+        : committedStartMeta?.designReviewEntryPending === undefined))
+    || (startCarriesBudget && committedStartMeta?.autoJob === undefined);
+  if ((startCarriesEntry || startCarriesBudget) && (!committedStartMeta || startEntryLost)) {
+    await safeWriteAuditLog("pipeline_start_error", {
+      file: docFile,
+      error: startCarriesEntry
+        ? "start commit did not retain the design-review entry — start refused"
+        : "start commit did not retain the auto budget — start refused",
+    }, "error");
+    return {
+      success: false,
+      error:
+        `Pipeline start refused: the meta commit did not land the `
+        + `${startCarriesEntry ? "design-review entry" : "auto budget"}. Nothing was started.`,
+    };
+  }
+  // Local variables must point at the SYNTHESIZED meta (the plan's hard rule:
+  // later audits / dispatch must never observe the pre-fold object).
+  if (committedStartMeta) {
+    newMeta = committedStartMeta;
+  }
   syncStageStatusBar(ui, ctx);
 
   // 210 review issue 2 (plan Phase 2 task 3 / acceptance「子代理静默挂起」): the
@@ -1435,6 +1521,46 @@ export async function startNewPipeline(
   const supersededSuffix = isCompletedWake
     ? ` Previous pipeline at "completed" superseded by new run.`
     : "";
+  // 233 Phase 2 (DR-3-1 / §2.1 contract 5): the coordinator's frozen outcome
+  // must become a REAL freeze — `dispatchDesignReviewEntry` only writes an
+  // audit row and returns `{ok:false}` (flowState stays `running`), so THIS
+  // unit owns the freeze transaction via `freezeAndPrompt` (the only
+  // `flowState:"blocked"` writer), same shape as `dispatchAfterResume`.
+  let startFrozenReason: string | undefined;
+  if (startStage === "design-review" && startEntryAuth?.kind === "authorized") {
+    const dispatched = await dispatchDesignReviewEntry({
+      ctx: ctx as RuntimeCtx,
+      config,
+      // §2.1 contract 2: the dispatch reads the COMMITTED meta — the budget
+      // folded above is already visible to the coordinator's pre-dispatch
+      // freeze predicate.
+      meta: (ctx?.session?.getMeta?.() as SessionMeta | undefined) ?? newMeta,
+      state: startEntryAuth.state,
+    });
+    // Same audit family as the resume side (`dispatch_after_resume`) —
+    // existing key, new trigger value (§1.1). One row per entry dispatch,
+    // whatever the coordinator decided.
+    await safeWriteAuditLog("design_review_coordinator_dispatch", {
+      stage: "design-review",
+      pipelineId,
+      trigger: "design_review_start",
+      action: dispatched.action,
+      ...(dispatched.message !== undefined ? { reason: dispatched.message } : {}),
+    });
+    if (dispatched.kind === "frozen") {
+      startFrozenReason = dispatched.message;
+      const { freezeAndPrompt } = await import("../core/flow-state");
+      await freezeAndPrompt(
+        // Same capability forwarding as the resume-time freeze (217 issue 1):
+        // the frozen-menu gate reads `ctx.hasUI` here too.
+        { session: ctx.session, ui, pi: ctx.pi, _ctx: ctx._ctx, hasUI: ctx.hasUI } as Parameters<typeof freezeAndPrompt>[0],
+        (ctx?.session?.getMeta?.() as SessionMeta | undefined) ?? newMeta,
+        dispatched.message,
+        config,
+        { ui },
+      );
+    }
+  }
   // 223 Phase 2: this result is consumed both by startup message text and by
   // return truth (`currentStage` / deferred startup-advance contract).
   let clarifyAdvancePending = false;
@@ -1465,7 +1591,11 @@ export async function startNewPipeline(
       : clarifyBlockedReason
         ? ` clarify dispatch blocked (${clarifyBlockedReason}); see pipeline_freeze/clarify_fallback audit`
         : ` Next: run @feat-design-plan-agent ${docFile} ${forwardArgs || "1"} to start requirement clarification`
-    : "";
+    : startFrozenReason
+      // 233 Phase 2: the start SUCCEEDED and the entry froze in the same
+      // breath — say both, and name the decision exit (plan §任务 1.5).
+      ? ` Started at design-review + frozen(${startFrozenReason}) — the decision menu (or the auto freeze autopilot) owns the exit.`
+      : "";
 
   // 223 review issue 2 (M2): hosts WITHOUT the auto runner's consumer (the human
   // `/pipeline-start`) must be told what will (not) happen, exactly once. The

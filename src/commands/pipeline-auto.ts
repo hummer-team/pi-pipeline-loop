@@ -882,7 +882,13 @@ async function startPendingDoc(input: {
     return failDoc(input, target.index, "start_stage_unexecutable");
   }
 
-  const started = await startNewPipeline(ctx, config, ui, target.doc.doc, stage, undefined, undefined, "auto_job");
+  const started = await startNewPipeline(ctx, config, ui, target.doc.doc, stage, undefined, undefined, "auto_job", {
+    // 233 Phase 2 (D8/F2): `buildStartMeta` clears `meta.autoJob`, so the start
+    // point CANNOT read the job id from meta — the runner passes it explicitly
+    // and the gate's auto channel stays reachable (never `tui_unavailable`).
+    // The derived budget rides the same commit from Phase 3 (§2.1).
+    autoJobId: jobId,
+  });
   if (!started.success) {
     return failDoc(input, target.index, started.error ?? "start_failed");
   }

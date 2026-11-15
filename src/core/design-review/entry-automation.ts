@@ -128,7 +128,7 @@ export async function dispatchDesignReviewEntry(args: {
   config: PipelineConfig;
   meta: SessionMeta;
   state: DesignReviewState;
-}): Promise<{ ok: boolean; message: string }> {
+}): Promise<{ ok: boolean; kind: "pending" | "frozen" | "other"; message: string; action: string }> {
   const { ctx, config, meta, state } = args;
   // Test/entry spawn hook: `RuntimeCtx` does not declare it, but every caller
   // that provides it (harnesses, `stage_advance`) must reach the coordinator.
@@ -155,15 +155,20 @@ export async function dispatchDesignReviewEntry(args: {
   });
 
   if (result.status === "handled" && (result.action === "routed" || result.action === "advanced")) {
-    return { ok: true, message: `Design review dispatched (${result.action}).` };
+    return { ok: true, kind: "other" as const, action: result.action, message: `Design review dispatched (${result.action}).` };
   }
   if (result.status === "handled" && result.action === "pending") {
-    return { ok: false, message: result.reason };
+    return { ok: false, kind: "pending" as const, action: "pending", message: result.reason };
   }
   if (result.status === "handled" && result.action === "frozen") {
-    return { ok: false, message: result.reason };
+    // 233 Phase 2 (DR-3-1): the frozen reason is now DISCRIMINATED — `kind`
+    // lets the caller distinguish "the coordinator froze at the entry" from
+    // any other non-dispatch outcome without comparing message strings.
+    // Behaviour is otherwise byte-identical: this function does NOT freeze;
+    // the caller owns the freeze transaction (§2.1 contract 5).
+    return { ok: false, kind: "frozen" as const, action: "frozen", message: result.reason };
   }
-  return { ok: false, message: `design-review coordinator: ${result.status}` };
+  return { ok: false, kind: "other" as const, action: "none", message: `design-review coordinator: ${result.status}` };
 }
 
 /**
