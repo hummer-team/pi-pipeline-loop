@@ -23,8 +23,22 @@ import { isPathReadOnly } from "./protect";
 import { resolveCommitDocPath, getStageDeliverableExemptions } from "../core/verify-path-resolver";
 import type { DesignReviewWritePolicy } from "../core/design-review/write-policy";
 
-/** 235 D9: the fields `checkDispatchConflicts` actually consumes. */
-type WritePolicyView = Pick<DesignReviewWritePolicy, "mode" | "writable" | "reason" | "codeDeny">;
+/**
+ * 235 D9: the fields `checkDispatchConflicts` actually consumes.
+ *
+ * 235 CR-1-2: `writable` is OPTIONAL in the VIEW on purpose. It is a purely
+ * descriptive field that never participates in enforcement
+ * (`write-policy.ts:74-78`), while `DesignReviewWritePolicy.writable` is
+ * required — a `Pick` that kept it required would force every caller fixture
+ * to spell out `writable: []` and would break the byte-frozen read-only
+ * regression suite `src/__tests__/utils/guard-conflict-report.test.ts`
+ * (`TS2322` on 8 fixture literals). Keeping it optional changes no runtime
+ * behaviour: the conflict report keys its verdict on
+ * `scopeDesc.startsWith("nothing")`, never on this list.
+ */
+type WritePolicyView =
+  Pick<DesignReviewWritePolicy, "mode" | "reason" | "codeDeny">
+  & { writable?: readonly string[] };
 
 /**
  * 235 DR-3-2: the ONE consequence sentence for a write-domain refusal.
