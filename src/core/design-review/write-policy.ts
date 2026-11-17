@@ -6,27 +6,15 @@
  * the write/edit guard and the prompt guidance, each from a slightly different
  * slice of state (kind + planDoc + reportDoc). That is how the update receipt
  * could be validated while the guard still refused to let the executor create
- * it. The policy below is the single source of the EXACT path list; guards and
- * prompt text consume it, and nothing widens it from config directories.
+ * it. Everything below resolves from persisted meta alone, so guard and prompt
+ * can never disagree.
  *
- * Modes:
- * - `ordinary` — no design-review loop governs this session: the original
- *   stage-whitelist / global-protect chain applies unchanged.
- * - `scoped`   — an authorized operation is running: ONLY the exact absolute
- *   paths in `writable` may be written (review: current report; update: the
- *   original plan plus, for a 194 standalone output, exactly its own receipt
- *   document). Everything else — requirement docs, source code, other rounds'
- *   reports, other operations' receipts — stays read-only.
- * - `readonly` — the loop is paused waiting for the owner (human decision or
- *   executor recovery): no write is advertised, and the prompt must not
- *   advertise a writable report. One narrow exception (200 Bug Phase 3,
- *   G3-1/G3-2): during a NON-decision pause the current review operation's
- *   already-bound reportDoc stays editable through a `scoped` grant exactly
- *   like a live review round — see `isPausedReportEditable`. Decision-anchor
- *   windows (`decision-pending` / `new-decision`) keep the full freeze.
- * - `blocked`  — the governing identity cannot be proven (incomplete state or
- *   an unprovable output binding): fail closed, never inherit a newer
- *   executor's permissions.
+ * The permission matrix has ONE row per mode (`ordinary` / `scoped` /
+ * `readonly` / `blocked`) and each row below documents its own rationale.
+ * 235 D9/D11 redefined what `scoped` MEANS: the ENFORCED rule is
+ * `isPathWithinWriteDomain` (project in-root minus the code write-deny set) and
+ * `writable` is a deliverable IDENTITY for rendering/verification only. Each row
+ * is one private factory; the exported resolver only selects a row.
  */
 
 import * as path from "node:path";
@@ -115,55 +103,38 @@ function resolveFinishedRelease(
 ): DesignReviewWritePolicy {
   const operation = state.operation;
   const operationKind = operation?.kind;
-
-  // C4: an unprovable identity cannot even claim a finished release.
-  if (!hasCompleteDesignReviewIdentity(state)) {
-    return {
-      mode: "blocked",
-      ...(operationKind !== undefined ? { operationKind } : {}),
-      phase: "finished",
-      writable: NO_WRITABLE,
-      codeDeny: resolveStageCodeDeny(config, "develop"),
-      reason: "design_review_identity_incomplete",
-    };
-  }
-
-  if (operation && operation.kind === "develop-handoff") {
-    const trustedReceipt =
-      operation.dispatchState === "completed"
-      && operation.dispatchEvidence === "trusted_id"
-      && typeof operation.agentId === "string"
-      && operation.agentId.length > 0;
-    if (!trustedReceipt) {
-      return {
-        mode: "blocked",
-        operationKind: operation.kind,
-        phase: "finished",
-        writable: NO_WRITABLE,
-        codeDeny: resolveStageCodeDeny(config, stage),
-        reason: "finished_release_unproven",
-      };
-    }
-    return {
-      mode: "ordinary",
-      finishedRelease: true,
-      operationKind: operation.kind,
-      phase: "finished",
-      writable: NO_WRITABLE,
-      codeDeny: resolveStageCodeDeny(config, stage),
-    };
-  }
-
-  // Legacy finished record: released, with the cycle artifacts still
-  // read-only (enforced by stage-executor/lifecycle-access).
-  return {
-    mode: "ordinary",
-    finishedRelease: true,
+  // One `finished` row builder: `blocked` fails closed (a phase label must never
+  // open develop writes), `ordinary` releases with the cycle artifacts still
+  // read-only. Only the mode, the deny stage and the reason vary.
+  const finishedRow = (
+    mode: "blocked" | "ordinary",
+    denyStage: PipelineStage,
+    reason?: string,
+  ): DesignReviewWritePolicy => ({
+    mode,
+    ...(mode === "ordinary" ? { finishedRelease: true } : {}),
     ...(operationKind !== undefined ? { operationKind } : {}),
     phase: "finished",
     writable: NO_WRITABLE,
-    codeDeny: resolveStageCodeDeny(config, stage),
-  };
+    codeDeny: resolveStageCodeDeny(config, denyStage),
+    ...(reason !== undefined ? { reason } : {}),
+  });
+
+  /** C4: an unprovable identity cannot even claim a finished release. */
+  if (!hasCompleteDesignReviewIdentity(state)) {
+    return finishedRow("blocked", "develop", "design_review_identity_incomplete");
+  }
+  // A develop-handoff releases ONLY on its trusted success receipt — the exact
+  // shape `finishCurrentHandoffReliably` commits.
+  if (operation?.kind === "develop-handoff") {
+    const trusted = operation.dispatchState === "completed"
+      && operation.dispatchEvidence === "trusted_id"
+      && typeof operation.agentId === "string"
+      && operation.agentId.length > 0;
+    return trusted ? finishedRow("ordinary", stage) : finishedRow("blocked", stage, "finished_release_unproven");
+  }
+  // Legacy finished record: released, artifacts still read-only (191-compat).
+  return finishedRow("ordinary", stage);
 }
 
 /**
@@ -254,60 +225,148 @@ export function isPausedUpdateRevivable(state: DesignReviewState): boolean {
  */
 function resolveUpdateDomain(
   state: DesignReviewState,
-  operation: DesignReviewOperation,
-  config: PipelineConfig,
-  stage: PipelineStage,
-  phase: DesignReviewPhase,
+  ctx: PolicyContext,
   reason?: string,
 ): DesignReviewWritePolicy {
   const output = narrowUpdateArtifact(
-    operation.updateArtifact,
+    ctx.operation.updateArtifact,
     state.planDoc,
     state.round,
-    operation.operationId,
+    ctx.operation.operationId,
   );
   if (!output.ok) {
     // C1: a malformed / foreign descriptor is a hard block, never a silent
     // downgrade to the legacy embedded-section contract.
-    return {
-      mode: "blocked",
-      operationKind: operation.kind,
-      phase,
-      writable: NO_WRITABLE,
-      codeDeny: resolveStageCodeDeny(config, stage),
-      reason: `update_output_unprovable:${output.reason}`,
-    };
+    return blockedPolicy(ctx, `update_output_unprovable:${output.reason}`);
   }
+  const planDoc = path.resolve(state.planDoc);
   if (output.kind === "legacy") {
     // Pre-194 operation: the plan body carries the receipt section (192).
-    return {
-      mode: "scoped",
-      operationKind: operation.kind,
-      phase,
-      writable: Object.freeze([path.resolve(state.planDoc)]),
-      codeDeny: resolveStageCodeDeny(config, stage),
-      deliverable: { planDoc: path.resolve(state.planDoc) },
-      ...(reason !== undefined ? { reason } : {}),
-    };
+    return scopedPolicy(ctx, [planDoc], { planDoc }, reason);
   }
+  const receiptDoc = path.resolve(output.receiptDoc);
+  return scopedPolicy(ctx, [planDoc, receiptDoc], { planDoc, receiptDoc }, reason);
+}
+
+/** What every matrix row below needs, resolved once by the caller (I9: one codeDeny per resolution). */
+interface PolicyContext {
+  operation: DesignReviewOperation;
+  phase: DesignReviewPhase;
+  codeDeny: readonly string[];
+}
+
+/**
+ * A row that writes NOTHING plus its machine-readable reason: `blocked`
+ * (unprovable identity/output binding, C4), `readonly` (paused in-root,
+ * C4/D11) and the fail-closed `scoped` vacancies (unbound report, plugin-owned
+ * handoff). One shape so the refusal rows cannot drift (I2). Out-of-root
+ * targets are never frozen here — `protect.allowOutsideRoot` governs them (D11).
+ */
+function refusePolicy(
+  mode: "blocked" | "readonly" | "scoped",
+  ctx: PolicyContext,
+  reason: string,
+): DesignReviewWritePolicy {
+  return {
+    mode,
+    operationKind: ctx.operation.kind,
+    phase: ctx.phase,
+    writable: NO_WRITABLE,
+    codeDeny: ctx.codeDeny,
+    reason,
+  };
+}
+
+/** The ONE writable row: what may be written plus the deliverable identity (D9: descriptive). */
+function scopedPolicy(
+  ctx: PolicyContext,
+  writable: readonly string[],
+  deliverable: DesignReviewWritePolicy["deliverable"],
+  reason?: string,
+): DesignReviewWritePolicy {
   return {
     mode: "scoped",
-    operationKind: operation.kind,
-    phase,
-    writable: Object.freeze([path.resolve(state.planDoc), path.resolve(output.receiptDoc)]),
-    codeDeny: resolveStageCodeDeny(config, stage),
-    deliverable: { planDoc: path.resolve(state.planDoc), receiptDoc: path.resolve(output.receiptDoc) },
+    operationKind: ctx.operation.kind,
+    phase: ctx.phase,
+    writable: Object.freeze([...writable]),
+    codeDeny: ctx.codeDeny,
+    ...(deliverable !== undefined ? { deliverable } : {}),
     ...(reason !== undefined ? { reason } : {}),
   };
 }
 
+/** C4: an unprovable identity must NOT inherit a newer executor's permissions. */
+function blockedPolicy(ctx: PolicyContext, reason: string): DesignReviewWritePolicy {
+  return refusePolicy("blocked", ctx, reason);
+}
+
+/** C4 + D11: a paused loop freezes in-root writes; out-of-root follows the allow list. */
+function readonlyPolicy(ctx: PolicyContext, reason: string): DesignReviewWritePolicy {
+  return refusePolicy("readonly", ctx, reason);
+}
+
 /**
- * Resolve the write policy from persisted meta ONLY.
+ * The `scoped` grant of ONE bound review report, shared by the live `review`
+ * row and the 200 Bug G3-1/G3-2 paused-report exception so both advertise the
+ * same paths for the same operation.
+ */
+function reportScopePolicy(
+  state: DesignReviewState,
+  report: string,
+  ctx: PolicyContext,
+): DesignReviewWritePolicy {
+  return scopedPolicy(ctx, [path.resolve(report)], {
+    planDoc: path.resolve(state.planDoc),
+    reportDoc: path.resolve(report),
+  });
+}
+
+/**
+ * The `paused` row, in its three fixed orders (the order IS the semantics).
  *
- * The standalone receipt path comes from the operation's pinned descriptor
- * (`narrowUpdateArtifact`), never from a directory scan, a tool argument or an
- * override path, so a revision attempt cannot authorize an arbitrary file by
- * naming it.
+ * ① 200 Bug Phase 3 (G3-1/G3-2): the bound current review report stays
+ *    editable during a NON-decision pause — the executor must be able to
+ *    persist its report while the owner arranges recovery. Decision-anchor
+ *    windows stay frozen so the human reads exactly what a decision hashes.
+ * ② 235 D2: a `no-change` pause on an UPDATE keeps the SAME write domain the
+ *    live update had — the revision has to be persisted somewhere, and the
+ *    round can only be consumed by re-reading the plan.
+ * ③ everything else: readonly (I2).
+ */
+function pausedPolicy(state: DesignReviewState, ctx: PolicyContext): DesignReviewWritePolicy {
+  const report = state.reportDoc;
+  if (isPausedReportEditable(state) && ctx.operation.kind === "review"
+    && typeof report === "string" && report.length > 0) {
+    return reportScopePolicy(state, report, ctx);
+  }
+  if (isPausedUpdateRevivable(state)) {
+    return resolveUpdateDomain(state, ctx, "paused:no-change");
+  }
+  return readonlyPolicy(ctx, state.pauseReason ? `paused:${state.pauseReason}` : "paused");
+}
+
+/**
+ * The `review` row: the current report is the deliverable. An unbound report
+ * path is fail-closed (`scoped` with nothing writable) — never widened to the
+ * plan or to a directory guess.
+ */
+function reviewPolicy(state: DesignReviewState, ctx: PolicyContext): DesignReviewWritePolicy {
+  const report = state.reportDoc;
+  if (typeof report !== "string" || report.length === 0) {
+    return refusePolicy("scoped", ctx, "review_report_path_unbound");
+  }
+  return reportScopePolicy(state, report, ctx);
+}
+
+/** The `develop-handoff` row: the transition is plugin-owned, model writes nothing. */
+function handoffPolicy(ctx: PolicyContext): DesignReviewWritePolicy {
+  return refusePolicy("scoped", ctx, "handoff_is_plugin_owned");
+}
+
+/**
+ * Resolve the write policy from persisted meta ONLY, by selecting ONE row of
+ * the permission matrix (see `resolveUpdateDomain` for the pinned-descriptor
+ * rule that binds an update's deliverable).
  */
 export function resolveDesignReviewWritePolicy(
   meta: SessionMeta | undefined,
@@ -320,106 +379,32 @@ export function resolveDesignReviewWritePolicy(
   // 194 Phase 3 (C4): `finished` is a CONDITIONAL release, evaluated before
   // the no-operation shortcut so a finished record is never treated as if no
   // loop had ever governed this session.
-  if (state.phase === "finished") {
-    return resolveFinishedRelease(state, config, stage);
-  }
+  if (state.phase === "finished") return resolveFinishedRelease(state, config, stage);
 
-  const operation = state.operation;
   // No current operation: nothing is executing under this loop, so the
   // original permission chain governs (the pending-decision read-only window
   // is enforced separately by decision-guard).
+  const operation = state.operation;
   if (!operation) return ordinary(config, stage);
 
   // Phase is read BEFORE the identity predicate below, which narrows the state
   // type to `never` in its negative branch (DesignReviewState already satisfies
-  // it); the captured value stays usable for audit fields.
-  const phase = state.phase;
+  // it); the captured value stays usable for audit fields. `codeDeny` is
+  // resolved once here so no row can disagree with the guard (I9).
+  const ctx: PolicyContext = {
+    operation,
+    phase: state.phase,
+    codeDeny: resolveStageCodeDeny(config, stage),
+  };
 
   // C4: an identity that cannot be proven must NOT inherit permissions.
   if (!hasCompleteDesignReviewIdentity(state)) {
-    return {
-      mode: "blocked",
-      operationKind: operation.kind,
-      phase,
-      writable: NO_WRITABLE,
-      codeDeny: resolveStageCodeDeny(config, stage),
-      reason: "design_review_identity_incomplete",
-    };
+    return blockedPolicy(ctx, "design_review_identity_incomplete");
   }
-
-  // C4: a paused loop waits for the owner; no automatic write is advertised
-  // — except the bound current review report during a non-decision pause
-  // (200 Bug Phase 3, G3-1/G3-2): the executor must be able to persist its
-  // report while the owner arranges recovery. Decision-anchor windows stay
-  // frozen so the human reads exactly the content a decision hashes against.
-  if (state.phase === "paused") {
-    // ① unchanged: the current review report during a non-decision pause.
-    if (isPausedReportEditable(state) && operation.kind === "review") {
-      const report = state.reportDoc;
-      if (typeof report === "string" && report.length > 0) {
-        return {
-          mode: "scoped",
-          operationKind: operation.kind,
-          phase,
-          writable: Object.freeze([path.resolve(report)]),
-          codeDeny: resolveStageCodeDeny(config, stage),
-          deliverable: { planDoc: path.resolve(state.planDoc), reportDoc: path.resolve(report) },
-        };
-      }
-    }
-    // ② 235 D2: a `no-change` pause on an UPDATE keeps the SAME write domain
-    // the live update had — the revision has to be persisted somewhere, and the
-    // round can only be consumed by re-reading the plan. Anything else stays
-    // readonly (③, I2).
-    if (isPausedUpdateRevivable(state)) {
-      return resolveUpdateDomain(state, operation, config, stage, phase, "paused:no-change");
-    }
-    return {
-      mode: "readonly",
-      operationKind: operation.kind,
-      phase,
-      writable: NO_WRITABLE,
-      codeDeny: resolveStageCodeDeny(config, stage),
-      reason: state.pauseReason ? `paused:${state.pauseReason}` : "paused",
-    };
-  }
-
-  if (operation.kind === "review") {
-    const report = state.reportDoc;
-    if (typeof report !== "string" || report.length === 0) {
-      // The report path is not bound yet: nothing is writable (fail closed).
-      return {
-        mode: "scoped",
-        operationKind: operation.kind,
-        phase,
-        writable: NO_WRITABLE,
-        codeDeny: resolveStageCodeDeny(config, stage),
-        reason: "review_report_path_unbound",
-      };
-    }
-    return {
-      mode: "scoped",
-      operationKind: operation.kind,
-      phase,
-      writable: Object.freeze([path.resolve(report)]),
-      codeDeny: resolveStageCodeDeny(config, stage),
-      deliverable: { planDoc: path.resolve(state.planDoc), reportDoc: path.resolve(report) },
-    };
-  }
-
-  if (operation.kind === "update") {
-    return resolveUpdateDomain(state, operation, config, stage, phase);
-  }
-
-  // develop-handoff: the transition is plugin-owned; the model writes nothing.
-  return {
-    mode: "scoped",
-    operationKind: operation.kind,
-    phase: state.phase,
-    writable: NO_WRITABLE,
-    codeDeny: resolveStageCodeDeny(config, stage),
-    reason: "handoff_is_plugin_owned",
-  };
+  if (state.phase === "paused") return pausedPolicy(state, ctx);
+  if (operation.kind === "review") return reviewPolicy(state, ctx);
+  if (operation.kind === "update") return resolveUpdateDomain(state, ctx);
+  return handoffPolicy(ctx);
 }
 
 /**
