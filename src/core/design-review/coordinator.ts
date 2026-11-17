@@ -71,7 +71,7 @@ import {
 } from "./verification-snapshot";
 import { prepareUpdateDispatch } from "./update-preparation";
 import { decideDesignReviewRoute } from "./decision-policy";
-import { isPausedReportEditable } from "./write-policy";
+import { isPausedReportEditable, isPausedUpdateRevivable } from "./write-policy";
 import { designReviewOperationIsLive } from "./operation-liveness";
 import { auditOperationLiveDefer, auditOperationLivenessEscape } from "./liveness-audit";
 import {
@@ -139,6 +139,7 @@ import { parkExecutorFailure } from "../stage-executor/recovery";
 import { sendTrustedOwnerWake } from "../stage-executor/turn-source";
 import { safeWriteAuditLog } from "../../utils/auditLog";
 import { shouldEmitWithinWindow } from "../../utils/audit-throttle";
+import { AUDIT_THROTTLE_WINDOW_MS } from "../../constants";
 // 227 Phase 2 (D-14): in an auto job `request-human` is never a menu.
 import { resolveAutoHumanFallback, applyAutoHumanFallback } from "./auto-human-fallback";
 // 227 Phase 2: the job onFail policy is read through the ONE active-job reader.
@@ -2656,6 +2657,51 @@ async function parkUpdateAfterFailedRevalidation(
 }
 
 /**
+ * 235 D2 / Phase 5 (task 3): is this update re-entry merely RESTATING the pause
+ * the loop is already in?
+ *
+ * `transitionPhase` has no `paused → paused` edge (`isValidTransition`), so
+ * re-deriving `no-change` while already paused would THROW — the pre-Phase-5
+ * code only survived because it never reached there. Every re-entry guard below
+ * keys on this one predicate instead of open-coding the pair.
+ */
+function isPausedNoChangeReentry(drState: DesignReviewState): boolean {
+  return drState.phase === "paused" && drState.pauseReason === "no-change";
+}
+
+/**
+ * 235 D2 / Phase 5 (task 3): the IDEMPOTENT result of re-deriving `no-change`
+ * while the loop is already `paused(no-change)`.
+ *
+ * Verification really did run (that is the self-heal), but the verdict restates
+ * a state we are already in, so:
+ * - no `transitionPhase` (the edge does not exist — it would throw),
+ * - no strict `commitDesignReviewState` (a no-op write that would bump
+ *   `updatedAt` on every settle),
+ * - no unthrottled audit (`paused_no_change` used to fire on every settle).
+ *
+ * The one line that survives is the throttled `update_no_change`, keyed per
+ * round so a genuinely new round stays audible. The reason token is
+ * `paused:no_actual_change` — the PENDING_NEXT_STEP key that renders
+ * `PAUSED_NO_CHANGE_NEXT_STEP` to the model (DR-3-4 / I1).
+ */
+async function reusePausedNoChange(
+  meta: SessionMeta,
+  drState: DesignReviewState,
+): Promise<CoordinatorResult> {
+  const throttleKey = `${meta.pipelineId ?? "unknown"}:paused_no_change:${drState.round}`;
+  if (shouldEmitWithinWindow(throttleKey, 5000)) {
+    await safeWriteAuditLog("design_review_coordinator", {
+      action: "update_no_change",
+      pauseReason: "no-change",
+      round: String(drState.round),
+      operationId: drState.operation?.operationId ?? "none",
+    });
+  }
+  return { status: "handled", action: "pending", reason: "paused:no_actual_change" };
+}
+
+/**
  * Handle update_running phase: validate update and prepare for re-review.
  */
 async function handleUpdateRunning(
@@ -2704,6 +2750,16 @@ async function handleUpdateRunning(
   }
 
   if (outcome && outcome.kind === "paused") {
+    // 235 D2 / Phase 5 (task 3): `validateDesignReviewUpdate` checks the plan
+    // hash FIRST (`design-review-update-verifier.ts:547-550`), so the honest
+    // "nothing changed" verdict arrives HERE as `kind:"paused"` — it never
+    // reaches the `currentPlanHash` branch below. That branch alone therefore
+    // cannot make the re-entry idempotent: re-pausing from `paused(no-change)`
+    // has no legal transition edge. Collapse the restatement here, and let
+    // every OTHER pause class keep the ordinary `pauseDomainOutcome` handling.
+    if (outcome.reason === "no-change" && isPausedNoChangeReentry(drState)) {
+      return await reusePausedNoChange(meta, drState);
+    }
     return await pauseDomainOutcome(ctx, meta, drState, outcome.reason, `paused:${outcome.reason}`);
   }
   if (outcome && outcome.kind === "invalid") {
@@ -2744,6 +2800,12 @@ async function handleUpdateRunning(
 
   // Check if plan actually changed first (before validation)
   if (currentPlanHash === drState.planHash) {
+    // 235 D2 / Phase 5 (task 3): a re-entry that restates `no-change` while the
+    // loop is ALREADY paused there is idempotent — see `reusePausedNoChange`.
+    if (isPausedNoChangeReentry(drState)) {
+      return await reusePausedNoChange(meta, drState);
+    }
+
     // Throttle non-critical repeated event: no actual plan change
     const throttleKey = `${meta.pipelineId ?? "unknown"}:update_no_change`;
     if (shouldEmitWithinWindow(throttleKey, 5000)) {
@@ -2959,6 +3021,68 @@ async function handlePaused(
   // longer decision-pending, so a completed revise/update never re-fires.
   if (drState.pauseReason === "decision-pending") {
     return await handleDecisionPending(ctx, meta, drState, trigger);
+  }
+  // 235 D2 / Phase 5: a `no-change` pause on a still-bound UPDATE is a
+  // RECOVERABLE state, not a dead end. The plan-byte check proved the update
+  // produced no plan bytes, but the loop still owns that operation and its
+  // deliverable is exactly what must change for the round to be consumed, so
+  // this settle/advance re-runs the SAME update verification against it.
+  //
+  // Order is not optional (D1 composes with D2): a LIVE bound executor is
+  // in-flight work, so it defers FIRST — re-verifying now would judge bytes
+  // the executor has not written yet, which is the original false
+  // `no-change` defect this feature exists to kill.
+  //
+  // No second verdict path: delegation reuses `handleUpdateRunning`, so the
+  // one `runVerification` → `validateDesignReviewUpdate` judgement, the budget
+  // check and the round allocation are all shared.
+  if (isPausedUpdateRevivable(drState)) {
+    const liveness = designReviewOperationIsLive(meta, ctx.config);
+    if (liveness.live) {
+      await auditOperationLiveDefer({
+        pipelineId: meta.pipelineId,
+        stage: meta.currentStage,
+        round: drState.round,
+        action: "consume_deferred",
+        trigger,
+        operationId: drState.operation?.operationId ?? "-",
+      }, liveness);
+      return { status: "handled", action: "pending", reason: "design_review_operation_live" };
+    }
+    if (liveness.escapedByTimeout) {
+      // The bound only RELEASES the deferral; the re-verification below still
+      // runs, so a stale live fact costs one extra pause instead of a hang.
+      await auditOperationLivenessEscape({
+        pipelineId: meta.pipelineId,
+        stage: meta.currentStage,
+        round: drState.round,
+        action: "consume_escaped",
+        trigger,
+        operationId: drState.operation?.operationId ?? "-",
+      }, liveness);
+    }
+    // 235 DR-1-7: THROTTLED on `round + operationId`. Repeated settles inside
+    // the window still RE-RUN the verification (that is what makes the loop
+    // self-healing); only the audit line is collapsed, so an operator sees
+    // "this operation re-verified" once instead of once per settle. A new
+    // round or a new operation re-arms the key automatically.
+    if (shouldEmitWithinWindow(
+      `design_review_paused_self_heal:${drState.round}:${drState.operation?.operationId ?? "-"}`,
+      AUDIT_THROTTLE_WINDOW_MS,
+    )) {
+      await safeWriteAuditLog("design_review_paused_self_heal_reverify", {
+        // Route the line to THIS pipeline: the two liveness audits emitted on
+        // the same branch carry `pipelineId` (liveness-audit.ts:52), and a
+        // self-heal record that landed in `system/log` while its defer/escape
+        // siblings landed in `pipe-*/log` could not be read with one query.
+        pipelineId: meta.pipelineId,
+        stage: meta.currentStage,
+        round: String(drState.round),
+        operationId: drState.operation?.operationId ?? "-",
+        trigger,
+      });
+    }
+    return await handleUpdateRunning(ctx, meta, drState, `${trigger}:self-heal`);
   }
   // Throttle non-critical repeated event: paused state check
   const throttleKey = `${meta.pipelineId ?? "unknown"}:paused_state`;

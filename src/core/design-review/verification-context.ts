@@ -207,9 +207,23 @@ export function deriveDomainVerificationContext(
     };
   }
 
+  // 235 D2 (Phase 5): the `no-change` self-heal window is the SAME update
+  // context, not a new one. A paused loop whose bound operation is an UPDATE
+  // that the plan-byte check proved UNCHANGED still owns that operation: the
+  // revision has to be written against it and re-judged by the SAME validator.
+  // Without this row the self-heal's `runVerification` would derive `null` and
+  // the round could never be consumed — the write domain would be open while
+  // every settle reported `update_no_trusted_outcome`.
+  //
+  // The reason is pinned: `no-change` is the only pause that proves the plan
+  // bytes were re-read and left identical. `drift` / `update-invalid` /
+  // `executor-failed` / `unknown-dispatch` stay context-free (fail closed) —
+  // re-deriving a trusted update there would let a revision mask a real fault.
+  const inUpdateWindow = state.phase === "update_running"
+    || (state.phase === "paused" && state.pauseReason === "no-change");
   if (
     meta.currentStage === "plan"
-    && state.phase === "update_running"
+    && inUpdateWindow
     && op
     && op.kind === "update"
   ) {

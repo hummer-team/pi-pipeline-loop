@@ -31,6 +31,7 @@
 
 import * as path from "node:path";
 import type {
+  DesignReviewOperation,
   DesignReviewOperationKind,
   DesignReviewPhase,
   DesignReviewState,
@@ -42,7 +43,7 @@ import type {
 import { hasCompleteDesignReviewIdentity } from "./state";
 import { narrowUpdateArtifact } from "./update-artifact";
 import { resolveStageCodeDeny, matchCodeDeny } from "../write-scope/code-deny";
-import { formatWriteRefusal } from "../write-scope/refusal-copy";
+import { formatWriteRefusal, PAUSED_NO_CHANGE_NEXT_STEP } from "../write-scope/refusal-copy";
 import {
   isHardcodedProtected,
   isPathReadOnly,
@@ -209,6 +210,98 @@ export function isPausedReportEditable(state: DesignReviewState): boolean {
 }
 
 /**
+ * 235 D2: may a `no-change` pause on an UPDATE still persist its revision?
+ *
+ * A genuinely unchanged plan is not a dead end: the executor's update really
+ * produced no plan bytes, but the loop still OWNS an update operation whose
+ * deliverable (plan + receipt) is exactly what has to change for the round to
+ * be consumed. Freezing the write domain here is what turned "the executor was
+ * slow / read a stale snapshot" into a permanent hang (requirement :64): the
+ * model is told to fix the plan while the guard refuses every plan write.
+ *
+ * True only when ALL hold:
+ * - `phase === "paused"`;
+ * - the bound operation is an `update` (a bound `review` has its own, older
+ *   release in `isPausedReportEditable`; `develop-handoff` is plugin-owned);
+ * - `pauseReason === "no-change"` — the ONLY pause that proves the plan bytes
+ *   were re-read and left identical. `drift`, `update-invalid`,
+ *   `executor-failed`, `unknown-dispatch` etc. mean the loop cannot trust what
+ *   it read, so widening there would let a revision mask a real fault;
+ * - the reason is not a decision-anchor window (I2: the owner reads exactly
+ *   the content a pending decision hashes against).
+ *
+ * Kept SEPARATE from `isPausedReportEditable` on purpose: the lazy
+ * decision-reportHash re-anchor guard (`coordinator.ts`) consumes that one, and
+ * an update release must never look like "the review report became editable".
+ */
+export function isPausedUpdateRevivable(state: DesignReviewState): boolean {
+  if (state.phase !== "paused") return false;
+  const operation = state.operation;
+  if (!operation || operation.kind !== "update") return false;
+  if (state.pauseReason !== "no-change") return false;
+  return !DECISION_ANCHOR_PAUSE_REASONS.has(state.pauseReason);
+}
+
+/**
+ * The `update` row of the permission matrix, shared by the live phase and the
+ * 235 D2 `paused:no-change` self-heal window so both resolve the SAME domain —
+ * an update must never gain or lose paths by being re-verified after a pause.
+ *
+ * The standalone receipt path comes from the operation's pinned descriptor
+ * (`narrowUpdateArtifact`), never from a directory scan, a tool argument or an
+ * override path, so a revision attempt cannot authorize an arbitrary file by
+ * naming it.
+ */
+function resolveUpdateDomain(
+  state: DesignReviewState,
+  operation: DesignReviewOperation,
+  config: PipelineConfig,
+  stage: PipelineStage,
+  phase: DesignReviewPhase,
+  reason?: string,
+): DesignReviewWritePolicy {
+  const output = narrowUpdateArtifact(
+    operation.updateArtifact,
+    state.planDoc,
+    state.round,
+    operation.operationId,
+  );
+  if (!output.ok) {
+    // C1: a malformed / foreign descriptor is a hard block, never a silent
+    // downgrade to the legacy embedded-section contract.
+    return {
+      mode: "blocked",
+      operationKind: operation.kind,
+      phase,
+      writable: NO_WRITABLE,
+      codeDeny: resolveStageCodeDeny(config, stage),
+      reason: `update_output_unprovable:${output.reason}`,
+    };
+  }
+  if (output.kind === "legacy") {
+    // Pre-194 operation: the plan body carries the receipt section (192).
+    return {
+      mode: "scoped",
+      operationKind: operation.kind,
+      phase,
+      writable: Object.freeze([path.resolve(state.planDoc)]),
+      codeDeny: resolveStageCodeDeny(config, stage),
+      deliverable: { planDoc: path.resolve(state.planDoc) },
+      ...(reason !== undefined ? { reason } : {}),
+    };
+  }
+  return {
+    mode: "scoped",
+    operationKind: operation.kind,
+    phase,
+    writable: Object.freeze([path.resolve(state.planDoc), path.resolve(output.receiptDoc)]),
+    codeDeny: resolveStageCodeDeny(config, stage),
+    deliverable: { planDoc: path.resolve(state.planDoc), receiptDoc: path.resolve(output.receiptDoc) },
+    ...(reason !== undefined ? { reason } : {}),
+  };
+}
+
+/**
  * Resolve the write policy from persisted meta ONLY.
  *
  * The standalone receipt path comes from the operation's pinned descriptor
@@ -260,6 +353,7 @@ export function resolveDesignReviewWritePolicy(
   // report while the owner arranges recovery. Decision-anchor windows stay
   // frozen so the human reads exactly the content a decision hashes against.
   if (state.phase === "paused") {
+    // ① unchanged: the current review report during a non-decision pause.
     if (isPausedReportEditable(state) && operation.kind === "review") {
       const report = state.reportDoc;
       if (typeof report === "string" && report.length > 0) {
@@ -272,6 +366,13 @@ export function resolveDesignReviewWritePolicy(
           deliverable: { planDoc: path.resolve(state.planDoc), reportDoc: path.resolve(report) },
         };
       }
+    }
+    // ② 235 D2: a `no-change` pause on an UPDATE keeps the SAME write domain
+    // the live update had — the revision has to be persisted somewhere, and the
+    // round can only be consumed by re-reading the plan. Anything else stays
+    // readonly (③, I2).
+    if (isPausedUpdateRevivable(state)) {
+      return resolveUpdateDomain(state, operation, config, stage, phase, "paused:no-change");
     }
     return {
       mode: "readonly",
@@ -307,43 +408,7 @@ export function resolveDesignReviewWritePolicy(
   }
 
   if (operation.kind === "update") {
-    const output = narrowUpdateArtifact(
-      operation.updateArtifact,
-      state.planDoc,
-      state.round,
-      operation.operationId,
-    );
-    if (!output.ok) {
-      // C1: a malformed / foreign descriptor is a hard block, never a silent
-      // downgrade to the legacy embedded-section contract.
-      return {
-        mode: "blocked",
-        operationKind: operation.kind,
-        phase,
-        writable: NO_WRITABLE,
-        codeDeny: resolveStageCodeDeny(config, stage),
-        reason: `update_output_unprovable:${output.reason}`,
-      };
-    }
-    if (output.kind === "legacy") {
-      // Pre-194 operation: the plan body carries the receipt section (192).
-      return {
-        mode: "scoped",
-        operationKind: operation.kind,
-        phase,
-        writable: Object.freeze([path.resolve(state.planDoc)]),
-        codeDeny: resolveStageCodeDeny(config, stage),
-        deliverable: { planDoc: path.resolve(state.planDoc) },
-      };
-    }
-    return {
-      mode: "scoped",
-      operationKind: operation.kind,
-      phase,
-      writable: Object.freeze([path.resolve(state.planDoc), path.resolve(output.receiptDoc)]),
-      codeDeny: resolveStageCodeDeny(config, stage),
-      deliverable: { planDoc: path.resolve(state.planDoc), receiptDoc: path.resolve(output.receiptDoc) },
-    };
+    return resolveUpdateDomain(state, operation, config, stage, phase);
   }
 
   // develop-handoff: the transition is plugin-owned; the model writes nothing.
@@ -499,6 +564,14 @@ export function describeWriteScope(policy: DesignReviewWritePolicy): string {
       ];
       if (deliverables.length > 0) {
         lines.push(`deliverables (identity, not a whitelist): ${deliverables.join("; ")}`);
+      }
+      // 235 D2 / Phase 5 (R3-1): the self-heal window must SAY it is a way
+      // forward, not merely a domain. The sentence is the SAME constant the
+      // `paused:no_actual_change` pending channel renders
+      // (`refusal-copy.ts`), so the guard copy and the tool result can never
+      // drift into two different promises (I1: one string, two channels).
+      if (policy.reason === "paused:no-change") {
+        lines.unshift(PAUSED_NO_CHANGE_NEXT_STEP);
       }
       return lines.join("\n");
     }
