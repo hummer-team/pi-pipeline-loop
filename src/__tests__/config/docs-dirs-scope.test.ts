@@ -19,7 +19,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { resolvePipelineConfig } from "../../core/json-config-loader";
 import { createPipelineInitCommand } from "../../commands/pipeline-init";
-import { DEFAULT_DESIGN_DIR, DEFAULT_JOBS_DIR, DEFAULT_REVIEW_DIR } from "../../constants";
+import { DEFAULT_CODE_WRITE_DENY, DEFAULT_DESIGN_DIR, DEFAULT_JOBS_DIR, DEFAULT_REVIEW_DIR } from "../../constants";
 import { makeStageConfig, makeTestConfig } from "../helpers";
 import type { DocsDirs, PipelineConfig, PipelineJsonConfig, PipelineStage } from "../../types";
 
@@ -48,16 +48,16 @@ function makeInitConfig(projectRoot: string, docsDirs?: DocsDirs): PipelineConfi
 }
 
 describe("resolvePipelineConfig scope (222 Phase 3)", () => {
-  it("appends the configured design directory to the read-only stage whitelists", () => {
+  it("keeps the read-only stage write domain on the D5 code-deny shape", () => {
     const config = resolvePipelineConfig({
       stages: { clarify: {}, plan: {}, "design-review": {}, review: {} },
       docs: CUSTOM_DOCS,
     });
     for (const stage of ["clarify", "plan", "design-review", "review"] as const) {
-      expect(config.stages[stage].allowedWritePaths).toContain("spec/design/");
-      expect(config.stages[stage].allowedWritePaths).toContain("spec/review/");
-      // The legacy entries survive (append-only, R3Q9-A).
-      expect(config.stages[stage].allowedWritePaths).toContain("docs/");
+      // 235 D5: full in-project write minus the code write-deny set; the
+      // append-style design/review directory grants are inert.
+      expect(config.stages[stage].allowedWritePaths).toEqual(["**"]);
+      expect(config.stages[stage].allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
     }
   });
 

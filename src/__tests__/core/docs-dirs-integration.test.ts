@@ -45,9 +45,9 @@ import { findLatestReviewReport } from "../../utils/review-conclusion";
 import { isPathAllowedWrite, isPathReadOnly } from "../../utils/protect";
 import { docsDirsOf } from "../../docs-paths";
 import {
+  DEFAULT_CODE_WRITE_DENY,
   DEFAULT_DESIGN_DIR,
   DEFAULT_JOBS_DIR,
-  DEFAULT_READONLY_WRITE_PATHS,
   DEFAULT_REVIEW_DIR,
 } from "../../constants";
 import type { PipelineConfig, PipelineJsonConfig, PipelineStage } from "../../types";
@@ -148,15 +148,14 @@ describe("222 Phase 6 — zero impact when nothing is configured", () => {
     expect(config.archiveDirs).toEqual([DEFAULT_DESIGN_DIR, DEFAULT_REVIEW_DIR]);
   });
 
-  it("keeps the default stage write scopes, with the R3Q9-A exception frozen", () => {
+  it("keeps the default stage write scopes, with the D5 code-deny shape frozen", () => {
     const config = resolvePipelineConfig({ stages: stageMap() });
     for (const stage of READ_ONLY_STAGES) {
-      expect(config.stages[stage].allowedWritePaths).toEqual([
-        ...DEFAULT_READONLY_WRITE_PATHS,
-        // Known baseline difference (R3Q9-A, 222 Phase 0): append-only widening.
-        `${DEFAULT_DESIGN_DIR}/`,
-        `${DEFAULT_REVIEW_DIR}/`,
-      ]);
+      // 235 D5: full in-project write minus the code write-deny set; the
+      // append-style design/review directory grants are inert for read-only
+      // stages.
+      expect(config.stages[stage].allowedWritePaths).toEqual(["**"]);
+      expect(config.stages[stage].allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
     }
     expect(config.stages.develop.allowedWritePaths).toEqual(["**"]);
     expect(config.stages.develop.allowedReadOnlyPaths).toEqual(["docs/design/*_Plan.md"]);
@@ -213,7 +212,9 @@ describe("222 Phase 6 — docs.stageDirs alone stays consistent", () => {
     });
     expect(resolveCommitDocPath("222_Feat", dirs.designDir))
       .toBe("spec/design/222_Feat_Develop_Commit.md");
-    expect(config.stages.clarify.allowedWritePaths).toContain("spec/design/");
+    // 235 D5: the read-only stage write domain no longer lists docs dirs —
+    // the scope is full in-project write minus the code-deny set.
+    expect(config.stages.clarify.allowedWritePaths).toEqual(["**"]);
     expect(config.stages.develop.allowedReadOnlyPaths).toEqual(["spec/design/*_Plan.md"]);
 
     // Archive scope = the deduped stage directories.
@@ -269,11 +270,11 @@ describe("222 Phase 6 — a configured layout follows every consumer", () => {
     const dirs = docsDirsOf(config);
     expect(dirs).toEqual(CUSTOM_DOCS);
 
-    // 2. Stage write scope: append-only widening + configured read-only glob.
+    // 2. Stage write scope (235 D5): full in-project write minus the
+    // code-deny set; the append-style widening is inert for read-only stages.
     for (const stage of READ_ONLY_STAGES) {
-      expect(config.stages[stage].allowedWritePaths).toContain("spec/design/");
-      expect(config.stages[stage].allowedWritePaths).toContain("spec/review/");
-      expect(config.stages[stage].allowedWritePaths).toContain("docs/");
+      expect(config.stages[stage].allowedWritePaths).toEqual(["**"]);
+      expect(config.stages[stage].allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
     }
     expect(config.stages.develop.allowedReadOnlyPaths).toEqual(["spec/design/*_Plan.md"]);
     expect(config.stages.fix.allowedReadOnlyPaths).toEqual(["spec/design/*_Plan.md"]);
@@ -375,7 +376,8 @@ describe("222 Phase 6 — boundary configurations", () => {
       docs: { designDir: "my docs/design", reviewDir: "my docs/review" },
     });
     expect(docsDirsOf(config).designDir).toBe("my docs/design");
-    expect(config.stages.clarify.allowedWritePaths).toContain("my docs/design/");
+    // 235 D5: the write list is full mode; spaces are resolved via docsDirsOf.
+    expect(config.stages.clarify.allowedWritePaths).toEqual(["**"]);
     expect(config.stages.develop.allowedReadOnlyPaths).toEqual(["my docs/design/*_Plan.md"]);
   });
 

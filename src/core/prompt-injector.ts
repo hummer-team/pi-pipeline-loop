@@ -411,7 +411,7 @@ async function buildLoopStatus(
     `- Constraint: You MUST run tests after changes. If tests fail, this counts as an attempt.\n` +
     `- Limit: After ${meta.maxLoops} failed attempts, the pipeline will freeze.\n` +
     `- ${scopeParts.join("\n- ")}\n` +
-    `- Write Scope: ${buildWriteScopeLine(config.stages[meta.currentStage], meta)}\n` +
+    `- Write Scope: ${buildWriteScopeLine(config.stages[meta.currentStage], meta, config, meta.currentStage)}\n` +
     // 225 code-review fix (issue 3): loop stages carry the SAME tri-state Git
     // line the non-loop Stage Write Scope uses — previously develop/fix (the
     // only stages that must commit) went silent, contradicting sop.md's
@@ -593,10 +593,17 @@ function resolveGitCapability(config: PipelineConfig, stageName: PipelineStage):
  *   permission guard enforces, shared with the dynamic design-review context
  *   via `resolveDesignReviewWritePolicy` — guidance can never promise a file
  *   the write/edit guard would refuse.
- * - Ordinary whitelist mode: "docs/, doc/, documentation/"
- * - Ordinary full mode: "all (global protect applies)"
+ * - Ordinary full mode (235 D5/I1): "all EXCEPT the code write-deny paths" —
+ *   the guard refuses code directories in the read-only stages, so the prompt
+ *   must name them (same source, `allowedReadOnlyPaths`).
+ * - Ordinary whitelist mode: the configured whitelist entries.
  */
-function buildWriteScopeLine(stageConfig: StageConfig, meta: SessionMeta): string {
+function buildWriteScopeLine(
+  stageConfig: StageConfig,
+  meta: SessionMeta,
+  config: PipelineConfig,
+  stageName: PipelineStage,
+): string {
   const policy = resolveDesignReviewWritePolicy(meta);
   // 194 Phase 3 (C4): a finished release governs writes too — the develop
   // chain applies, but the cycle's own documents stay read-only, and the
@@ -606,6 +613,14 @@ function buildWriteScopeLine(stageConfig: StageConfig, meta: SessionMeta): strin
   }
   const awp = stageConfig.allowedWritePaths;
   if (awp === undefined || awp.includes(ALLOWED_WRITE_ALL)) {
+    // 235 D5 (I1): when the stage carries a code write-deny set (the read-only
+    // stages' default), the prompt must name it — the guard refuses those
+    // paths, so "everything is writable" would contradict the enforcement.
+    // develop/fix (no read-only list) keep the legacy line verbatim.
+    const codeDeny = stageConfig.allowedReadOnlyPaths;
+    if (codeDeny && codeDeny.length > 0) {
+      return `all except the read-only paths: ${codeDeny.join(", ")} (allowedReadOnlyPaths)`;
+    }
     return "all (global protect applies)";
   }
   if (awp.length === 0) {
@@ -658,7 +673,7 @@ function buildStageWriteScope(
 ): string {
   const lines = [
     `# STAGE WRITE SCOPE`,
-    `- Write Scope: ${buildWriteScopeLine(stageConfig, meta)}`,
+    `- Write Scope: ${buildWriteScopeLine(stageConfig, meta, config, stageName)}`,
   ];
   if (includeGitHint) {
     // 225 Phase 0 (T4): three-state output, same effective policy as the guard.

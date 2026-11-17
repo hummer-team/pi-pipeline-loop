@@ -247,3 +247,82 @@ describe("234 Phase 3: full mode stays byte-identical (E2)", () => {
     expect(audit).not.toContain("scratch_");
   });
 });
+
+// ─── 235 Phase 1 (DR-2-3 + DR-3-1): full-mode read-only stage governance ────
+//
+// The 234 rows above pin `plan` to `allowedWritePaths: ["docs/"]` (forever a
+// whitelist stage), so they STAY green after D5 and have no regression power
+// against the `isOutsideRootGoverned` migration. The rows below are their
+// FULL-MODE copies (`allowedWritePaths: ["**"]`): with D5 the read-only stage
+// is no longer whitelist-mode, so every behaviour here can only come from the
+// NEW predicate — a consumer that was not migrated flips one of these rows.
+
+describe("235 Phase 1: full-mode read-only stage keeps the governed outside-root domain (DR-2-3/DR-3-1)", () => {
+  /** plan stage in the post-D5 shape: full write + code-deny + deny-mode misses. */
+  function fullModeReadOnlyConfig(): PipelineConfig {
+    const config = makeTestConfig({ projectRoot: TMP });
+    config.stages["plan"] = {
+      ...config.stages["plan"],
+      allowedWritePaths: ["**"],
+      allowedReadOnlyPaths: ["src/", "scripts/"],
+    } as PipelineConfig["stages"][PipelineStage];
+    config.protect = { ...config.protect, whitelistMiss: "deny" };
+    return config;
+  }
+
+  it("a full-mode read-only stage still refuses an out-of-root write outside every allowed root", async () => {
+    const cfg = fullModeReadOnlyConfig();
+    const writeRes = await run(cfg, meta("plan"), { name: "write", arguments: { file_path: path.join(os.homedir(), ".ssh", "config") } });
+    expectBlocked(writeRes.result);
+    expect((writeRes.result as { reason?: string }).reason).toContain("allowed outside roots");
+    // bash file-arg path reaches the SAME verdict
+    const bashRes = await run(cfg, meta("plan"), { name: "bash", arguments: { command: `tee ${path.join(os.homedir(), ".ssh", "config")} < /dev/null` } });
+    expectBlocked(bashRes.result);
+  });
+
+  it("a full-mode read-only stage allows a scratch write under the OS temp root", async () => {
+    const cfg = fullModeReadOnlyConfig();
+    const writeRes = await run(cfg, meta("plan"), { name: "write", arguments: { file_path: "/tmp/x.ts" } });
+    expectAllowed(writeRes.result);
+    expect(writeRes.audit).toContain("scratch_write_allowed");
+    // bash redirect of a scratch path stays allowed (E3 untouched)
+    const bashRes = await run(cfg, meta("plan"), { name: "bash", arguments: { command: "echo 1 > /tmp/x.txt" } });
+    expectAllowed(bashRes.result);
+  });
+
+  it("a full-mode read-only stage still allows rm/mv of a scratch file under an allowed root", async () => {
+    const cfg = fullModeReadOnlyConfig();
+    // Only reachable through `isOutsideRootGoverned`: with `allowedWritePaths:
+    // ["**"]` `isWhitelistStage` is false, so a missing migration turns these
+    // into pre-234 blocks.
+    const rm = await run(cfg, meta("plan"), { name: "bash", arguments: { command: "rm /tmp/x.ts" } });
+    expectAllowed(rm.result);
+    expect(rm.audit).toContain("scratch_destructive_allowed");
+    const mv = await run(cfg, meta("plan"), { name: "bash", arguments: { command: "mv /tmp/x.ts /tmp/y.ts" } });
+    expectAllowed(mv.result);
+    expect(mv.audit).toContain("scratch_destructive_allowed");
+  });
+
+  it("a full-mode read-only stage still refuses chmod/chown under an allowed root (7-A)", async () => {
+    const cfg = fullModeReadOnlyConfig();
+    const chmod = await run(cfg, meta("plan"), { name: "bash", arguments: { command: "chmod 600 /tmp/x" } });
+    expectBlocked(chmod.result);
+    const chown = await run(cfg, meta("plan"), { name: "bash", arguments: { command: "chown me /tmp/x" } });
+    expectBlocked(chown.result);
+    const chmodQuoted = await run(cfg, meta("plan"), { name: "bash", arguments: { command: 'chmod 600 "/tmp/x"' } });
+    expectBlocked(chmodQuoted.result);
+  });
+
+  it("a full-mode read-only stage still blocks a mixed rm target set", async () => {
+    const cfg = fullModeReadOnlyConfig();
+    const { result, audit } = await run(cfg, meta("plan"), { name: "bash", arguments: { command: "rm /tmp/x.ts /etc/passwd" } });
+    expectBlocked(result);
+    expect(audit).not.toContain("scratch_destructive_allowed");
+  });
+
+  it("develop keeps the legacy unrestricted out-of-project behaviour", async () => {
+    const { result, audit } = await run(fullModeConfig(), meta("develop"), { name: "write", arguments: { file_path: "/etc/pi-outside.txt" } });
+    expectAllowed(result);
+    expect(audit).not.toContain("scratch_");
+  });
+});

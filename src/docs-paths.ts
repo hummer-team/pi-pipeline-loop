@@ -21,9 +21,9 @@ import path from "node:path";
 import type { DocsDirs, DocsJsonConfig, PipelineConfig, PipelineStage } from "./types";
 import {
   ALLOWED_WRITE_ALL,
+  DEFAULT_CODE_WRITE_DENY,
   DEFAULT_DESIGN_DIR,
   DEFAULT_JOBS_DIR,
-  DEFAULT_READONLY_WRITE_PATHS,
   DEFAULT_REVIEW_DIR,
   DEFAULT_STAGE_DOC_DIRS,
 } from "./constants";
@@ -340,26 +340,23 @@ export interface StageToolDefaults {
 /**
  * Stage write-scope defaults derived from the resolved directories.
  *
- * R3Q9-A (append-only): the read-only stages keep every legacy entry of
- * `DEFAULT_READONLY_WRITE_PATHS` and ADD `${designDir}/` + `${reviewDir}/`, so a
- * customised layout stays writable. `develop` / `fix` keep the fully open write
- * scope and protect the plan document of the configured design directory.
+ * 235 D5: the read-only stages (clarify / plan / design-review / review) are
+ * no longer docs-whitelist stages — their default is `allowedWritePaths:
+ * [ALLOWED_WRITE_ALL]` (the whole project) minus a CODE write-deny set
+ * (`allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY]`, replaceable as a
+ * WHOLE by an explicit `stages.<stage>.allowedReadOnlyPaths`). The append-style
+ * design/review directory grants are INERT for these stages; `develop` / `fix`
+ * keep the fully open write scope and the plan-document read-only glob of the
+ * configured design directory.
  */
 export function buildStageTypeToolDefaults(dirs: DocsDirs): Record<string, StageToolDefaults> {
-  const docPaths = [
-    ...new Set([
-      ...DEFAULT_READONLY_WRITE_PATHS,
-      `${dirs.designDir}/`,
-      `${dirs.reviewDir}/`,
-    ]),
-  ];
   const planGlob = buildPlanDocGlob(dirs.designDir);
   return {
-    clarify: { allowedWritePaths: docPaths },
-    plan: { allowedWritePaths: docPaths },
-    "design-review": { allowedWritePaths: docPaths },
+    clarify: { allowedWritePaths: [ALLOWED_WRITE_ALL], allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY] },
+    plan: { allowedWritePaths: [ALLOWED_WRITE_ALL], allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY] },
+    "design-review": { allowedWritePaths: [ALLOWED_WRITE_ALL], allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY] },
     develop: { allowedWritePaths: [ALLOWED_WRITE_ALL], allowedReadOnlyPaths: [planGlob] },
-    review: { allowedWritePaths: docPaths },
+    review: { allowedWritePaths: [ALLOWED_WRITE_ALL], allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY] },
     fix: { allowedWritePaths: [ALLOWED_WRITE_ALL], allowedReadOnlyPaths: [planGlob] },
   };
 }

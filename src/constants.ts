@@ -471,8 +471,25 @@ export const DEFAULT_COMPACT_INSTRUCTIONS = `Pipeline completed. Preserve the fo
 /**
  * Default write whitelist for read-only stages (clarify/plan/review).
  * These stages may only write to documentation directories.
+ *
+ * 235 D5: the read-only stages NO LONGER use this docs whitelist by default —
+ * they now carry `allowedWritePaths: [ALLOWED_WRITE_ALL]` plus a code write-deny
+ * set (`DEFAULT_CODE_WRITE_DENY`, overridable via
+ * `stages.<stage>.allowedReadOnlyPaths`). Kept exported because it is still the
+ * runtime default-construction input (`src/docs-paths.ts` `buildStageTypeToolDefaults`
+ * consumers that need the legacy docs list) and the git environment classifier
+ * (`src/utils/git-env-classify.ts`); develop/fix never used it.
  */
 export const DEFAULT_READONLY_WRITE_PATHS = ["docs/", "doc/", "documentation/"];
+
+/**
+ * 235 D5: default CODE write-deny set for the read-only stages. It mirrors
+ * the requirement's example (["src/","scripts/",…]): projects EXTEND it
+ * through `stages.<stage>.allowedReadOnlyPaths` (explicit config always
+ * wins and REPLACES the default; the value is a project-relative
+ * directory prefix list, matching `isPathReadOnly` glob semantics).
+ */
+export const DEFAULT_CODE_WRITE_DENY: readonly string[] = ["src/", "scripts/"];
 
 /**
  * 192 Phase 2 (K04/K05): built-in default for the design-review authorized
@@ -643,36 +660,58 @@ export const PLAN_DOC_NAMING_CONSTRAINT =
  *
  * 222 Phase 0: this constant is the BASELINE (pre-222) default — it does not
  * carry the configured `docs` directories. The runtime defaults are built by
- * `buildStageTypeToolDefaults(docsDirsOf(config))` in `src/docs-paths.ts`
- * (R3Q9-A: `${designDir}/` + `${reviewDir}/` are APPENDED to the read-only
- * stage lists). Kept exported as the stage-type baseline for callers/tests that
- * need the directory-agnostic shape.
+ * `buildStageTypeToolDefaults(docsDirsOf(config))` in `src/docs-paths.ts`.
+ * Kept exported as the stage-type baseline for callers/tests that need the
+ * directory-agnostic shape.
+ *
+ * 235 D5: from this version the read-only stages (clarify / plan /
+ * design-review / review) no longer use a docs whitelist — their default is
+ * `allowedWritePaths: [ALLOWED_WRITE_ALL]` + a code write-deny list
+ * (`allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY]`). The append-style
+ * design/review directory grants are therefore INERT for the read-only
+ * stages; develop/fix keep their `planGlob` rule (built at runtime in
+ * `buildStageTypeToolDefaults`).
  */
 export const STAGE_TYPE_TOOL_DEFAULTS: Record<
   string,
   { allowedWritePaths: string[]; allowedReadOnlyPaths?: string[] }
 > = {
   clarify: {
-    allowedWritePaths: DEFAULT_READONLY_WRITE_PATHS,
+    allowedWritePaths: [ALLOWED_WRITE_ALL],
+    allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY],
   },
   plan: {
-    allowedWritePaths: DEFAULT_READONLY_WRITE_PATHS,
+    allowedWritePaths: [ALLOWED_WRITE_ALL],
+    allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY],
   },
   "design-review": {
-    allowedWritePaths: DEFAULT_READONLY_WRITE_PATHS,
+    allowedWritePaths: [ALLOWED_WRITE_ALL],
+    allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY],
   },
   develop: {
     allowedWritePaths: [ALLOWED_WRITE_ALL],
     allowedReadOnlyPaths: ["docs/design/*_Plan.md"],
   },
   review: {
-    allowedWritePaths: DEFAULT_READONLY_WRITE_PATHS,
+    allowedWritePaths: [ALLOWED_WRITE_ALL],
+    allowedReadOnlyPaths: [...DEFAULT_CODE_WRITE_DENY],
   },
   fix: {
     allowedWritePaths: [ALLOWED_WRITE_ALL],
     allowedReadOnlyPaths: ["docs/design/*_Plan.md"],
   },
 };
+
+/**
+ * 235 D5/DR-2-3: the stages whose write domain is "the project minus the
+ * code write-deny paths". They are NO LONGER whitelist-mode (they carry
+ * [ALLOWED_WRITE_ALL] + a code-deny list), so out-of-root governance can
+ * no longer be derived from `isWhitelistStage` — this set is the second
+ * (and only) source for that predicate. develop/fix are NOT members.
+ */
+export const READ_ONLY_WRITE_DOMAIN_STAGES: readonly PipelineStage[] = [
+  "clarify", "plan", "design-review", "review",
+];
 
 // ─── Doc Menu / Archive Configuration (206 Phase 0) ──────────────────────────
 

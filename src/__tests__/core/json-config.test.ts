@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { tmpdir } from "node:os";
 import { loadJsonConfig, resolvePipelineConfig } from "../../core/json-config-loader";
+import { DEFAULT_CODE_WRITE_DENY } from "../../constants";
 import { resolveRequireCommitProof } from "../../core/commit-proof";
 import { resolveGitModifyPolicy, describeGitModifySource } from "../../utils/protect";
 import type { PipelineJsonConfig } from "../../types";
@@ -96,16 +97,11 @@ describe("resolvePipelineConfig", () => {
   it("uses clarify/plan defaults for read-only stages", () => {
     const json: PipelineJsonConfig = { stages: { clarify: {} } };
     const result = resolvePipelineConfig(json);
-    // Read-only stages: allowedWritePaths defaults to doc directories.
-    // 222 Phase 0 (R3Q9-A): the resolved design/review directories are APPENDED
-    // to the legacy list, so a customised docs layout stays writable.
-    expect(result.stages.clarify.allowedWritePaths).toEqual([
-      "docs/",
-      "doc/",
-      "documentation/",
-      "docs/design/",
-      "docs/review/",
-    ]);
+    // 235 D5: full in-project write minus the code write-deny set; the
+    // append-style design/review directory grants are inert for read-only
+    // stages.
+    expect(result.stages.clarify.allowedWritePaths).toEqual(["**"]);
+    expect(result.stages.clarify.allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
     expect(result.stages.clarify.requireDomain).toBe(false);
   });
 
@@ -746,16 +742,12 @@ describe("spawnWaitTimeoutMs config (Phase 0 / 179)", () => {
 });
 
 describe("stage allowedWritePaths config", () => {
-  it("resolvePipelineConfig uses stage-type default for clarify (docs multi-candidate)", () => {
+  it("resolvePipelineConfig uses stage-type default for clarify (D5 full write + code-deny)", () => {
     const json: PipelineJsonConfig = { stages: { clarify: {} } };
     const result = resolvePipelineConfig(json);
-    expect(result.stages.clarify.allowedWritePaths).toEqual([
-      "docs/",
-      "doc/",
-      "documentation/",
-      "docs/design/",
-      "docs/review/",
-    ]);
+    // 235 D5: full in-project write minus the code write-deny set.
+    expect(result.stages.clarify.allowedWritePaths).toEqual(["**"]);
+    expect(result.stages.clarify.allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
   });
 
   it("resolvePipelineConfig uses stage-type default for develop (full access)", () => {
@@ -770,16 +762,11 @@ describe("stage allowedWritePaths config", () => {
     expect(result.stages.fix.allowedWritePaths).toEqual(["**"]);
   });
 
-  it("resolvePipelineConfig uses stage-type default for review (docs multi-candidate)", () => {
+  it("resolvePipelineConfig uses stage-type default for review (D5 full write + code-deny)", () => {
     const json: PipelineJsonConfig = { stages: { review: {} } };
     const result = resolvePipelineConfig(json);
-    expect(result.stages.review.allowedWritePaths).toEqual([
-      "docs/",
-      "doc/",
-      "documentation/",
-      "docs/design/",
-      "docs/review/",
-    ]);
+    expect(result.stages.review.allowedWritePaths).toEqual(["**"]);
+    expect(result.stages.review.allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
   });
 
   it("resolvePipelineConfig explicit config overrides default", () => {
@@ -812,14 +799,9 @@ describe("stage allowedWritePaths config", () => {
     });
     const loaded = loadJsonConfig(jsonPath);
     const result = resolvePipelineConfig(loaded);
-    // Invalid → falls back to stage-type default
-    expect(result.stages.clarify.allowedWritePaths).toEqual([
-      "docs/",
-      "doc/",
-      "documentation/",
-      "docs/design/",
-      "docs/review/",
-    ]);
+    // Invalid → falls back to stage-type default (235 D5 shape)
+    expect(result.stages.clarify.allowedWritePaths).toEqual(["**"]);
+    expect(result.stages.clarify.allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
   });
 
   it("resolvePipelineConfig warns and ignores allowedWritePaths with non-string entries", async () => {
@@ -828,14 +810,9 @@ describe("stage allowedWritePaths config", () => {
     });
     const loaded = loadJsonConfig(jsonPath);
     const result = resolvePipelineConfig(loaded);
-    // Invalid entries → falls back to stage-type default
-    expect(result.stages.clarify.allowedWritePaths).toEqual([
-      "docs/",
-      "doc/",
-      "documentation/",
-      "docs/design/",
-      "docs/review/",
-    ]);
+    // Invalid entries → falls back to stage-type default (235 D5 shape)
+    expect(result.stages.clarify.allowedWritePaths).toEqual(["**"]);
+    expect(result.stages.clarify.allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
   });
 
   it("resolvePipelineConfig accepts '**' as valid allowedWritePaths entry", () => {

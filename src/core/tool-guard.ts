@@ -56,7 +56,9 @@ import {
   isFinishedReleaseProtectedPath,
   type LifecycleWriteAccess,
 } from "./stage-executor/lifecycle-access";
-import { ALLOWED_WRITE_ALL, AUDIT_THROTTLE_WINDOW_MS, DEFAULT_DESIGN_DIR, FROZEN_ABORT_EXEMPT_TOOLS, FROZEN_BLOCKED_READONLY_TOOLS, SPAWN_TOOL_NAMES } from "../constants";
+import { ALLOWED_WRITE_ALL, AUDIT_THROTTLE_WINDOW_MS, DEFAULT_DESIGN_DIR, FROZEN_ABORT_EXEMPT_TOOLS, FROZEN_BLOCKED_READONLY_TOOLS, READ_ONLY_WRITE_DOMAIN_STAGES, SPAWN_TOOL_NAMES } from "../constants";
+import { formatWriteRefusal, formatStageWriteDomain } from "./write-scope/refusal-copy";
+import { matchCodeDeny } from "./write-scope/code-deny";
 import { resolveGitignoreSkipDirs } from "../utils/work-dir";
 import { loadGitignoreInfo, type GitignoreInfo } from "../utils/gitignore";
 import { splitShellSegments, extractBashFileTargets, tokenize, stripInlineQuotes } from "../utils/bash-parse";
@@ -72,7 +74,7 @@ import { describeReadOnlyWriteConflict } from "../utils/guard-conflict-report";
 import { checkGitAdd, checkGitCommit, isGitWriteCommand, isGitForbidden } from "../utils/git-protect";
 import { resolveGitModifyPolicy, describeGitModifySource } from "../utils/protect";
 import { staleConfigNotice } from "../utils/config-staleness";
-import { recordViolation, checkViolationBreaker } from "./violation-tracker";
+import { recordViolation, checkViolationBreaker, groupViolationsByGuardSource } from "./violation-tracker";
 import { isDestructiveCommand, buildBlockedReason, isSystemPath } from "../utils/destructive-command";
 // 234 Phase 3 (6-A/7-A): the allowed OUTSIDE-project root set (single module).
 import {
@@ -216,6 +218,11 @@ function warnReadOnlyWriteIntersection(
   // Per-session, per-stage dedup: skip if the flag is already set in meta
   if (meta.readOnlyIntersectionWarned?.[stageName]) return;
 
+  // 235 D5/DR-3-2: `["**"]` + a non-empty allowedReadOnlyPaths is the INTENDED
+  // shape of the read-only stages (the deny set is the narrowing, not a
+  // conflict), so it must never be reported as a configuration conflict.
+  if (allowedWritePaths.includes(ALLOWED_WRITE_ALL)) return;
+
   // Check for overlap: any read-only pattern also covered by a write pattern
   const normalizedWrite = allowedWritePaths.includes(ALLOWED_WRITE_ALL)
     ? null
@@ -357,6 +364,12 @@ function checkStageWriteBlock(
   whitelistAllowGlobs?: string[],
   /** 222 Phase 5: resolved design directory used in the guidance copy. */
   designDir: string = DEFAULT_DESIGN_DIR,
+  /**
+   * 235 D8/R3-1(c): the same-bucket rejection count BEFORE this one (from
+   * `groupViolationsByGuardSource(meta.violations ?? [])`). Optional and
+   * backward compatible; it only affects the `readonly` branch copy.
+   */
+  priorRejections?: number,
 ): StageWriteCheckResult {
   // 195 Phase 1: Check if path is in exempted list before read-only check.
   // Exempted paths skip read-only interception and return exempted: true.
@@ -370,10 +383,26 @@ function checkStageWriteBlock(
 
   // Phase 0 (186): read-only path check BEFORE write whitelist.
   // Read-only paths take priority over allowedWritePaths on intersection.
+  // 235 D5/D8: the refusal carries the actually-allowed domain, the deny
+  // source, the hit entry and (when the caller injects the count) the
+  // same-bucket throttle line.
   if (isPathReadOnly(relPath, allowedReadOnlyPaths)) {
+    const hit = matchCodeDeny(relPath, allowedReadOnlyPaths ?? []) ?? (allowedReadOnlyPaths ?? [])[0] ?? "";
     return {
       status: "block",
-      reason: `FORBIDDEN: '${relPath}' is in read-only paths for '${stageName}' stage. Next step: use a path from allowedWritePaths or wait for stage transition.`,
+      reason: formatWriteRefusal({
+        summary: `FORBIDDEN: '${relPath}' is in read-only paths for '${stageName}' stage.`,
+        allowed: formatStageWriteDomain({
+          allowedWritePaths: allowedWritePaths,
+          codeDeny: allowedReadOnlyPaths ?? [],
+          outsideRootOpen: true,
+        }),
+        deniedSource: "allowedReadOnlyPaths",
+        denied: [hit],
+        priorRejections,
+        nextStep:
+          "write the stage deliverable under the project's non-code directories, or put scratch files under the allowed outside roots (protect.allowOutsideRoot)",
+      }),
       kind: "readonly",
     };
   }
@@ -460,15 +489,37 @@ async function auditWhitelistAllowExempt(
 
 /**
  * 234 (P3/E2 single-source): the whitelist-mode predicate — stage declares a
- * write whitelist that does NOT include the full-access marker. Shared by the
- * write branch, the bash file-arg branch and the destructive relaxer so the
- * three call sites can never drift apart.
+ * write whitelist that does NOT include the full-access marker.
+ *
+ * 235 Phase 1 (DR-3-1 / I9) RETIRED its direct consumers: after D5 the
+ * read-only stages are full-mode (`allowedWritePaths: ["**"]`), so this
+ * predicate is FALSE for them and any out-of-root behaviour gated on it
+ * would silently turn off. It now has exactly ONE consumer identity — the
+ * first disjunct of `isOutsideRootGoverned` below — and must not be called
+ * from any enforcement branch directly.
  */
 function isWhitelistStage(stageConfig: { allowedWritePaths?: string[] }): boolean {
   return (
     stageConfig.allowedWritePaths !== undefined &&
     !stageConfig.allowedWritePaths.includes(ALLOWED_WRITE_ALL)
   );
+}
+
+/**
+ * 235 DR-2-3 / DR-3-1: out-of-project governance is INDEPENDENT of whitelist
+ * mode. A whitelist stage governs as before; the post-D5 read-only stages are
+ * full-mode and MUST keep the allowed-outside-roots gate (pre-D5 they got it
+ * through the whitelist branch). develop/fix stay legacy-unrestricted.
+ * This predicate covers ALL FOUR consumers the retired `isWhitelistStage`
+ * used to gate (out-of-root governance ×2, the destructive relaxer and the
+ * chmod/chown operand synthesis); no branch may consult the old predicate
+ * directly any more (I9).
+ */
+function isOutsideRootGoverned(
+  stage: PipelineStage,
+  stageConfig: { allowedWritePaths?: string[] },
+): boolean {
+  return isWhitelistStage(stageConfig) || READ_ONLY_WRITE_DOMAIN_STAGES.includes(stage);
 }
 
 /**
@@ -605,7 +656,21 @@ async function checkBashFileTargets(
   // `"/tmp/"/x`), and a wrapping-pair-only strip would classify them as `miss`
   // (outside the governance domain) instead of refusing them like their bare
   // form. Full mode is untouched (E2: byte-identical authorization there).
-  if (isWhitelistStage(stageConfig)) {
+  // 235 DR-2-3/DR-3-1: the governance domain is `isOutsideRootGoverned` (a
+  // whitelist stage OR a post-D5 read-only stage), NOT whitelist mode alone.
+  //
+  // EQUIVALENCE NOTE (④, must not be removed): pre-234 a `chmod`/`chown`
+  // inside the governance domain was refused through exactly two paths —
+  // (i) this synthesis feeding the whitelist-miss chain, and (ii) the
+  // `["rm","mv","chmod","chown"] + isSystemPath` safety net below. Neither
+  // command is in `FILE_ARG_COMMANDS`, so `extractBashFileTargets` produces
+  // NO file-arg target for them ⇒ `isDestructiveCommand` Tier-2 never fires
+  // for `chmod 600 /tmp/x` ⇒ if (i) were dropped, only (ii) would remain, and
+  // (ii) runs BEFORE the governed branch and covers system paths only — `/tmp`
+  // IS a system path, so the actual consequence would be an ALLOW. The
+  // synthesis is therefore what keeps 234's 7-A refusal alive in the
+  // post-D5 full-mode read-only stages.
+  if (isOutsideRootGoverned(meta.currentStage, stageConfig)) {
     const baseCommand = segment.trim().split(/\s+/)[0] ?? "";
     if (baseCommand === "chmod" || baseCommand === "chown") {
       // A bad LIVE config degrades the root set to `[]`; fail closed by
@@ -812,7 +877,8 @@ async function checkBashFileTargets(
       );
       
       // Stage-level write whitelist check (with read-only path priority)
-      const stageCheck = checkStageWriteBlock(relPath, stageConfig.allowedWritePaths, meta.currentStage, state, stageConfig.allowedReadOnlyPaths, exemptedPaths, whitelistMissMode, whitelistAllowGlobs, designDir);
+      // 235 D8/R3-1(c): inject the same-bucket count for the refusal copy
+      const stageCheck = checkStageWriteBlock(relPath, stageConfig.allowedWritePaths, meta.currentStage, state, stageConfig.allowedReadOnlyPaths, exemptedPaths, whitelistMissMode, whitelistAllowGlobs, designDir, groupViolationsByGuardSource(meta.violations ?? []).read_only_path);
       // 219 Phase 0 (H1): throttled audit when `whitelistAllow` exempted this target
       if (stageCheck.status === "allow-whitelist" && stageCheck.whitelistAllowExempt) {
         await auditWhitelistAllowExempt(relPath, meta.currentStage, meta.pipelineId);
@@ -969,16 +1035,19 @@ async function checkBashFileTargets(
       // target of out-of-root candidates; honour it here.
       if (sessionPaths.includes(absTarget)) continue;
 
-      const isWhitelistMode = isWhitelistStage(stageConfig);
+      // 235 DR-2-3/DR-3-1: governance is `isOutsideRootGoverned` — a whitelist
+      // stage OR a post-D5 full-mode read-only stage (develop/fix stay legacy).
+      const outsideRootGoverned = isOutsideRootGoverned(meta.currentStage, stageConfig);
 
       // Redirect-class out-of-project targets are always allowed
       if (t.kind === "redirect") continue;
 
-      // file-arg class: block in whitelist mode
-      if (isWhitelistMode) {
-        // 234 (6-A/7-A): ONLY whitelist-mode stages consult the allowed
-        // outside roots here — full mode never enters this branch (E2). The
-        // redirect grant above (E3) stays untouched and is evaluated FIRST.
+      // file-arg class: block in a governed domain
+      if (outsideRootGoverned) {
+        // 234 (6-A/7-A): ONLY governed domains consult the allowed outside
+        // roots here — legacy full mode (develop/fix) never enters this
+        // branch (E2). The redirect grant above (E3) stays untouched and is
+        // evaluated FIRST.
         const baseCmd = segment.trim().split(/\s+/)[0] ?? "";
         const scratchClass = classifyOutsideRootTarget(allowRootsOrEmpty(config), absTarget, baseCmd);
         if (scratchClass === "allow-destructive") {
@@ -1148,10 +1217,11 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
         );
 
         // ── DESTRUCTIVE COMMAND CHECK (full command, pre-split) ──
-        // 234 (7-A, E2): the relaxer is injected ONLY in whitelist mode — a
-        // full-mode (`develop`/`fix`) `rm /tmp/x.ts` must keep its pre-234
-        // block, so no relaxer is ever built there.
-        const relaxTarget = isWhitelistStage(stageConfig)
+        // 235 DR-2-3/DR-3-1: the relaxer is injected ONLY in a GOVERNED domain
+        // (a whitelist stage OR a post-D5 read-only stage). A legacy full-mode
+        // (`develop`/`fix`) `rm /tmp/x.ts` must keep its pre-234 block, so no
+        // relaxer is ever built there.
+        const relaxTarget = isOutsideRootGoverned(meta.currentStage, stageConfig)
           ? (t: string, base: string) => isScratchRelaxableTarget(base, t, allowRootsOrEmpty(config))
           : undefined;
         if (isDestructiveCommand(command, relaxTarget ? { relaxTarget } : undefined)) {
@@ -1904,7 +1974,8 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
             );
             
             // Stage-level write whitelist check (with read-only path priority)
-            const stageCheck = checkStageWriteBlock(relPath, stageConfig.allowedWritePaths, meta.currentStage, state, stageConfig.allowedReadOnlyPaths, exemptedPaths, whitelistMissMode, whitelistAllowGlobs, designDir);
+            // 235 D8/R3-1(c): inject the same-bucket count for the refusal copy
+      const stageCheck = checkStageWriteBlock(relPath, stageConfig.allowedWritePaths, meta.currentStage, state, stageConfig.allowedReadOnlyPaths, exemptedPaths, whitelistMissMode, whitelistAllowGlobs, designDir, groupViolationsByGuardSource(meta.violations ?? []).read_only_path);
             // 219 Phase 0 (H1): throttled audit when `whitelistAllow` exempted this target
             if (stageCheck.status === "allow-whitelist" && stageCheck.whitelistAllowExempt) {
               await auditWhitelistAllowExempt(relPath, meta.currentStage, meta.pipelineId);
@@ -2141,16 +2212,19 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
             ui.notify(ctx, reason);
             return { block: true, reason };
           }
-          const isWhitelistMode = isWhitelistStage(stageConfig);
+          // 235 DR-2-3/DR-3-1: governance is `isOutsideRootGoverned` — a
+          // whitelist stage OR a post-D5 full-mode read-only stage
+          // (develop/fix stay legacy).
+          const outsideRootGoverned = isOutsideRootGoverned(meta.currentStage, stageConfig);
           // 218 Phase 2 (T2.6): bash parity — a session-level Allow recorded
           // the ABSOLUTE path of out-of-root candidates; honour it here.
           const outOfRootSessionAllowed = sessionPaths.includes(absPath);
-          if (isWhitelistMode && !outOfRootSessionAllowed) {
-            // 234 (6-A/7-A): ONLY whitelist-mode stages (read-only stages +
-            // auto jobs) consult the allowed outside roots here — full mode
-            // never enters this branch, never resolves the roots and never
-            // writes a `scratch_*` audit (E2). The finished-release guard
-            // above already returned for pinned documents.
+          if (outsideRootGoverned && !outOfRootSessionAllowed) {
+            // 234 (6-A/7-A): ONLY governed domains (read-only stages + auto
+            // jobs) consult the allowed outside roots here — legacy full mode
+            // (develop/fix) never enters this branch, never resolves the
+            // roots and never writes a `scratch_*` audit (E2). The
+            // finished-release guard above already returned for pinned documents.
             const scratch = matchAllowedOutsideRoot(allowRootsOrEmpty(config), absPath);
             if (scratch.allowed) {
               await auditScratchWriteAllowed(absPath, meta.currentStage, meta.pipelineId, scratch.root);

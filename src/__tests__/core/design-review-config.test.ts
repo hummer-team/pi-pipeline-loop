@@ -15,7 +15,7 @@ import {
   RESUMABLE_STAGES,
   CANONICAL_STAGE_ORDER,
   STAGE_TYPE_TOOL_DEFAULTS,
-  DEFAULT_READONLY_WRITE_PATHS,
+  DEFAULT_CODE_WRITE_DENY,
 } from "../../constants";
 import { buildStageTypeToolDefaults, DEFAULT_DOCS_DIRS } from "../../docs-paths";
 import type { PipelineStage, PipelineJsonConfig, PipelineConfig } from "../../types";
@@ -84,28 +84,29 @@ describe("design-review stage configuration — constants", () => {
       expect(STAGE_TYPE_TOOL_DEFAULTS["design-review"]).toBeDefined();
     });
 
-    test("design-review has docs-only write paths (same as clarify/plan)", () => {
+    test("design-review carries the D5 full-write + code-deny default (same as clarify/plan)", () => {
       const drDefaults = STAGE_TYPE_TOOL_DEFAULTS["design-review"];
       const clarifyDefaults = STAGE_TYPE_TOOL_DEFAULTS["clarify"];
       expect(drDefaults.allowedWritePaths).toEqual(clarifyDefaults.allowedWritePaths);
-      expect(drDefaults.allowedWritePaths).toContain("docs/");
+      // 235 D5: full in-project write minus the code write-deny set
+      expect(drDefaults.allowedWritePaths).toContain("**");
+      expect(drDefaults.allowedReadOnlyPaths).toEqual(["src/", "scripts/"]);
     });
 
-    test("design-review does not allow all writes", () => {
+    test("design-review full write minus the default code write-deny set", () => {
       const drDefaults = STAGE_TYPE_TOOL_DEFAULTS["design-review"];
-      expect(drDefaults.allowedWritePaths).not.toContain("**");
+      // 235 D5: the write domain is "the project minus the code directories";
+      // `**` is the write list and the deny set is the narrowing.
+      expect(drDefaults.allowedWritePaths).toContain("**");
     });
 
-    test("design-review allowedWritePaths appends the resolved docs directories", () => {
-      // 222 Phase 0 (R3Q9-A): the runtime default appends `${designDir}/` and
-      // `${reviewDir}/` to the legacy read-only list. The exported
-      // STAGE_TYPE_TOOL_DEFAULTS constant stays the directory-agnostic baseline.
+    test("design-review runtime default is full write minus the code-deny set", () => {
+      // 235 D5: the runtime default is `["**"]` + `DEFAULT_CODE_WRITE_DENY`.
+      // The append-style design/review directory grants are inert for the
+      // read-only stages.
       const drDefaults = buildStageTypeToolDefaults(DEFAULT_DOCS_DIRS)["design-review"]!;
-      expect(drDefaults.allowedWritePaths).toEqual([
-        ...DEFAULT_READONLY_WRITE_PATHS,
-        "docs/design/",
-        "docs/review/",
-      ]);
+      expect(drDefaults.allowedWritePaths).toEqual(["**"]);
+      expect(drDefaults.allowedReadOnlyPaths).toEqual(["src/", "scripts/"]);
     });
 
     test("all expected stages have defaults", () => {
@@ -170,7 +171,7 @@ describe("design-review stage — JSON config loader", () => {
       expect(drStage.nextStage).toBe("develop");
     });
 
-    test("design-review defaults to write paths for documentation only", () => {
+    test("design-review defaults to full write minus the code write-deny set", () => {
       const json: PipelineJsonConfig = {
         stages: {
           "design-review": { nextStage: "develop" },
@@ -180,12 +181,10 @@ describe("design-review stage — JSON config loader", () => {
       };
       const config = resolvePipelineConfig(json);
       const drStage = config.stages["design-review"];
-      // 222 Phase 0 (R3Q9-A): resolved design/review directories are appended.
-      expect(drStage.allowedWritePaths).toEqual([
-        ...DEFAULT_READONLY_WRITE_PATHS,
-        "docs/design/",
-        "docs/review/",
-      ]);
+      // 235 D5: full in-project write minus the code write-deny set
+      // (append-style design/review dir grants are inert for read-only stages).
+      expect(drStage.allowedWritePaths).toEqual(["**"]);
+      expect(drStage.allowedReadOnlyPaths).toEqual(["src/", "scripts/"]);
     });
 
     test("design-review defaults to doc-only skillPath and verifyFile", () => {

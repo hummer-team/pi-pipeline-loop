@@ -187,7 +187,8 @@ bun add @earendil-works/pi-pipeline
       "agentPath": ".pi/agents/feat-design-plan-agent.md",  // 必配：agent 定义文件路径
       "skillPath": "design/SKILL.md",  // skill 文件路径（相对于 .pi/skills/）
       "nextStage": "plan",
-      "allowedWritePaths": ["docs/", "doc/", "documentation/"],  // 默认：仅文档目录
+      "allowedWritePaths": ["**"],  // 235 D5 默认：全量写（项目内除代码目录外放行）
+      "allowedReadOnlyPaths": ["src/", "scripts/"],  // 代码目录禁写默认
       "guard": {
         "blockedTools": []              // Stage 级策略工具拦截（可选，默认空数组）
       },
@@ -202,14 +203,16 @@ bun add @earendil-works/pi-pipeline
       "agentPath": ".pi/agents/feat-design-plan-agent.md",
       "skillPath": "plan/SKILL.md",
       "nextStage": "develop",
-      "allowedWritePaths": ["docs/", "doc/", "documentation/"],
+      "allowedWritePaths": ["**"],  // 235 D5 默认
+      "allowedReadOnlyPaths": ["src/", "scripts/"],
       "verify": { "require": true }
     },
     "design-review": {
       "agentPath": ".pi/agents/design-review-agent.md",
       "skillPath": "design-review/SKILL.md",
       "nextStage": "develop",
-      "allowedWritePaths": ["docs/"],
+      "allowedWritePaths": ["**"],  // 235 D5 默认
+      "allowedReadOnlyPaths": ["src/", "scripts/"],
       "verify": { "require": true }
     },
      "develop": {
@@ -223,7 +226,8 @@ bun add @earendil-works/pi-pipeline
         "agentPath": ".pi/agents/code-review-agent.md",
         "skillPath": "review/SKILL.md",
         "nextStage": "completed",        // review 通过→completed（fail 由 reviewConclusion 声明自动路由至 fix）
-        "allowedWritePaths": ["docs/", "doc/", "documentation/"],
+        "allowedWritePaths": ["**"],     // 235 D5 默认
+        "allowedReadOnlyPaths": ["src/", "scripts/"],
         // review 默认启用 verify：`结论：(通过|不通过)` 校验结论存在（review_spec/verify.md）
         "verify": { "require": true },
       },
@@ -330,11 +334,13 @@ bun add @earendil-works/pi-pipeline
 ```jsonc
 {
   "stages": {
-    "clarify": {
-      "allowedWritePaths": ["docs/", "doc/", "documentation/"]  // 默认值
+    "plan": {
+      // 235 D5 默认：全量写 + 代码目录禁写（不是 docs 白名单）
+      "allowedWritePaths": ["**"],
+      "allowedReadOnlyPaths": ["src/", "scripts/"]  // 默认代码目录，可整体替换
     },
     "develop": {
-      "allowedWritePaths": ["**"]  // 默认值：全放开
+      "allowedWritePaths": ["**"]  // 默认值：全放开（项目外仍受 allowOutsideRoot 之外通道治理）
     }
   }
 }
@@ -342,7 +348,7 @@ bun add @earendil-works/pi-pipeline
 
 **默认值**（未显式配置时自动应用）：
 
-- `clarify` / `plan` / `review`：`["docs/", "doc/", "documentation/"]` — 仅允许写文档目录
+- `clarify` / `plan` / `design-review` / `review`（235 D5）：`["**"]` 全量写 **减去** 代码目录禁写集 `allowedReadOnlyPaths: ["src/", "scripts/"]` — 项目内除代码目录外放行，项目外/临时目录按 `protect.allowOutsideRoot` 治理（DR-2-3）
 - `develop` / `fix`：`["**"]` — 全放开，维持原有全局保护链
 
 **语义规则**：
@@ -393,9 +399,10 @@ bun add @earendil-works/pi-pipeline
 **旧行为迁移**：需要 218 之前「越界写=硬阻断」语义的项目，请显式配置
 `"whitelistMiss": "deny"`（全局或按阶段）。
 
-**clarify/plan/review 默认行为**：
+**clarify/plan/design-review/review 默认行为（235 D5）**：
 
-- 写范围：`docs/`、`doc/`、`documentation/`（可通过 `allowedWritePaths` 覆盖）
+- 写范围：项目内除代码目录（`allowedReadOnlyPaths`，默认 `["src/", "scripts/"]`，可整体替换）外的全部路径；项目外/临时目录按 `protect.allowOutsideRoot` 治理（允许根子路径放行并写 `scratch_*` 审计，其余按 `whitelistMiss` 三态）
+- `docs/` 不再是默认白名单 — 它本来就是项目内非代码目录，天然可写
 - Bash：仅允许只读 git 子命令（`git log`、`git status`、`git diff`、`git show`），`git add`/`git commit`/`git push` 因不匹配任何前缀天然被拒
 - 可读取全项目（读不受限）
 - review 启用 verify：`结论：(通过|不通过)` 由 verify.md 规则校验结论存在；结论由模型经 `stage_advance({ reviewConclusion: "fail" })` 声明后自动路由至 fix；未声明则退回 verify + confirm 门
@@ -422,10 +429,37 @@ bun add @earendil-works/pi-pipeline
     },
     "fix": {
       "allowedReadOnlyPaths": ["docs/design/*_Plan.md"]  // 默认值
+    },
+    "plan": {
+      "allowedReadOnlyPaths": ["src/", "scripts/"]  // 235 D5 默认：代码目录禁写
     }
   }
 }
 ```
+
+#### 3.4.1 Read-only stages: configure your code directories（235 D5，DR-1-10）
+
+只读四阶段（`clarify` / `plan` / `design-review` / `review`）的默认写域是
+**"项目内除代码目录外放行"**，代码目录由 `allowedReadOnlyPaths` **唯一**表达。
+以下片段可直接复制进工程 `pipeline_loop.json`（`scripts/` 之外还有其余代码目录的工程必须显式声明）：
+
+```jsonc
+// pipeline_loop.json — read-only stages deny CODE directories only.
+"stages": {
+  "plan":          { "allowedReadOnlyPaths": ["src/", "scripts/", "app/", "packages/"] },
+  "design-review": { "allowedReadOnlyPaths": ["src/", "scripts/", "app/", "packages/"] },
+  "review":        { "allowedReadOnlyPaths": ["src/", "scripts/", "app/", "packages/"] },
+  "clarify":       { "allowedReadOnlyPaths": ["src/", "scripts/", "app/", "packages/"] }
+}
+```
+
+**三条迁移说明**：
+
+1. 默认集合是 `["src/", "scripts/"]`；其余代码目录（`app/`、`packages/`、`services/` 等）**默认仍可写**，必须由工程显式声明 — 漏配即该目录在只读阶段可写。
+2. 显式配置**整体替换**默认（不是叠加）。
+3. 迁移检查方法：在目标工程的只读阶段尝试 `write <code-dir>/__probe.ts`，应得到含 `allowedReadOnlyPaths` 的 `FORBIDDEN` 拒绝文案。
+
+**项目外行为（DR-2-3）**：只读四阶段的项目外目标**仍由 `protect.allowOutsideRoot` 约束** — `allowedWritePaths: ["**"]` 只放开项目内，不放开项目外；`develop` / `fix` 保持既有"项目外不受该根限制"的行为不变。D5 不是全放开。
 
 **设计意图**：
 
@@ -505,7 +539,7 @@ bun add @earendil-works/pi-pipeline
 
 **联动影响**：
 
-- **阶段写白名单**：`clarify` / `plan` / `design-review` / `review` 的 `allowedWritePaths` 会在原有条目后**追加**解析出的 design / review 目录（形如 `<designDir>/`、`<reviewDir>/`，追加式，不删除历史条目）；`develop` / `fix` 的 `allowedReadOnlyPaths` 改为 `<designDir>/*_Plan.md`。显式配置的 `allowedWritePaths` / `allowedReadOnlyPaths` 永远优先，不被覆盖。
+- **阶段写白名单（235 D5 起只读阶段不再使用 docs 白名单）**：`clarify` / `plan` / `design-review` / `review` 的默认写域改为"项目内除代码目录外放行"（`allowedWritePaths:["**"]` + `allowedReadOnlyPaths:[...DEFAULT_CODE_WRITE_DENY]`），**追加式目录（designDir/reviewDir）对只读阶段失效**；`develop` / `fix` 的 `allowedReadOnlyPaths` 保留 planGlob 规则（`<designDir>/*_Plan.md`）。显式配置的 `allowedWritePaths` / `allowedReadOnlyPaths` 永远优先，不被覆盖。
 - **verify 识别层**：verify 规则解析同时接受“配置目录”与“默认目录”两种 glob，改目录后既有 `verify.md` 不会因 glob 不匹配而失效。
 - **归档范围**：优先级 `archive.dirs` → `docs.stageDirs` 去重值 → `[designDir, reviewDir]` → `["docs"]`。`jobsDir` **永不**归档。
 - **`/pipeline-init` 建目录**：创建 `designDir` + `reviewDir`（幂等、去重），**不创建** `jobsDir`（任务文件由用户维护）。

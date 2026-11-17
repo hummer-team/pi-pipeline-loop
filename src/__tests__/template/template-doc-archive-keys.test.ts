@@ -13,6 +13,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { loadJsonConfig, resolvePipelineConfig } from "../../core/json-config-loader";
+import { DEFAULT_CODE_WRITE_DENY } from "../../constants";
 
 const TEMPLATE_PATH = path.join(__dirname, "../../template/pipeline_loop.json");
 
@@ -90,15 +91,11 @@ describe("Template docs/archive key assertion (206 Phase 5 / 222 Phase 0)", () =
     expect(config.archiveDirs).toEqual(["docs/design", "docs/review"]);
     expect(config.archiveDest).toBe("pi-pipeline-archive");
 
-    // R3Q9-A is an INTENTIONAL widening of the design-review write whitelist
-    // (1 → 5 entries). Frozen here so it is an accepted change, not a silent one.
-    expect(config.stages["design-review"].allowedWritePaths).toEqual([
-      "docs/",
-      "doc/",
-      "documentation/",
-      "docs/design/",
-      "docs/review/",
-    ]);
+    // 235 D5 is an INTENTIONAL shape change of the read-only write domain
+    // (docs whitelist → full in-project write minus the code-deny set).
+    // Frozen here so it is an accepted change, not a silent one.
+    expect(config.stages["design-review"].allowedWritePaths).toEqual(["**"]);
+    expect(config.stages["design-review"].allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
     expect(config.stages.develop.allowedReadOnlyPaths).toEqual(["docs/design/*_Plan.md"]);
     expect(config.stages.fix.allowedReadOnlyPaths).toEqual(["docs/design/*_Plan.md"]);
   });

@@ -20,10 +20,10 @@ import {
   buildStageTypeToolDefaults,
 } from "../../docs-paths";
 import {
+  DEFAULT_CODE_WRITE_DENY,
   DEFAULT_DESIGN_DIR,
   DEFAULT_JOBS_DIR,
   DEFAULT_REVIEW_DIR,
-  STAGE_TYPE_TOOL_DEFAULTS,
 } from "../../constants";
 import type { PipelineConfig } from "../../types";
 
@@ -298,17 +298,15 @@ describe("docsDirsOf", () => {
   });
 });
 
-describe("buildStageTypeToolDefaults (R3Q9-A append-only write scope)", () => {
-  it("keeps every legacy read-only-stage entry and appends the resolved dirs", () => {
+describe("buildStageTypeToolDefaults (235 D5 code-deny write domain)", () => {
+  it("gives every read-only stage the full write list minus the code write-deny set", () => {
     const dirs = { designDir: "spec/design", reviewDir: "spec/review", jobsDir: "spec/jobs" };
     const built = buildStageTypeToolDefaults(dirs);
     for (const stage of ["clarify", "plan", "design-review", "review"] as const) {
-      const legacy = STAGE_TYPE_TOOL_DEFAULTS[stage]!.allowedWritePaths;
-      const next = built[stage]!.allowedWritePaths;
-      for (const entry of legacy) expect(next).toContain(entry);
-      // New entries relative to the legacy set are exactly the two dirs.
-      const added = next.filter((p) => !legacy.includes(p));
-      expect(added).toEqual(["spec/design/", "spec/review/"]);
+      // 235 D5: full in-project write; the code-deny set is the narrowing.
+      // The append-style design/review directory grants are inert.
+      expect(built[stage]!.allowedWritePaths).toEqual(["**"]);
+      expect(built[stage]!.allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
     }
   });
 
@@ -321,19 +319,15 @@ describe("buildStageTypeToolDefaults (R3Q9-A append-only write scope)", () => {
     expect(built.fix!.allowedWritePaths).toEqual(["**"]);
   });
 
-  it("deduplicates when a configured directory equals a legacy entry", () => {
+  it("keeps develop/fix on their plan-glob rule regardless of the docs layout", () => {
     const built = buildStageTypeToolDefaults({ designDir: "docs", reviewDir: "docs", jobsDir: "j" });
-    expect(built.clarify!.allowedWritePaths).toEqual(["docs/", "doc/", "documentation/"]);
+    expect(built.develop!.allowedReadOnlyPaths).toEqual([buildPlanDocGlob("docs")]);
+    expect(built.fix!.allowedReadOnlyPaths).toEqual([buildPlanDocGlob("docs")]);
   });
 
-  it("default directories reproduce the legacy entries plus the two default dirs", () => {
+  it("default directories reproduce the D5 shape", () => {
     const built = buildStageTypeToolDefaults(DEFAULT_DOCS_DIRS);
-    expect(built.plan!.allowedWritePaths).toEqual([
-      "docs/",
-      "doc/",
-      "documentation/",
-      "docs/design/",
-      "docs/review/",
-    ]);
+    expect(built.plan!.allowedWritePaths).toEqual(["**"]);
+    expect(built.plan!.allowedReadOnlyPaths).toEqual([...DEFAULT_CODE_WRITE_DENY]);
   });
 });
