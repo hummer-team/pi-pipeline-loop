@@ -2,21 +2,33 @@
  * @module violation-tracker
  * Violation recording, prompt feedback, and overflow circuit-breaker.
  *
- * Design (Phase 7 - 195_Bug):
+ * Design (Phase 7 - 195_Bug, reworked by 235 D6/D7):
  * - recordViolation: appends a ViolationItem to meta.violations and writes audit.
  *   Pure recording — no freeze or side effects.
- * - checkViolationBreaker: checks each bucket against DEFAULT_MAX_VIOLATIONS,
- *   and triggers freezeAndPrompt("violation_overflow") when exceeded.
- *   Exception: bash_destructive bucket NEVER triggers freeze (advisory-only).
+ * - checkViolationBreaker: checks each bucket against DEFAULT_MAX_VIOLATIONS and
+ *   asks `resolveBreakerAction` what to do:
+ *     · "freeze" ⇒ freezeAndPrompt("violation_overflow") (pre-235 behaviour);
+ *     · "notify" ⇒ one throttled `protect_breaker_notify` audit + one
+ *       actionable hint, counting continues, the remaining buckets are still
+ *       processed (no early return).
+ *   Exception: bash_destructive bucket NEVER freezes (advisory-only).
  *
  * These two functions are independent: recording never freezes, and the breaker
  * is a separate gate called after each record.
  */
 
 import type { PipelineConfig, SessionMeta, ViolationItem } from "../types";
-import { DEFAULT_MAX_VIOLATIONS, DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX } from "../constants";
+import {
+  DEFAULT_MAX_VIOLATIONS,
+  DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX,
+  AUDIT_THROTTLE_WINDOW_MS,
+} from "../constants";
 import { safeWriteAuditLog, encodeAuditValue } from "../utils/auditLog";
-import { freezeAndPrompt, type FlowStateCtx } from "./flow-state";
+import { shouldEmitWithinWindow } from "../utils/audit-throttle";
+import { freezeAndPrompt, detectHostRole, type FlowStateCtx } from "./flow-state";
+// 235 D6: the notify line reuses the SAME refusal renderer the guards use
+// (`refusal-copy.ts` is dependency-free and pure — no cycle).
+import { formatWriteRefusal } from "./write-scope/refusal-copy";
 // Phase 0 (182): dispatch stage executor after choose_stage from frozen menu
 import { buildOnStageChangedCallback } from "../commands/pipeline-start";
 
@@ -24,6 +36,38 @@ import { buildOnStageChangedCallback } from "../commands/pipeline-start";
  * Phase 7 (195_Bug): Guard source type for bucket-based violation counting.
  */
 export type GuardSource = "read_only_path" | "dynamic_write_scope" | "git_policy" | "bash_destructive" | "legacy";
+
+/** 235 D6: what a full bucket does — freeze the pipeline or just notify. */
+export type BreakerAction = "freeze" | "notify";
+
+/**
+ * 235 D6/D7: the write-domain buckets — the ONLY ones the configuration key
+ * governs. `git_policy` / `legacy` keep the pre-235 brake, `bash_destructive`
+ * keeps its "never freeze" rule.
+ */
+const WRITE_DOMAIN_GUARD_SOURCES: ReadonlySet<GuardSource> = new Set<GuardSource>([
+  "dynamic_write_scope",
+  "read_only_path",
+]);
+
+/**
+ * 235 D6/D7: the ONE place that decides freeze-vs-notify. Pure.
+ *
+ * Rules (in order, first match wins):
+ * 1. `guardSource` ∉ {`dynamic_write_scope`, `read_only_path`} ⇒ "freeze"
+ *    (`git_policy` / `legacy` keep the pre-235 brake).
+ * 2. `hostRole === "child"` ⇒ "notify" — the config CANNOT open a child freeze.
+ * 3. otherwise `config.protect?.blockedWriteBreaker ?? "notify"`.
+ */
+export function resolveBreakerAction(input: {
+  guardSource: GuardSource;
+  hostRole: "owner" | "child";
+  config: Pick<PipelineConfig, "protect">;
+}): BreakerAction {
+  if (!WRITE_DOMAIN_GUARD_SOURCES.has(input.guardSource)) return "freeze";
+  if (input.hostRole === "child") return "notify";
+  return input.config.protect?.blockedWriteBreaker ?? "notify";
+}
 
 /**
  * Phase 7 (195_Bug): Group violations by guardSource for bucket-based counting.
@@ -92,17 +136,23 @@ export async function recordViolation(
 }
 
 /**
- * Checks the violation count against DEFAULT_MAX_VIOLATIONS and triggers
- * freezeAndPrompt("violation_overflow") when the threshold is reached.
+ * Checks each violation bucket against DEFAULT_MAX_VIOLATIONS and applies
+ * `resolveBreakerAction`'s verdict.
  *
  * Phase 7 (195_Bug): Checks each bucket independently. bash_destructive bucket
  * NEVER triggers freeze (advisory-only, governed by DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX).
  *
- * Idempotent: freezeAndPrompt is itself idempotent (only transitions running → blocked).
+ * 235 D6/D7: a write-domain bucket normally NOTIFIES instead of freezing —
+ * the bucket keeps counting, one throttled `protect_breaker_notify` audit and
+ * one actionable hint are emitted, and the remaining buckets are still
+ * processed (no early return). Only a "freeze" verdict takes the pipeline down.
+ *
+ * Idempotent: freezeAndPrompt is itself idempotent (only transitions running → blocked);
+ * the notify channel is throttled by AUDIT_THROTTLE_WINDOW_MS per stage+bucket.
  *
  * @param ctx - Context with session and optional UI
  * @param meta - Current SessionMeta snapshot (must include latest violations)
- * @param config - PipelineConfig for freezeAndPrompt
+ * @param config - PipelineConfig for freezeAndPrompt and the breaker verdict
  */
 export async function checkViolationBreaker(
   ctx: FlowStateCtx,
@@ -112,16 +162,47 @@ export async function checkViolationBreaker(
   const violations = meta.violations || [];
   const buckets = groupViolationsByGuardSource(violations);
 
+  // 235 D7: role is resolved ONCE per check — a child can never be frozen by a
+  // write-domain bucket, whatever the configuration says.
+  const hostRole = detectHostRole(ctx);
+
   // Phase 7 (195_Bug): check each bucket except bash_destructive
   // bash_destructive is advisory-only, never triggers freeze
-  for (const [source, count] of Object.entries(buckets)) {
+  for (const [source, count] of Object.entries(buckets) as Array<[GuardSource, number]>) {
     if (source === "bash_destructive") continue;
-    if (count >= DEFAULT_MAX_VIOLATIONS) {
+    if (count < DEFAULT_MAX_VIOLATIONS) continue;
+
+    const action = resolveBreakerAction({ guardSource: source, hostRole, config });
+
+    if (action === "freeze") {
       // Phase 0 (182): inject onStageChanged so choose_stage dispatches the executor
       await freezeAndPrompt(ctx, meta, "violation_overflow", config, {
         onStageChanged: buildOnStageChangedCallback(ctx, config),
       });
       return; // Only freeze once
     }
+
+    // 235 D6: notify path — audit keeps the counting facts, the model gets one
+    // actionable line built from the SAME refusal copy the guards render.
+    const throttleKey = `protect_breaker_notify:${meta.currentStage}:${source}`;
+    if (shouldEmitWithinWindow(throttleKey, AUDIT_THROTTLE_WINDOW_MS)) {
+      await safeWriteAuditLog("protect_breaker_notify", {
+        pipelineId: meta.pipelineId,
+        stage: meta.currentStage,
+        guardSource: source,
+        bucketCount: String(count),
+        bucketLimit: String(DEFAULT_MAX_VIOLATIONS),
+        hostRole,
+      }, "warn");
+      ctx.ui?.notify?.(
+        formatWriteRefusal({
+          summary: `NOTICE: the '${source}' bucket for stage '${meta.currentStage}' reached DEFAULT_MAX_VIOLATIONS (${DEFAULT_MAX_VIOLATIONS}); the pipeline stays RUNNING.`,
+          priorRejections: count,
+          nextStep:
+            "change the refused target or route (see the refusal reason) instead of repeating the same write",
+        }),
+      );
+    }
+    // Deliberately NO return: every full bucket is reported in one pass.
   }
 }

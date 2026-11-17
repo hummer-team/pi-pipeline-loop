@@ -1,16 +1,19 @@
 /**
  * @module auto-pipeline/overlay-unattended
- * 232 Phase 4 (R2-Q3-A / R3-Q4-B): the `unattended` job key's TWO overlay
+ * 232 Phase 4 (R2-Q3-A / R3-Q4-B): the `unattended` job key's overlay
  * mappings, extracted from `config-overlay.ts` (already >1000 lines — the
- * "extract above 1000" rule).
+ * "extract above 1000" rule). 235 D6 added the THIRD entry.
  *
  * Locked semantics:
  * - `unattended` defaults to `true` in the schema ⇒ EVERY job (including one
- *   that never mentions the key) gets BOTH entries written while the job is
- *   live: `protect.ask=false` (the whitelist-miss popup) and
- *   `confirmOverflow="terminate"` (the violation-overflow dialog).
+ *   that never mentions the key) gets ALL THREE entries written while the job
+ *   is live: `protect.ask=false` (the whitelist-miss popup),
+ *   `confirmOverflow="terminate"` (the violation-overflow dialog) and
+ *   `protect.blockedWriteBreaker="notify"` (235 D6: no human is present to
+ *   adjudicate a frozen write-domain bucket, so the unattended run pins the
+ *   notify side).
  * - `unattended: false` is the ONLY opt-out: an explicit `false` writes
- *   NOTHING (no entry for either path — the JSON keeps its original values).
+ *   NOTHING (no entry for any path — the JSON keeps its original values).
  * - Entries are recorded through the caller's `recordSet` like every other
  *   mapping, so they appear in the sidecar snapshot and roll back via
  *   `restoreOverlay` (`snapshot.before` per-path back-fill needs no changes).
@@ -28,7 +31,7 @@ export type OverlayRecordSet = (
 ) => void;
 
 /**
- * Write the two unattended-suppression entries (or nothing on opt-out).
+ * Write the three unattended-suppression entries (or nothing on opt-out).
  *
  * @param job         parsed job config (`unattended` is always boolean after parse)
  * @param jsonView    top-level view of the cloned pipeline JSON
@@ -46,4 +49,7 @@ export function applyUnattendedOverlay(
   if (job.unattended === false) return; // explicit opt-out writes NOTHING
   recordSet("unattended", "protect.ask", jsonProtect(), "ask", false);
   recordSet("unattended", "confirmOverflow", jsonView, "confirmOverflow", "terminate");
+  // 235 D6: an unattended run has nobody to adjudicate the decision menu, so
+  // the write-domain buckets are pinned to the notify side.
+  recordSet("unattended", "protect.blockedWriteBreaker", jsonProtect(), "blockedWriteBreaker", "notify");
 }

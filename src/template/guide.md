@@ -300,7 +300,7 @@ bun add @earendil-works/pi-pipeline
 - 例如：`"allow": ["docs/design/", "src/template/"]` 允许编辑设计文档和模板文件
 - 但 git add/commit 仍会拦截这些路径（gitignore 中的路径本不应提交）
 
-#### 3.2.2 protect 细粒度策略键（219 新增：destructiveCommand / protectedPathPolicy / whitelistAllow；234 新增：allowOutsideRoot）
+#### 3.2.2 protect 细粒度策略键（219 新增：destructiveCommand / protectedPathPolicy / whitelistAllow；234 新增：allowOutsideRoot；235 新增：blockedWriteBreaker）
 
 `protect.ask` 是**全局兜底**开关；`destructiveCommand` / `protectedPathPolicy` 是**细粒度覆盖**，两级继承优先级如下：
 
@@ -323,6 +323,7 @@ bun add @earendil-works/pi-pipeline
 - **`protect.protectedPathPolicy`**：硬编码/gitignore 保护写对话框的开关（继承式）。**不变量**：只治理项目内受保护路径（`isPathProtectedForModify` 通道）；项目外目标（stage 白名单越界）与 gitModify fallback 不在其治理范围内。
 - **`protect.whitelistAllow`**：项目相对 glob 列表（如 `["docs/**", "src/*.ts"]`），**只豁免 `whitelist_miss` 分类**且在 deny 分类**之前**判定（`whitelistMiss:"deny"` 时依然生效），豁免命中写节流审计 `whitelist_allow_exempt`。**与 `allow` 不同**：`allow` 只豁免 gitignore 动态保护的编辑权限；`whitelistAllow` 豁免的是"未命中 stage 写白名单"这一分类本身。**永不豁免**：受保护路径（硬编码/gitignore）、git policy、项目外目标。项目外目标由 `protect.allowOutsideRoot` 的严格子路径单独治理（是**另一条**早期放行通道，不是 `whitelistAllow` 的豁免）。
 - **`protect.allowOutsideRoot`**（234 新增）：**项目外**允许根的绝对路径列表。未设置/空数组 ⇒ 默认根 `{os.tmpdir() realpath, /tmp, /private/tmp}`；非空 ⇒ **替换**默认根（临时根不再隐含——替换发生时会写一次启动审计 `scratch_roots_replaced` 并发一条一次性通知）。语义：**只有严格子路径**可写（目标 ≠ 根且位于 `根/` 之下）；`chmod`/`chown` 在本通道治理域内（允许根的子路径 / 根本身 / glob 目标（`/tmp/*`））**恒拒**，其余项目外路径维持 234 前行为（不合成 file-arg target，带引号操作数同样进入判定）；`rm`/`mv` 在严格子路径上放行（破坏性判定在 `destructiveCommand` 解析**之前**由本通道处理）。归一化是 symlink-aware 的：解析后落在根外的链接目标一律拒绝；`/tmp/x/../..` 归一为 `/` 后按根外拒绝。**fail fast 口径**：配置项仅在三种情况启动报错 —— 非绝对路径、含 glob 元字符（`*` `?` `[` `{` `}`）、无法 canonicalize（如 ELOOP/EACCES）；**不要求**目录已存在、**不要求**是目录（临时目录稍后创建属正常）。
+- **`protect.blockedWriteBreaker`**（235 D6/D7 新增）：**写域桶**（`dynamic_write_scope` / `read_only_path`）满 `DEFAULT_MAX_VIOLATIONS`（3）之后的裁决。`"notify"`（默认）= 继续计数（计数事实保留：审计仍写 `bucketCount`/`bucketLimit`），写一条**节流**审计 `protect_breaker_notify` + 一行可执行提示，**不冻结**、pipeline 维持 `running`；`"freeze"` = 恢复 235 之前的 `violation_overflow` 冻结 + 决策菜单。**不变量**：① **child 会话恒 `notify`** —— 配置不可开启（`resolveBreakerAction` 先判角色再读配置）；② `git_policy` / `legacy` 两个桶**不受本键影响**，第三次拒绝仍冻结；③ `bash_destructive` 维持既有的"永不冻结"（advisory-only，桶上限是 `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX`）。**与 `confirmOverflow` 的关系**：两者治理的对象完全不同 —— `confirmOverflow` 管的是**确认门**（Confirm 拒绝次数 `maxConfirmRejections` 溢出）的行为，**不是** violation 桶；`blockedWriteBreaker` 只管 violation 桶满额后的冻结/通知。`/pipeline-auto` 的 `unattended`（默认 true）会把本键钉在 `"notify"`（无人可裁决决策菜单）。
 - `audit.autoDecisions`：**只控制** `pipeline_auto_decision` 一个事件（受控白名单）；生命周期/安全类审计事件恒写。缺省 `true`。
 
 ### 3.3 Stage 级写白名单（allowedWritePaths）
@@ -1953,30 +1954,43 @@ Format failures occur when the stage deliverable doesn't meet structural require
 
 **Key behavior:** Format failures do NOT count as violations. They are handled through the verify feedback loop, allowing the model to self-correct without triggering the behavioral violation breaker.
 
-### 16.2 Behavioral Violations (violation_overflow)
+### 16.2 Behavioral Violations (violation_overflow, 235 D6/D7 rewritten)
 
-Behavioral violations occur when the model attempts prohibited actions:
+Behavioral violations are bucketed by `guardSource` — each bucket counts independently:
 
-- `git_protected`: git write commands in protected stages
-- `write_protected`: file writes outside stage whitelist
-- `bash_destructive`: destructive shell commands
-- `frozen`: tool calls when pipeline is frozen
+| Bucket (`guardSource`) | Source of the rejection | At `DEFAULT_MAX_VIOLATIONS` (3) |
+| --- | --- | --- |
+| `dynamic_write_scope` | design-review write-domain rejection | **`notify` by default** (235 D6) — counts keep growing, one throttled `protect_breaker_notify` audit + one actionable hint, pipeline stays `running` |
+| `read_only_path` | stage read-only / whitelist rejection | same as above |
+| `git_policy` | git write commands in protected stages | `violation_overflow` freeze + decision menu (**unaffected** by the new key) |
+| `legacy` | items without a `guardSource` (pre-195 history) | `violation_overflow` freeze + decision menu |
+| `bash_destructive` | destructive shell commands | **never freezes** (advisory-only; bucket limit is `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX`) |
 
-**Escalation path:**
+**Escalation path (write-domain buckets):**
 
-1. Each violation → `recordViolation` appends to `meta.violations`
-2. Cap reached (`DEFAULT_MAX_VIOLATIONS=3`) → `violation_overflow` freeze + decision menu
+1. Each violation → `recordViolation` appends to `meta.violations` and audits `pipeline_violation` with `guardSource` / `bucketCount` / `bucketLimit`
+2. Reaching the limit → `resolveBreakerAction` decides freeze-vs-notify (the ONE decision point)
+3. `notify` → one throttled `protect_breaker_notify` audit (`{ stage, guardSource, bucketCount, bucketLimit, hostRole, pipelineId }`) + one hint reusing the same `formatWriteRefusal` structure the guard emits. **All** full buckets are reported in one pass (no early return)
 
-**Key behavior:** Behavioral violations are counted separately from format failures. The violation breaker enforces safety boundaries that the model cannot self-correct from.
+**`protect.blockedWriteBreaker`** (the switch):
+
+- `"notify"` (default) — see above; the pipeline never freezes on a write-domain bucket
+- `"freeze"` — restores the pre-235 `violation_overflow` freeze for those two buckets only
+- **Child sessions are ALWAYS `notify`** — the role check runs BEFORE the config read, so the key cannot open a child freeze (D7). A child that hits the bucket 3 times keeps `flowState: "running"`, gets `{block, reason}` per call and can change route
+- **Not the same thing as `confirmOverflow`**: `confirmOverflow` governs the **confirmation gate** overflow (`maxConfirmRejections` → ask/terminate), it never reads violation buckets; `blockedWriteBreaker` governs violation buckets only
+
+**Key behavior:** Behavioral violations are counted separately from format failures. The write-domain buckets stay observable (counting + audit) but are no longer terminal — the model can always self-correct by changing the target. `git_policy` and `legacy` remain the hard stop that a model cannot self-correct from. `/pipeline-auto`'s `unattended` (default true) pins `blockedWriteBreaker: "notify"` because nobody is present to adjudicate the menu.
 
 ### 16.3 Summary
 
-| Category              | Counter                  | Cap                             | Freeze Reason             | Recovery      |
-| --------------------- | ------------------------ | ------------------------------- | ------------------------- | ------------- |
-| Format failures       | `verifyAttempts`         | `maxVerifyAttempts` (default 3) | `verify_attempt_overflow` | Decision menu |
-| Behavioral violations | `meta.violations.length` | `DEFAULT_MAX_VIOLATIONS` (3)    | `violation_overflow`      | Decision menu |
+| Category | Counter | Cap | At the cap | Recovery |
+| --- | --- | --- | --- | --- |
+| Format failures | `verifyAttempts` | `maxVerifyAttempts` (default 3) | `verify_attempt_overflow` freeze | Decision menu |
+| Write-domain violations (`dynamic_write_scope` / `read_only_path`) | per-bucket `meta.violations` | `DEFAULT_MAX_VIOLATIONS` (3) | `protect_breaker_notify` audit + hint (**no freeze** by default) | Change the target; `blockedWriteBreaker: "freeze"` opts back in |
+| Git/legacy violations (`git_policy` / `legacy`) | per-bucket `meta.violations` | `DEFAULT_MAX_VIOLATIONS` (3) | `violation_overflow` freeze | Decision menu |
+| Bash destructive | `bash_destructive` bucket | `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX` | nothing (advisory-only, never freezes) | — |
 
-The two counters are independent — format failures do not increment violations, and behavioral violations do not increment verifyAttempts.
+The counters are independent — format failures do not increment violations, and behavioral violations do not increment verifyAttempts.
 
 ## 17. 上下文压缩（pi 原生机制）
 

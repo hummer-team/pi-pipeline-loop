@@ -142,6 +142,32 @@ describe("overlay delta — inherit-not-overlay (unconfigured keys never write)"
   });
 });
 
+describe("overlay delta — the THREE `unattended` derived entries (232 Phase 4 + 235 D6)", () => {
+  it("the third mapping pins protect.blockedWriteBreaker = notify", () => {
+    const base = baseJson();
+    base.protect = { ...base.protect, blockedWriteBreaker: "freeze" };
+    const { json, entries } = overlayJobOnJson(base, parseJob());
+
+    const unattended = entries.filter((e) => e.jobKey === "unattended");
+    expect(unattended.map((e) => e.configPath).sort()).toEqual([
+      "confirmOverflow",
+      "protect.ask",
+      "protect.blockedWriteBreaker",
+    ]);
+    expect(json.protect?.blockedWriteBreaker).toBe("notify");
+    // The pin resolves to the notify side on the LIVE config too.
+    expect(resolvePipelineConfig(json).protect?.blockedWriteBreaker).toBe("notify");
+  });
+
+  it("unattended: false suppresses the third entry like the two 232 ones", () => {
+    const base = baseJson();
+    base.protect = { ...base.protect, blockedWriteBreaker: "freeze" };
+    const { json, entries } = overlayJobOnJson(base, parseJob(["unattended: false"]));
+    expect(entries.some((e) => e.configPath === "protect.blockedWriteBreaker")).toBe(false);
+    expect(json.protect?.blockedWriteBreaker).toBe("freeze");
+  });
+});
+
 describe("overlay delta — freezePolicy stays job-private", () => {
   it("never produces a config entry nor a json block", () => {
     const base = baseJson();

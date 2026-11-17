@@ -3,10 +3,11 @@
  * 219 Phase 2: job → config overlay + process-level single-instance lock.
  *
  * Facts (frozen in 219_Feat.md 6.4 / plan Phase 2 + 220 Phase 2 + 232 Phase 4):
- * - The overlay writes ONLY the mapping-table keys **+ the TWO `unattended`
+ * - The overlay writes ONLY the mapping-table keys **+ the THREE `unattended`
  *   derived entries** (`protect.ask=false`, `confirmOverflow="terminate"`,
- *   232 Phase 4 / R3-Q4-B). An explicit `unattended: false` is the ONLY
- *   opt-out: it writes NEITHER derived entry. `freezePolicy` /
+ *   232 Phase 4 / R3-Q4-B; `protect.blockedWriteBreaker="notify"`, 235 D6).
+ *   An explicit `unattended: false` is the ONLY opt-out: it writes NONE of the
+ *   derived entries. `freezePolicy` /
  *   `designReview.*` / `stopConditions.*` / `clarify.*` / `docs.*` /
  *   `chain.*` / `tier` / `defaults.*` NEVER enter the config (freezePolicy is
  *   structurally incompatible + owned by the 210 provider chain).
@@ -263,9 +264,9 @@ function readConfigPath(source: Record<string, unknown>, configPath: string): un
 
 /**
  * Pure: deep-copies `base` and overwrites ONLY the mapping-table keys plus
- * the TWO `unattended` derived entries (`protect.ask=false` +
+ * the THREE `unattended` derived entries (`protect.ask=false` +
  * `confirmOverflow="terminate"`; an explicit `unattended: false` opts out and
- * writes neither — 232 Phase 4).
+ * writes none — 232 Phase 4 + `protect.blockedWriteBreaker="notify"`, 235 D6).
  * Keys the job never maps (freezePolicy / designReview / stopConditions /
  * clarify / docs / chain / tier / defaults) are left byte-identical; `stages`
  * blocks that do not exist in the base are never invented.
@@ -375,7 +376,8 @@ export function overlayJobOnJson(
     }
   }
 
-  // 232 Phase 4 (unattended → the TWO interactive-gate suppressions). The
+  // 232 Phase 4 (unattended → the THREE interactive-gate suppressions; the
+  // third one is 235 D6's write-domain breaker pin). The
   // `protect` accessor lazily creates an EMPTY block (field-level merge, never
   // a whole-block replacement — same pattern as the writePolicy block above).
   const jsonProtect = (): Record<string, unknown> => {

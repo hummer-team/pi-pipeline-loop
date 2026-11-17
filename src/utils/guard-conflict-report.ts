@@ -7,8 +7,10 @@
  * warnings (read-only ∩ write intersection) so that the same configuration
  * produces byte-identical descriptions regardless of entry point.
  *
- * Consequence text is co-sourced with the circuit-breaker fact:
- * "单次拦截计 1 violation，同桶满 DEFAULT_MAX_VIOLATIONS (3) 即 violation_overflow 冻结"
+ * Consequence text is co-sourced with the circuit-breaker fact through
+ * `formatViolationConsequence()`: 235 D6 made the write-domain buckets NOTIFY
+ * by default, so the pre-235 "3 rejections ⇒ violation_overflow freeze" claim
+ * no longer holds for them (`git_policy` / `legacy` keep the brake).
  */
 
 import * as path from "node:path";
@@ -25,6 +27,27 @@ import type { DesignReviewWritePolicy } from "../core/design-review/write-policy
 type WritePolicyView = Pick<DesignReviewWritePolicy, "mode" | "writable" | "reason" | "codeDeny">;
 
 /**
+ * 235 DR-3-2: the ONE consequence sentence for a write-domain refusal.
+ * Co-sourced with D6: the two write-domain buckets NOTIFY by default, so the
+ * pre-235 "bucket reaches 3 ⇒ violation_overflow freeze" claim is no longer
+ * true for them; `git_policy`/`legacy` keep the breaker and an explicit
+ * `protect.blockedWriteBreaker: "freeze"` restores it for the write buckets.
+ *
+ * The `DEFAULT_MAX_VIOLATIONS (${...})` literal is deliberate: the configured
+ * bucket limit is unchanged by 235 — only what happens once it is reached.
+ */
+export function formatViolationConsequence(): string {
+  return [
+    `Each blocked write counts as 1 violation; DEFAULT_MAX_VIOLATIONS (${DEFAULT_MAX_VIOLATIONS}) is the bucket limit.`,
+    `Consequence at the limit: the write-domain buckets (dynamic_write_scope / read_only_path) NOTIFY by default and the pipeline keeps running (notify is the default of protect.blockedWriteBreaker); git_policy / legacy still trigger the violation_overflow freeze, and an explicit protect.blockedWriteBreaker: "freeze" restores it for the write-domain buckets.`,
+  ].join("\n");
+}
+
+/** 235 DR-3-2: the ONE suggested-fix sentence — never advise deleting the code-deny list. */
+const WRITE_DOMAIN_FIX_HINT =
+  `Suggested fix: If this overlap is unintended, narrow allowedReadOnlyPaths (or remove the path from allowedWritePaths). NOTE: a full write list (["**"]) plus a non-empty allowedReadOnlyPaths is the INTENDED shape of the read-only stages — do not delete the code-deny list to silence this warning.`;
+
+/**
  * Describes a read-only ∩ writable path conflict.
  * Used by both warnReadOnlyWriteIntersection (non-blocking) and
  * checkDispatchConflicts (blocking) — same inputs produce identical text.
@@ -38,8 +61,8 @@ export function describeReadOnlyWriteConflict(
     `Configuration conflict: allowedReadOnlyPaths ∩ allowedWritePaths overlap for stage '${stageName}'.`,
     `Conflict paths: [${readOnlyPaths.join(", ")}] overlap with write paths [${allowedWritePaths.join(", ")}].`,
     `Consequence: read-only takes priority; any write to these paths will be blocked.`,
-    `Each blocked write counts as 1 violation; when the bucket reaches DEFAULT_MAX_VIOLATIONS (${DEFAULT_MAX_VIOLATIONS}), violation_overflow freeze is triggered.`,
-    `Suggested fix: remove the conflicting paths from allowedWritePaths, or narrow allowedReadOnlyPaths.`,
+    formatViolationConsequence(),
+    WRITE_DOMAIN_FIX_HINT,
     `Next step: adjust stage '${stageName}' config so allowedReadOnlyPaths and allowedWritePaths do not overlap.`,
   ].join("\n");
 }
@@ -56,7 +79,7 @@ export function describeEmptyWriteScopeConflict(
     `Configuration conflict: stage '${stageName}' contract requires deliverable output but the design-review write scope is empty.`,
     `Write scope: ${writeScopeDesc}.`,
     `Consequence: the sub-agent will be spawned but unable to write any deliverable file.`,
-    `Each blocked write counts as 1 violation; when the bucket reaches DEFAULT_MAX_VIOLATIONS (${DEFAULT_MAX_VIOLATIONS}), violation_overflow freeze is triggered.`,
+    formatViolationConsequence(),
     `Suggested fix: adjust the design-review operation's writable file list, or exit design-review mode.`,
     `Next step: ensure the design-review write scope includes at least one path the stage contract expects.`,
   ].join("\n");
@@ -80,7 +103,7 @@ export function describeFrozenBlocked(meta: SessionMeta): string {
   return [
     `Pipeline frozen: ${formatFrozenReason(meta)}.`,
     `Consequence: all write tools are rejected.`,
-    `Each blocked write counts as 1 violation; when the bucket reaches DEFAULT_MAX_VIOLATIONS (${DEFAULT_MAX_VIOLATIONS}), violation_overflow freeze is triggered.`,
+    formatViolationConsequence(),
     `Next step: ${formatDecisionMenuHint()}`,
   ].join("\n");
 }

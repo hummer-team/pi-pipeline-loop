@@ -2066,6 +2066,16 @@ export interface ProtectConfig {
   protectedPathPolicy?: "deny" | "ask";
 
   /**
+   * 235 D6: what the violation breaker does when a WRITE-DOMAIN bucket
+   * (`dynamic_write_scope` / `read_only_path`) reaches DEFAULT_MAX_VIOLATIONS.
+   * - "notify" (default): keep counting, audit, and send a throttled hint; never freeze.
+   * - "freeze": pre-235 behaviour (violation_overflow + decision menu).
+   * Child sessions ALWAYS behave as "notify" for those two buckets (D7) —
+   * the key cannot open a child freeze. `git_policy`/`legacy` are unaffected.
+   */
+  blockedWriteBreaker?: "notify" | "freeze";
+
+  /**
    * 219 Phase 0: glob allowlist exempting project-internal writes from
    * `whitelist_miss`. DIFFERENT from `allow` (which only exempts gitignore
    * dynamic protection). Purely additive — never interacts with `ask`,

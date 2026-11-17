@@ -16,7 +16,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { initAuditLog, getDateAuditFileName, __resetAuditDirPath } from "../../utils/auditLog";
-import type { SessionMeta, ViolationItem } from "../../types";
+import type { SessionMeta, ViolationItem, PipelineConfig } from "../../types";
 import { DEFAULT_MAX_VIOLATIONS, DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX } from "../../constants";
 import { auditLogFileFor } from "../helpers";
 
@@ -52,6 +52,19 @@ function makeViolationWithGuardSource(
     detail: `Test ${type} violation with guardSource=${guardSource ?? "none"}`,
     timestamp: Date.now(),
     ...(guardSource !== undefined ? { guardSource } : {}),
+  };
+}
+
+/**
+ * 235 D6: the write-domain buckets notify by default, so every pre-235
+ * "reaches the threshold ⇒ freeze" case must REQUEST the freeze explicitly
+ * (the capability is still covered — only the default changed).
+ */
+function freezingConfig(): PipelineConfig {
+  const base = makeTestConfig();
+  return {
+    ...base,
+    protect: { ...base.protect, blockedWriteBreaker: "freeze" },
   };
 }
 
@@ -202,7 +215,8 @@ describe("Phase 7: checkViolationBreaker bucket-based threshold", () => {
   });
 
   it("freezes when read_only_path bucket reaches threshold", async () => {
-    const config = makeTestConfig();
+    // 235 D6: notify is the default for this bucket, so the freeze is explicit.
+    const config = freezingConfig();
     const violations: ViolationItem[] = [];
     for (let i = 0; i < DEFAULT_MAX_VIOLATIONS; i++) {
       violations.push(makeViolationWithGuardSource("write_protected", "read_only_path"));
@@ -214,6 +228,21 @@ describe("Phase 7: checkViolationBreaker bucket-based threshold", () => {
 
     expect(meta.flowState).toBe("blocked");
     expect(meta.blockedReason).toBe("violation_overflow");
+  });
+
+  it("does NOT freeze the read_only_path bucket under the default config (235 D6)", async () => {
+    const config = makeTestConfig();
+    const violations: ViolationItem[] = [];
+    for (let i = 0; i < DEFAULT_MAX_VIOLATIONS; i++) {
+      violations.push(makeViolationWithGuardSource("write_protected", "read_only_path"));
+    }
+    const meta = makeTestMeta({ violations });
+    const ctx = createCtx(meta);
+
+    await checkViolationBreaker(ctx as any, meta, config);
+
+    expect(meta.flowState).not.toBe("blocked");
+    expect(meta.blockedReason).not.toBe("violation_overflow");
   });
 
   it("freezes when git_policy bucket reaches threshold", async () => {
@@ -232,7 +261,8 @@ describe("Phase 7: checkViolationBreaker bucket-based threshold", () => {
   });
 
   it("freezes when dynamic_write_scope bucket reaches threshold", async () => {
-    const config = makeTestConfig();
+    // 235 D6: notify is the default for this bucket, so the freeze is explicit.
+    const config = freezingConfig();
     const violations: ViolationItem[] = [];
     for (let i = 0; i < DEFAULT_MAX_VIOLATIONS; i++) {
       violations.push(makeViolationWithGuardSource("write_protected", "dynamic_write_scope"));
@@ -279,7 +309,9 @@ describe("Phase 7: checkViolationBreaker bucket-based threshold", () => {
   });
 
   it("handles mixed buckets correctly - freezes only when one bucket hits threshold", async () => {
-    const config = makeTestConfig();
+    // 235 D6: the one full bucket here is a write-domain bucket, so the freeze
+    // must be requested explicitly; the mixed shapes stay covered.
+    const config = freezingConfig();
     const violations: ViolationItem[] = [];
     // Add violations to multiple buckets, but only read_only_path hits threshold
     for (let i = 0; i < DEFAULT_MAX_VIOLATIONS; i++) {

@@ -541,6 +541,19 @@ function parseProtectConfig(raw: unknown): ProtectConfig | undefined {
     }
   }
 
+  // 235 D6: parse blockedWriteBreaker — enum ("notify" | "freeze"). An invalid
+  // value warns and FALLS BACK to "notify" (the live default): an unknown value
+  // must never resurrect the pre-235 freeze on write-domain buckets.
+  if (obj.blockedWriteBreaker !== undefined) {
+    if (obj.blockedWriteBreaker === "notify" || obj.blockedWriteBreaker === "freeze") {
+      result.blockedWriteBreaker = obj.blockedWriteBreaker;
+    } else {
+      console.warn(
+        `[pi-pipeline] Invalid protect.blockedWriteBreaker "${String(obj.blockedWriteBreaker)}" — expected "notify"|"freeze", falling back to "notify"`,
+      );
+    }
+  }
+
   // 234: parse allowOutsideRoot — string[] of ABSOLUTE outside-project roots.
   // UNLIKE whitelistAllow above (warn-and-ignore), a malformed value here
   // THROWS (fail fast): an outside-root list that silently degrades would
@@ -1696,6 +1709,9 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
       // inheritance (`protect.ask` fallback) applies when unset (B1/M4).
       destructiveCommand: json.protect?.destructiveCommand,
       protectedPathPolicy: json.protect?.protectedPathPolicy,
+      // 235 D6: write-domain buckets NOTIFY by default (a child can never opt
+      // into a freeze — `resolveBreakerAction` short-circuits the role first).
+      blockedWriteBreaker: json.protect?.blockedWriteBreaker ?? "notify",
       whitelistAllow: json.protect?.whitelistAllow ?? [],
       // 234: non-empty list REPLACES the OS temp roots (canonicalize-validated below).
       allowOutsideRoot: json.protect?.allowOutsideRoot ?? [],

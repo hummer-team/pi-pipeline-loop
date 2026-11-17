@@ -111,8 +111,12 @@ describe("config-overlay — overlayJobOnJson (pure)", () => {
     expect(json.audit?.autoDecisions).toBe(false);
 
     // Entries describe exactly the touched paths.
-    // 232 Phase 4: the two `unattended` derived entries (protect.ask=false +
-    // confirmOverflow="terminate") are part of the default job's touched set.
+    // 232 Phase 4: the `unattended` derived entries are part of the default
+    // job's touched set (protect.ask=false + confirmOverflow="terminate").
+    // 235 D6: `protect.blockedWriteBreaker` is a THIRD derived path, but the
+    // shipped template already carries "notify", so `recordSet` sees a no-op
+    // here — the entry appears as soon as the project value differs (covered
+    // by `overlay-delta.test.ts` and the dedicated case below).
     const paths = entries.map((e) => e.configPath).sort();
     expect(paths).toEqual(
       [
@@ -322,7 +326,7 @@ describe("config-overlay — applyOverlay (in place, decision 3 ordering)", () =
   });
 });
 
-// ─── 232 Phase 4: `unattended` — the two interactive-gate suppressions ──────
+// ─── 232 Phase 4: `unattended` — the interactive-gate suppressions ──────────
 
 describe("config-overlay — unattended (232 Phase 4)", () => {
   it("(a) a default job writes protect.ask=false + confirmOverflow=terminate and the live config sees them", () => {
@@ -340,12 +344,14 @@ describe("config-overlay — unattended (232 Phase 4)", () => {
     expect((live as unknown as Record<string, unknown>).confirmOverflow).toBe("terminate");
   });
 
-  it("(b) unattended: false writes NEITHER entry and the config keeps its original values", () => {
+  it("(b) unattended: false writes NEITHER 232 entry and the config keeps its original values", () => {
     const json = baseJson();
     const { json: out, entries } = overlayJobOnJson(json, parseJob(`${JOB_YAML}\nunattended: false`));
     expect(entries.some((e) => e.configPath === "protect.ask")).toBe(false);
     expect(entries.some((e) => e.configPath === "confirmOverflow")).toBe(false);
+    expect(entries.some((e) => e.configPath === "protect.blockedWriteBreaker")).toBe(false);
     expect(out.protect?.ask).toBe(true);
+    expect(out.protect?.blockedWriteBreaker).toBe("notify");
     expect((out as unknown as Record<string, unknown>).confirmOverflow).toBe("ask");
   });
 
@@ -369,10 +375,30 @@ describe("config-overlay — unattended (232 Phase 4)", () => {
     expect(askEntry).toMatchObject({ jobKey: "unattended", from: undefined, to: false });
     expect(out.protect?.ask).toBe(false);
     // The created block carries ONLY mapped keys — nothing was invented and
-    // (there being no prior block) nothing could be wiped.
+    // (there being no prior block) nothing could be wiped. 235 D6: the third
+    // unattended entry (blockedWriteBreaker="notify") is one of them.
     expect(Object.keys(out.protect ?? {}).sort()).toEqual(
-      ["destructiveCommand", "ask", "protectedPathPolicy", "whitelistAllow", "whitelistMiss"].sort(),
+      ["blockedWriteBreaker", "destructiveCommand", "ask", "protectedPathPolicy", "whitelistAllow", "whitelistMiss"].sort(),
     );
+    expect(out.protect?.blockedWriteBreaker).toBe("notify");
+    const breakerEntry = entries.find((e) => e.configPath === "protect.blockedWriteBreaker");
+    expect(breakerEntry).toMatchObject({ jobKey: "unattended", from: undefined, to: "notify" });
+  });
+it("(e) 235 D6: the third unattended entry pins protect.blockedWriteBreaker to notify", () => {
+    const json = baseJson();
+    json.protect = { ...json.protect, blockedWriteBreaker: "freeze" };
+    const { json: out, entries } = overlayJobOnJson(json, parseJob());
+    const breakerEntry = entries.find((e) => e.configPath === "protect.blockedWriteBreaker");
+    expect(breakerEntry).toMatchObject({ jobKey: "unattended", from: "freeze", to: "notify" });
+    expect(out.protect?.blockedWriteBreaker).toBe("notify");
+
+    // unattended: false is the same opt-out for the third entry as for the two 232 ones.
+    const off = overlayJobOnJson(
+      (() => { const j = baseJson(); j.protect = { ...j.protect, blockedWriteBreaker: "freeze" }; return j; })(),
+      parseJob(`${JOB_YAML}\nunattended: false`),
+    );
+    expect(off.entries.some((e) => e.configPath === "protect.blockedWriteBreaker")).toBe(false);
+    expect(off.json.protect?.blockedWriteBreaker).toBe("freeze");
   });
 });
 

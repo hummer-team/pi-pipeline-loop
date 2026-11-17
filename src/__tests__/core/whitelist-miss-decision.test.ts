@@ -220,6 +220,9 @@ describe("whitelist-miss decision routing (218 Phase 2)", () => {
 
   it("deny ×3 → read_only_path counting + violation_overflow + freeze (HEAD parity)", async () => {
     boot("deny");
+    // 235 D6: this bucket NOTIFIES by default; the pre-235 freeze is kept
+    // covered by requesting it explicitly on the same live config object.
+    currentConfig.protect = { ...currentConfig.protect, blockedWriteBreaker: "freeze" };
     const meta = makeTestMeta({ pipelineId: "wl3b", currentStage: "develop" });
     const { ctx, menus } = harness(meta, W_ONCE); // answer must never matter in deny mode
     for (let i = 0; i < 3; i++) {
@@ -232,6 +235,22 @@ describe("whitelist-miss decision routing (218 Phase 2)", () => {
     expect(meta.violations?.every((v) => v.guardSource === "read_only_path")).toBe(true); // no git_policy re-judge
     expect(isFrozen(meta)).toBe(true);
     expect((await auditText()).includes("violation_overflow")).toBe(true);
+  });
+
+  it("235 D6: deny ×3 under the DEFAULT breaker notifies and keeps the pipeline running", async () => {
+    boot("deny"); // no blockedWriteBreaker ⇒ "notify"
+    const meta = makeTestMeta({ pipelineId: "wl3b-notify", currentStage: "develop" });
+    const { ctx } = harness(meta, W_ONCE);
+    for (let i = 0; i < 3; i++) {
+      expect((await run(ctx, "write", { file_path: join(TMP, `tmp/n${i}.txt`) }))?.block).toBe(true);
+    }
+    // The counting facts are unchanged; only the terminal effect moved.
+    expect(meta.violations?.length).toBe(3);
+    expect(meta.violations?.every((v) => v.guardSource === "read_only_path")).toBe(true);
+    expect(isFrozen(meta)).toBe(false);
+    const audit = await auditText();
+    expect(audit).toContain("protect_breaker_notify");
+    expect(audit).not.toContain("violation_overflow");
   });
 
   // ── Case 3b: owner explicit-Deny breaker ────────────────────────────────
