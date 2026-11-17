@@ -604,7 +604,7 @@ function buildWriteScopeLine(
   config: PipelineConfig,
   stageName: PipelineStage,
 ): string {
-  const policy = resolveDesignReviewWritePolicy(meta);
+  const policy = resolveDesignReviewWritePolicy(meta, config);
   // 194 Phase 3 (C4): a finished release governs writes too — the develop
   // chain applies, but the cycle's own documents stay read-only, and the
   // guidance must say so (guard and prompt never disagree).
@@ -1329,11 +1329,11 @@ function buildDesignReviewContext(
     parts.push(`- Report Document: ${drState.reportDoc}`);
   }
 
-  // 194 Phase 1 (C4): the advertised scope is the SAME exact path list the
+  // 194 Phase 1 (C4): the advertised scope is the SAME domain the
   // permission guard enforces (single source: design-review write policy),
   // so an update is told about its standalone receipt document and a paused
   // or identity-blocked run is never promised a writable file.
-  const writePolicy = resolveDesignReviewWritePolicy(meta);
+  const writePolicy = resolveDesignReviewWritePolicy(meta, config);
   parts.push(``, `**Write Scope**: ${describeWriteScope(writePolicy)}`);
   if (writePolicy.mode === "ordinary" && writePolicy.finishedRelease) {
     // 194 Phase 3 (C4, task 1): a trusted finished release REMOVES the
@@ -1345,9 +1345,15 @@ function buildDesignReviewContext(
       `or update receipts — the permission guard still refuses them.`,
     );
   } else if (writePolicy.mode === "scoped" && writePolicy.writable.length > 0) {
+    // 235 D9 (DR-2-4): the pre-235 sentence "Everything NOT listed above is
+    // read-only" contradicted the guard — unlisted non-code paths ARE writable
+    // now. The deliverable paths are an IDENTITY, not the write limit, and
+    // the domain line comes from the SAME policy the guard enforces.
+    const hits = (writePolicy.codeDeny ?? []).join(", ");
     parts.push(
-      `Everything NOT listed above is read-only (requirements docs, source code, other rounds' reports, other operations' receipts).`,
-      `Git operations are blocked by default (gitModify=block).`,
+      `Deliverables are the plan/report/receipt paths above — they are an IDENTITY, not your write limit.`,
+      `You may also write elsewhere in the project EXCEPT the code write-deny paths (allowedReadOnlyPaths: ${hits}).`,
+      `Out-of-project targets follow protect.allowOutsideRoot; git operations stay blocked by default (gitModify=block).`,
     );
   } else if (operation.kind === "develop-handoff") {
     parts.push(

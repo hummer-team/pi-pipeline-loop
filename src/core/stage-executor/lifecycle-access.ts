@@ -27,7 +27,7 @@
 
 import * as path from "node:path";
 import { LEGACY_DESIGN_REVIEW_RE, NEW_DESIGN_REVIEW_RE } from "../naming/doc-naming";
-import type { DesignReviewState, SessionMeta } from "../../types";
+import type { DesignReviewState, PipelineConfig, SessionMeta } from "../../types";
 import type { RuntimeCtx } from "../runtime-ctx";
 import { toProjectRelative } from "../../utils/protect";
 import {
@@ -115,8 +115,10 @@ export function collectLifecycleEvidence(
 export function resolveLifecycleWriteAccess(
   meta: SessionMeta | undefined,
   evidence: LifecycleRuntimeEvidence,
+  /** 235 D9: pipeline config — resolves the stage code-deny set into the policy. */
+  config?: PipelineConfig,
 ): LifecycleWriteAccess {
-  const policy = resolveDesignReviewWritePolicy(meta);
+  const policy = resolveDesignReviewWritePolicy(meta, config ?? ({} as PipelineConfig));
   if (!evidence.isChild || evidence.ownBinding === null) {
     return { policy, callerRole: "none" };
   }

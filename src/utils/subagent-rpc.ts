@@ -792,7 +792,7 @@ export async function spawnStageSubagent(
     meta,
     config.stages?.[stage]?.allowedReadOnlyPaths,
     config.stages?.[stage]?.allowedWritePaths,
-    () => writePolicyModule.resolveDesignReviewWritePolicy(meta),
+    () => writePolicyModule.resolveDesignReviewWritePolicy(meta, config),
     (policy) => writePolicyModule.describeWriteScope(policy as DesignReviewWritePolicy),
     // 222 Phase 2: the probed deliverable path follows the configured layout.
     docsDirsOf(config).designDir,

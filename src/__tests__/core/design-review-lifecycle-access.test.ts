@@ -35,6 +35,9 @@ import type {
 } from "../../types";
 import { createToolGuard } from "../../core/tool-guard";
 import { makeTestConfig, makeTestMeta, createMockCtx } from "../helpers";
+
+/** 235 D9: the resolver now needs the pipeline config (code-deny source). */
+const cfg = () => makeTestConfig();
 import { createInitialState, computeHash } from "../../core/design-review/state";
 import {
   resolveDesignReviewWritePolicy,
@@ -193,7 +196,7 @@ function runGuard(
 
 describe("194 Phase 3 (C4): finished release requires the trusted handoff receipt", () => {
   it("finished + develop-handoff completed with trusted_id + agentId → ordinary release", () => {
-    const policy = resolveDesignReviewWritePolicy(finishedTrustedMeta());
+    const policy = resolveDesignReviewWritePolicy(finishedTrustedMeta(), cfg());
     expect(policy.mode).toBe("ordinary");
     expect(policy.finishedRelease).toBe(true);
     expect(policy.reason).toBeUndefined();
@@ -202,7 +205,7 @@ describe("194 Phase 3 (C4): finished release requires the trusted handoff receip
   it("finished + handoff still dispatched (not completed) → blocked, never ordinary", () => {
     const op = makeOp("develop-handoff", UUID_A, { dispatchEvidence: "trusted_id" });
     const meta = makeDrMeta("develop", makeDrState("finished", op));
-    const policy = resolveDesignReviewWritePolicy(meta);
+    const policy = resolveDesignReviewWritePolicy(meta, cfg());
     expect(policy.mode).toBe("blocked");
     expect(policy.reason).toBe("finished_release_unproven");
   });
@@ -214,7 +217,7 @@ describe("194 Phase 3 (C4): finished release requires the trusted handoff receip
       agentId: "develop-agent#aaaa1111",
     });
     const meta = makeDrMeta("develop", makeDrState("finished", op));
-    const policy = resolveDesignReviewWritePolicy(meta);
+    const policy = resolveDesignReviewWritePolicy(meta, cfg());
     expect(policy.mode).toBe("blocked");
     expect(policy.reason).toBe("finished_release_unproven");
   });
@@ -226,7 +229,7 @@ describe("194 Phase 3 (C4): finished release requires the trusted handoff receip
       agentId: undefined,
     });
     const meta = makeDrMeta("develop", makeDrState("finished", op));
-    const policy = resolveDesignReviewWritePolicy(meta);
+    const policy = resolveDesignReviewWritePolicy(meta, cfg());
     expect(policy.mode).toBe("blocked");
     expect(policy.reason).toBe("finished_release_unproven");
   });
@@ -238,7 +241,7 @@ describe("194 Phase 3 (C4): finished release requires the trusted handoff receip
       agentId: "develop-agent#aaaa1111",
     });
     const state = { ...makeDrState("finished", op), authorizationId: "" };
-    const policy = resolveDesignReviewWritePolicy(makeDrMeta("develop", state as DesignReviewState));
+    const policy = resolveDesignReviewWritePolicy(makeDrMeta("develop", state as DesignReviewState), cfg());
     expect(policy.mode).toBe("blocked");
     expect(policy.reason).toBe("design_review_identity_incomplete");
   });
@@ -246,14 +249,14 @@ describe("194 Phase 3 (C4): finished release requires the trusted handoff receip
   it("legacy finished record (review operation, pre-192) → released with artifact guard", () => {
     const op = makeOp("review", UUID_A, { dispatchState: "completed" });
     const meta = makeDrMeta("develop", makeDrState("finished", op));
-    const policy = resolveDesignReviewWritePolicy(meta);
+    const policy = resolveDesignReviewWritePolicy(meta, cfg());
     expect(policy.mode).toBe("ordinary");
     expect(policy.finishedRelease).toBe(true);
   });
 
   it("finished with no operation at all → released (191-compat) with artifact guard", () => {
     const meta = makeDrMeta("develop", makeDrState("finished", undefined));
-    const policy = resolveDesignReviewWritePolicy(meta);
+    const policy = resolveDesignReviewWritePolicy(meta, cfg());
     expect(policy.mode).toBe("ordinary");
     expect(policy.finishedRelease).toBe(true);
   });
@@ -261,14 +264,14 @@ describe("194 Phase 3 (C4): finished release requires the trusted handoff receip
   it("pass_ready + currentStage develop + unfinished handoff → still takeover, never ordinary", () => {
     const op = makeOp("develop-handoff", UUID_A, { dispatchState: "pending", dispatchEvidence: "send_intent", agentId: undefined });
     const meta = makeDrMeta("develop", makeDrState("pass_ready", op));
-    const policy = resolveDesignReviewWritePolicy(meta);
+    const policy = resolveDesignReviewWritePolicy(meta, cfg());
     expect(policy.mode).toBe("scoped");
     expect(policy.writable).toEqual([]);
     expect(policy.reason).toBe("handoff_is_plugin_owned");
   });
 
   it("describeWriteScope states the finished artifacts stay read-only", () => {
-    const text = describeWriteScope(resolveDesignReviewWritePolicy(finishedTrustedMeta()));
+    const text = describeWriteScope(resolveDesignReviewWritePolicy(finishedTrustedMeta(), cfg()));
     expect(text).toContain("finished design-review cycle");
     expect(text).toContain("read-only");
   });
@@ -278,7 +281,7 @@ describe("194 Phase 3 (C4): finished release requires the trusted handoff receip
 
 describe("194 Phase 3 (C4): runtime identity gates the dynamic scope", () => {
   it("no design-review loop → ordinary, no identity claim", () => {
-    const access = resolveLifecycleWriteAccess(makeTestMeta(), ownerEvidence());
+    const access = resolveLifecycleWriteAccess(makeTestMeta(), ownerEvidence(), cfg());
     expect(access.policy.mode).toBe("ordinary");
     expect(access.callerRole).toBe("none");
   });
@@ -290,7 +293,7 @@ describe("194 Phase 3 (C4): runtime identity gates the dynamic scope", () => {
     });
     // The child recorded an OLDER run (different runId).
     const staleBinding = makeBinding({ runId: "run-old", operationId: UUID_A });
-    const access = resolveLifecycleWriteAccess(meta, childEvidence(staleBinding));
+    const access = resolveLifecycleWriteAccess(meta, childEvidence(staleBinding), cfg());
     expect(access.policy.mode).toBe("blocked");
     expect(access.policy.reason).toBe("executor_identity_stale");
     expect(access.callerRole).toBe("child-stale");
@@ -299,7 +302,7 @@ describe("194 Phase 3 (C4): runtime identity gates the dynamic scope", () => {
   it("unknown closed-loop child (recorded binding, no current run) → blocked", () => {
     const reviewOp = makeOp("review", UUID_A);
     const meta = makeDrMeta("design-review", makeDrState("review_running", reviewOp));
-    const access = resolveLifecycleWriteAccess(meta, childEvidence(makeBinding()));
+    const access = resolveLifecycleWriteAccess(meta, childEvidence(makeBinding()), cfg());
     expect(access.policy.mode).toBe("blocked");
     expect(access.policy.reason).toBe("executor_identity_unknown");
     expect(access.callerRole).toBe("unknown");
@@ -311,7 +314,7 @@ describe("194 Phase 3 (C4): runtime identity gates the dynamic scope", () => {
     const meta = makeDrMeta("design-review", makeDrState("review_running", reviewOp), {
       stageExecutorRun: makeRun(binding),
     });
-    const access = resolveLifecycleWriteAccess(meta, childEvidence(binding));
+    const access = resolveLifecycleWriteAccess(meta, childEvidence(binding), cfg());
     expect(access.policy.mode).toBe("scoped");
     expect(access.policy.writable).toEqual([path.resolve(reportDoc)]);
     expect(access.callerRole).toBe("child-current");
@@ -323,7 +326,7 @@ describe("194 Phase 3 (C4): runtime identity gates the dynamic scope", () => {
     const meta = makeDrMeta("design-review", makeDrState("review_running", makeOp("review", UUID_A)), {
       stageExecutorRun: makeRun(runBinding),
     });
-    const access = resolveLifecycleWriteAccess(meta, childEvidence(binding));
+    const access = resolveLifecycleWriteAccess(meta, childEvidence(binding), cfg());
     expect(access.policy.mode).toBe("blocked");
     expect(access.callerRole).toBe("child-stale");
   });
@@ -333,7 +336,7 @@ describe("194 Phase 3 (C4): runtime identity gates the dynamic scope", () => {
     const meta = makeDrMeta("design-review", makeDrState("review_running", reviewOp), {
       stageExecutorRun: makeRun(makeBinding()),
     });
-    const access = resolveLifecycleWriteAccess(meta, ownerEvidence());
+    const access = resolveLifecycleWriteAccess(meta, ownerEvidence(), cfg());
     expect(access.policy.mode).toBe("scoped");
     expect(access.callerRole).toBe("none");
   });
@@ -341,7 +344,7 @@ describe("194 Phase 3 (C4): runtime identity gates the dynamic scope", () => {
   it("child WITHOUT a recorded binding is not a proven executor → meta policy governs", () => {
     const reviewOp = makeOp("review", UUID_A);
     const meta = makeDrMeta("design-review", makeDrState("review_running", reviewOp));
-    const access = resolveLifecycleWriteAccess(meta, childEvidence(null));
+    const access = resolveLifecycleWriteAccess(meta, childEvidence(null), cfg());
     expect(access.policy.mode).toBe("scoped");
     expect(access.callerRole).toBe("none");
   });
@@ -521,12 +524,15 @@ describe("194 Phase 3 (C4): guard refuses paused, unproven-finished and identity
       content: "attempt",
     }).result;
     expect(allowed?.block).toBeUndefined();
+    // 235 D9: the plan document (docs/, non-code) is INSIDE the paused
+    // review's write domain now; the enforced boundary is a CODE path.
+    const codeSrc = path.join(projectRoot, "src", "235-refused.ts");
     const refused = await runGuard(config, meta, "write", {
-      file_path: planDoc,
+      file_path: codeSrc,
       content: "attempt",
     }).result;
     expect(refused?.block).toBe(true);
-    expect(refused?.reason).toContain("dynamic write scope");
+    expect(refused?.reason).toContain("code write-deny");
   });
 
   it("paused (decision-pending) keeps the full freeze (anchor-window exemption)", async () => {

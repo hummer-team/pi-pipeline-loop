@@ -343,7 +343,7 @@ describe("222 Phase 6 — a configured layout follows every consumer", () => {
       meta,
       config.stages.develop.allowedReadOnlyPaths,
       config.stages.develop.allowedWritePaths,
-      () => ({ mode: "all" }),
+      () => ({ mode: "ordinary", writable: [] }),
       () => "scope",
       docsDirsOf(config).designDir,
     );

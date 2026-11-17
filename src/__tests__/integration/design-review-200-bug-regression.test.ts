@@ -64,7 +64,7 @@ import {
 } from "../../core/design-review/state";
 import {
   isPausedReportEditable,
-  isPathWithinWriteScope,
+  isPathWithinWriteDomain,
   resolveDesignReviewWritePolicy,
 } from "../../core/design-review/write-policy";
 import {
@@ -492,16 +492,20 @@ describe("200 Bug Phase 5 chain B: decision window READ-ONLY, drift window scope
     // opens Phase 3's scoped window for the CURRENT review operation.
     flipPauseReason(session, "drift");
     expect(isPausedReportEditable(session.getMeta()!.designReview!)).toBe(true);
-    const policy = resolveDesignReviewWritePolicy(session.getMeta());
+    const policy = resolveDesignReviewWritePolicy(session.getMeta(), config);
     expect(policy.mode).toBe("scoped");
-    // In scope: exactly the operation-bound reportDoc. Out: the plan document.
-    expect(isPathWithinWriteScope(policy, config.projectRoot, reportDoc)).toBe(true);
-    expect(isPathWithinWriteScope(policy, config.projectRoot, planDoc)).toBe(false);
+    // 235 D9: the write DOMAIN (project minus code-deny) governs — the report
+    // and the plan (docs paths) are inside it; the enforced boundary is a
+    // CODE directory.
+    expect(isPathWithinWriteDomain(policy, config.projectRoot, reportDoc)).toEqual({ allowed: true });
+    expect(isPathWithinWriteDomain(policy, config.projectRoot, planDoc)).toEqual({ allowed: true });
+    const codeSrc = path.join(projectRoot, "src", "235-drift-probe.ts");
+    expect(isPathWithinWriteDomain(policy, config.projectRoot, codeSrc).allowed).toBe(false);
 
-    // ── (3) REAL tool-guard in the drift window: out-of-scope path refused,
+    // ── (3) REAL tool-guard in the drift window: a code write is refused,
     // bound reportDoc permitted (guard returns no block → tool executes).
     const blockedOutside = (await guard.handler(
-      writeEvent(planDoc) as never,
+      writeEvent(codeSrc) as never,
     )) as { block?: boolean } | undefined;
     expect(blockedOutside?.block).toBe(true);
 

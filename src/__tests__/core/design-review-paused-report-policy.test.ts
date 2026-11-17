@@ -24,11 +24,24 @@ import type {
 import {
   describeWriteScope,
   isPausedReportEditable,
-  isPathWithinWriteScope,
+  isPathWithinWriteDomain,
   resolveDesignReviewWritePolicy,
 } from "../../core/design-review/write-policy";
 import { createInitialState } from "../../core/design-review/state";
-import { makeTestMeta } from "../helpers";
+import { makeTestConfig, makeTestMeta } from "../helpers";
+
+/** 235 D9: the resolver now needs the pipeline config (code-deny source). */
+const cfg = (): Parameters<typeof resolveDesignReviewWritePolicy>[1] => makeTestConfig();
+
+/** 235 D9: verdict shorthanded to {allowed, reason?} for assertions. */
+function isPathWithinWriteDomainDenied(
+  policy: ReturnType<typeof resolveDesignReviewWritePolicy>,
+  projectRoot: string,
+  absPath: string,
+): { allowed: boolean; reason?: string; hit?: string } {
+  const v = isPathWithinWriteDomain(policy, projectRoot, absPath);
+  return { allowed: v.allowed, reason: v.allowed ? undefined : v.reason, hit: v.allowed ? undefined : v.hit };
+}
 
 const PIPELINE = "pipe-200-paused";
 const REVIEW_OP = "44444444-4444-4444-8444-444444444444";
@@ -141,21 +154,25 @@ describe("200 Phase 3: the paused write-policy matrix", () => {
   it.each(EDITABLE_PAUSE_REASONS)("paused(%s) + bound review → scoped grant of EXACTLY the reportDoc", (reason) => {
     const policy = resolveDesignReviewWritePolicy(
       metaFor(stateFor({ phase: "paused", pauseReason: reason, operation: operation("review", REVIEW_OP) })),
+      cfg(),
     );
     expect(policy.mode).toBe("scoped");
     expect(policy.operationKind).toBe("review");
     expect(policy.phase).toBe("paused");
     expect(policy.writable).toEqual([path.resolve(REPORT_DOC)]);
-    // Exact-path membership: the report passes, its siblings never do.
-    expect(isPathWithinWriteScope(policy, path.resolve(REPORT_DOC), path.resolve(REPORT_DOC))).toBe(true);
-    const sibling = path.resolve("/tmp/200-bug/docs/review-design-2-plan.md");
-    expect(isPathWithinWriteScope(policy, sibling, sibling)).toBe(false);
-    expect(describeWriteScope(policy)).toContain("EXACTLY these files");
+    // 235 D9: the domain (not the exact list) is enforced — the report
+    // passes (docs/ is not code-deny) and the deliverables are identity only.
+    expect(isPathWithinWriteDomain(policy, path.resolve(REPORT_DOC), path.resolve(REPORT_DOC))).toEqual({ allowed: true });
+    // 235 D9: a source path is the enforced boundary (the old exact-list
+    // sibling refusal is replaced by the code-deny refusal).
+    expect(isPathWithinWriteDomainDenied(policy, "/tmp/200-bug", "/tmp/200-bug/src/app.ts")).toMatchObject({ allowed: false, reason: "code_deny" });
+    expect(describeWriteScope(policy)).toContain("deliverables (identity, not a whitelist)");
   });
 
   it.each(FROZEN_PAUSE_REASONS)("paused(%s) keeps the full freeze (readonly, reason named)", (reason) => {
     const policy = resolveDesignReviewWritePolicy(
       metaFor(stateFor({ phase: "paused", pauseReason: reason, operation: operation("review", REVIEW_OP) })),
+      cfg(),
     );
     expect(policy.mode).toBe("readonly");
     expect(policy.writable).toEqual([]);
@@ -166,6 +183,7 @@ describe("200 Phase 3: the paused write-policy matrix", () => {
   it("paused + update operation stays readonly (receipts/planDoc not released)", () => {
     const policy = resolveDesignReviewWritePolicy(
       metaFor(stateFor({ phase: "paused", pauseReason: "update-invalid", operation: operation("update", UPDATE_OP) })),
+      cfg(),
     );
     expect(policy.mode).toBe("readonly");
     expect(policy.reason).toBe("paused:update-invalid");
@@ -174,6 +192,7 @@ describe("200 Phase 3: the paused write-policy matrix", () => {
   it("paused + review but unbound reportDoc fails closed to readonly", () => {
     const policy = resolveDesignReviewWritePolicy(
       metaFor(stateFor({ phase: "paused", pauseReason: "drift", operation: operation("review", REVIEW_OP), reportDoc: undefined })),
+      cfg(),
     );
     expect(policy.mode).toBe("readonly");
     expect(policy.reason).toBe("paused:drift");
@@ -182,6 +201,7 @@ describe("200 Phase 3: the paused write-policy matrix", () => {
   it("an unprovable identity blocks BEFORE the pause release", () => {
     const policy = resolveDesignReviewWritePolicy(
       metaFor(stateFor({ phase: "paused", pauseReason: "drift", authorizationId: "", operation: operation("review", REVIEW_OP) })),
+      cfg(),
     );
     expect(policy.mode).toBe("blocked");
     expect(policy.reason).toBe("design_review_identity_incomplete");
@@ -190,6 +210,7 @@ describe("200 Phase 3: the paused write-policy matrix", () => {
   it("G3-3 regression pin: a finished record keeps the finished-release shape", () => {
     const policy = resolveDesignReviewWritePolicy(
       metaFor(stateFor({ phase: "finished", pauseReason: undefined, operation: operation("review", REVIEW_OP) })),
+      cfg(),
     );
     // Finished is the conditional ordinary release — never a paused-style
     // scoped grant, and finishedRelease stays set for the artifact guards.

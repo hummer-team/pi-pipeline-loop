@@ -89,7 +89,7 @@ describe("guard-conflict-report", () => {
         meta,
         ["src/*.md"],
         ["docs/design/plan_commit.md"],
-        () => ({ mode: "ordinary" }),
+        () => ({ mode: "ordinary", writable: [] }),
         (_p) => _p.mode === "ordinary" ? "full write" : "nothing",
       );
       expect(result).toBeNull();
@@ -108,7 +108,7 @@ describe("guard-conflict-report", () => {
         meta,
         ["docs/design/*.md"],
         ["docs/design/plan_commit.md"],
-        () => ({ mode: "ordinary" }),
+        () => ({ mode: "ordinary", writable: [] }),
         (_p) => _p.mode === "ordinary" ? "full write" : "nothing",
       );
       // Exemption applies, so no conflict should be detected
@@ -125,7 +125,7 @@ describe("guard-conflict-report", () => {
         meta,
         undefined,
         ["docs/design/plan_commit.md"],
-        () => ({ mode: "blocked", reason: "design-review active" }),
+        () => ({ mode: "blocked", writable: [], reason: "design-review active" }),
         (_p) => _p.mode === "blocked" ? "nothing (blocked)" : "full write",
       );
       expect(result).not.toBeNull();
@@ -144,7 +144,7 @@ describe("guard-conflict-report", () => {
         meta,
         ["docs/design/*.md"],
         ["docs/design/plan_commit.md"],
-        () => ({ mode: "blocked" }),
+        () => ({ mode: "blocked", writable: [] }),
         () => "nothing",
       );
       expect(result).not.toBeNull();
@@ -165,7 +165,7 @@ describe("guard-conflict-report", () => {
         meta,
         ["src/**/*.ts"],
         ["docs/design/plan_commit.md"],
-        () => ({ mode: "ordinary" }),
+        () => ({ mode: "ordinary", writable: [] }),
         () => "full write",
       );
       expect(result).toBeNull();
@@ -183,7 +183,7 @@ describe("guard-conflict-report", () => {
         meta,
         ["spec/design/*_Plan*.md", "spec/design/*_Commit.md"],
         ["**"],
-        () => ({ mode: "ordinary" }),
+        () => ({ mode: "ordinary", writable: [] }),
         () => "full write",
         "spec/design",
       );
@@ -199,7 +199,7 @@ describe("guard-conflict-report", () => {
         meta,
         ["spec/design/*.md"],
         ["**"],
-        () => ({ mode: "ordinary" }),
+        () => ({ mode: "ordinary", writable: [] }),
         () => "full write",
         "spec/design",
       );
@@ -217,7 +217,7 @@ describe("guard-conflict-report", () => {
         meta,
         ["docs/design/*.md"],
         ["**"],
-        () => ({ mode: "ordinary" }),
+        () => ({ mode: "ordinary", writable: [] }),
         () => "full write",
         "spec/design",
       );

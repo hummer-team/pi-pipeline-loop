@@ -226,9 +226,9 @@ describe("193 Phase 3 (task 8): prompt dynamic context is READ-ONLY guidance", (
     });
     const prompt = await injectPrompt(running);
     expect(prompt).toContain("Operation: review");
-    // 194 Phase 1 (C4): the advertised scope is the SAME exact list the guard
-    // enforces — the bound report path and nothing else.
-    expect(prompt).toContain("EXACTLY these files");
+    // 194 Phase 1 (C4) as narrowed by 235 D9: the advertised scope is the SAME
+    // domain the guard enforces, with the deliverable paths as identity.
+    expect(prompt).toContain("deliverables (identity, not a whitelist)");
     expect(prompt).toContain("/tmp/docs/review-design-1-plan.md");
     expect(prompt).not.toContain("awaiting a HUMAN plan-revision decision");
   });

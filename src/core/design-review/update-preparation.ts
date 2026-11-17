@@ -246,7 +246,10 @@ async function preflightUpdateScope(
   return {
     ok: false,
     reason: "update_scope_conflict",
-    detail: `plan/receipt deliverables collide with protection or read-only paths: ${detail}`,
+    // 235 D9: this is a DELIVERABLE-IDENTITY conflict (the plan/receipt paths
+    // themselves cannot be written), not a write-domain cap — the update's
+    // write domain is the project minus the code-deny set.
+    detail: `plan/receipt deliverable identity collides with protection or read-only paths (the write domain itself stays open): ${detail}`,
   };
 }
 

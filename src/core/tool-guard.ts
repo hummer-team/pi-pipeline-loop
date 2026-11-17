@@ -45,8 +45,10 @@ import {
   type ProtectState,
 } from "../utils/protect";
 import {
-  isPathWithinWriteScope,
+  isPathWithinWriteDomain,
   describeWriteScope,
+  describeWriteRefusal,
+  type WriteDomainVerdict,
 } from "./design-review/write-policy";
 // 194 Phase 3 (C4, task 1): lifecycle access decision (runtime identity →
 // dynamic scope → stage/global protect) lives in ONE small policy module.
@@ -811,16 +813,20 @@ async function checkBashFileTargets(
         // TARGET both against the dynamic scope. A link that resolves
         // OUTSIDE the project root (resolvedRelPath === null) is
         // out-of-scope — fail closed, never fall back to the lexical path.
-        // 194 Phase 1 (C4): the EXACT writable list comes from the shared
-        // write policy (single source for guard + prompt), so a standalone
-        // update can create exactly its own receipt document and nothing
-        // else; paused/blocked lifecycle states refuse every mutation.
-        const sourceInScope = isPathWithinWriteScope(writePolicy, config.projectRoot, absTarget);
-        const realTargetInScope =
-          resolvedRelPath !== null &&
-          isPathWithinWriteScope(writePolicy, config.projectRoot, resolvedAbsTarget);
-        if (!sourceInScope || !realTargetInScope) {
-          const reason = `FORBIDDEN: Target '${relPath}' is outside design-review dynamic write scope for operation '${drState.operation.kind}'. Writable now: ${describeWriteScope(writePolicy)}`;
+        // 235 D9: the enforced predicate is the write DOMAIN (in-root minus
+        // codeDeny); deliverables are identity, not a whitelist.
+        const sourceInScope = isPathWithinWriteDomain(writePolicy, config.projectRoot, absTarget);
+        const realTargetInScope: WriteDomainVerdict = resolvedRelPath !== null
+          ? isPathWithinWriteDomain(writePolicy, config.projectRoot, resolvedAbsTarget)
+          : { allowed: false, reason: "outside_root" };
+        if (!sourceInScope.allowed || !realTargetInScope.allowed) {
+          const verdict = !sourceInScope.allowed ? sourceInScope : realTargetInScope;
+          const reason = describeWriteRefusal(writePolicy, {
+            reason: verdict.allowed ? "not_scoped" : verdict.reason,
+            hit: verdict.allowed ? undefined : ("hit" in verdict ? verdict.hit : undefined),
+            priorRejections: groupViolationsByGuardSource(meta.violations ?? []).dynamic_write_scope,
+            nextStep: "write the deliverables named in the scope, or any project path outside the code write-deny set (allowedReadOnlyPaths); scratch files go under the allowed outside roots (protect.allowOutsideRoot)",
+          });
           await trackViolation({
             type: "write_protected",
             tool: "bash",
@@ -1214,6 +1220,7 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
         const bashAccess = resolveLifecycleWriteAccess(
           meta,
           collectLifecycleEvidence(ctx, meta, detectSessionRole(ctx).isChild),
+          config,
         );
 
         // ── DESTRUCTIVE COMMAND CHECK (full command, pre-split) ──
@@ -1848,6 +1855,7 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
         const lifecycleAccess = resolveLifecycleWriteAccess(
           meta,
           collectLifecycleEvidence(ctx, meta, isChild),
+          config,
         );
         const writePolicy = lifecycleAccess.policy;
         const drState = meta.designReview;
@@ -1920,15 +1928,22 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
               // TARGET both against the dynamic scope. A link that resolves
               // OUTSIDE the project root (resolvedRelPath === null) is
               // out-of-scope — fail closed, never fall back to the lexical path.
-              const sourceInScope = isPathWithinWriteScope(writePolicy, config.projectRoot, absPath);
-              const realTargetInScope =
-                resolvedRelPath !== null &&
-                isPathWithinWriteScope(writePolicy, config.projectRoot, resolvedAbsPath);
+              // 235 D9: the enforced predicate is the write DOMAIN (in-root
+              // minus codeDeny); deliverables are identity, not a whitelist.
+              const sourceInScope = isPathWithinWriteDomain(writePolicy, config.projectRoot, absPath);
+              const realTargetInScope: WriteDomainVerdict = resolvedRelPath !== null
+                ? isPathWithinWriteDomain(writePolicy, config.projectRoot, resolvedAbsPath)
+                : { allowed: false, reason: "outside_root" };
 
-              if (!sourceInScope || !realTargetInScope) {
+              if (!sourceInScope.allowed || !realTargetInScope.allowed) {
+                const verdict = !sourceInScope.allowed ? sourceInScope : realTargetInScope;
                 const operationKind = writePolicy.operationKind ?? drState.operation?.kind ?? "design-review";
-                const reason = `FORBIDDEN: Path '${relPath}' is outside design-review dynamic write scope for operation '${operationKind}'. ` +
-                  `Writable now: ${describeWriteScope(writePolicy)}`;
+                const reason = describeWriteRefusal(writePolicy, {
+                  reason: verdict.allowed ? "not_scoped" : verdict.reason,
+                  hit: verdict.allowed ? undefined : ("hit" in verdict ? verdict.hit : undefined),
+                  priorRejections: groupViolationsByGuardSource(meta.violations ?? []).dynamic_write_scope,
+                  nextStep: "write the deliverables named in the scope, or any project path outside the code write-deny set (allowedReadOnlyPaths); scratch files go under the allowed outside roots (protect.allowOutsideRoot)",
+                });
                 await trackViolation({
                   type: "write_protected",
                   tool: toolName,

@@ -276,6 +276,7 @@ design_review_update_prompt: |
    - Do NOT claim "fixed" without actual changes to the plan document AND a plan Phase location in `### Changes Made`
    - Do NOT add new clarification rounds or fabricate user confirmation
    - Do NOT modify source code or the requirement document
+   - You may create scratch files under the allowed outside roots; the plan/receipt paths are your DELIVERABLES, not your only writable files. Source-code directories are refused and evidence of a code write fails the update.
 
    **Receipt Output Format** (the section header, the seven identity rows and both sub-sections are exact; the receipt document carries EXACTLY ONE such section):
    ```markdown

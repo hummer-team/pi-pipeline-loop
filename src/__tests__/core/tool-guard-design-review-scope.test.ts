@@ -94,12 +94,13 @@ describe("192 issue-4: design-review guard scope (rename/delete two-end + git de
       config,
       reviewOpMeta(),
       "bash",
-      { command: `rm docs/review-design-1-plan.md docs/plan.md` },
+      { command: `rm docs/review-design-1-plan.md src/app.ts` },
     );
     const res = await result;
     // The OLD extractor only checked the first operand → this command passed.
+    // 235 D9: the second operand is a CODE write — the enforced boundary.
     expect(res?.block).toBe(true);
-    expect(res?.reason).toContain("design-review dynamic write scope");
+    expect(res?.reason).toContain("code write-deny");
     const violations = ((ctx.session.getMeta() as SessionMeta).violations ?? []);
     expect(violations.some((v) => v.tool === "bash" && v.type === "write_protected")).toBe(true);
     // Phase 7 (195_Bug): the dynamic-scope guard must tag its bucket source.
@@ -112,20 +113,23 @@ describe("192 issue-4: design-review guard scope (rename/delete two-end + git de
     fs.writeFileSync(evil, "x", "utf-8");
     const config = makeTestConfig({ projectRoot });
     const res = await runGuard(config, reviewOpMeta(), "bash", {
-      command: `mv docs/evil.md docs/review-design-1-plan.md`,
+      command: `mv src/evil.md docs/review-design-1-plan.md`,
     }).result;
+    // Source end is a CODE write → refused (two-end checking kept, boundary
+    // moved to the code-deny set by 235 D9).
     expect(res?.block).toBe(true);
-    expect(res?.reason).toContain("design-review dynamic write scope");
+    expect(res?.reason).toContain("code write-deny");
   });
 
   it("bash mv INTO an out-of-scope DESTINATION from the in-scope report: blocked (destination end checked)", async () => {
     fs.writeFileSync(reportDoc, "report", "utf-8");
     const config = makeTestConfig({ projectRoot });
     const res = await runGuard(config, reviewOpMeta(), "bash", {
-      command: `mv docs/review-design-1-plan.md docs/plan.md`,
+      command: `mv docs/review-design-1-plan.md src/plan.md`,
     }).result;
+    // Destination end is a CODE write → refused (destination end checked).
     expect(res?.block).toBe(true);
-    expect(res?.reason).toContain("design-review dynamic write scope");
+    expect(res?.reason).toContain("code write-deny");
   });
 
   it("bash rm targeting ONLY the in-scope report passes the scope gate", async () => {
@@ -155,7 +159,8 @@ describe("192 issue-4: design-review guard scope (rename/delete two-end + git de
       content: "escape attempt",
     }).result;
     expect(res?.block).toBe(true);
-    expect(res?.reason).toContain("outside design-review dynamic write scope");
+    // 235 D9: the symlink resolves outside the project root → fail closed.
+    expect(res?.reason).toContain("outside the review write domain");
   });
 
   it("bash write through a symlinked PARENT dir escaping the root: FAIL-CLOSED block", async () => {

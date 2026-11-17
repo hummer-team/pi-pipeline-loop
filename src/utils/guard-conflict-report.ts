@@ -19,6 +19,10 @@ import { DEFAULT_DESIGN_DIR, DEFAULT_MAX_VIOLATIONS } from "../constants";
 import { getFlowState, formatAbortedNotifyText, formatFrozenReason, formatDecisionMenuHint } from "../core/flow-state";
 import { isPathReadOnly } from "./protect";
 import { resolveCommitDocPath, getStageDeliverableExemptions } from "../core/verify-path-resolver";
+import type { DesignReviewWritePolicy } from "../core/design-review/write-policy";
+
+/** 235 D9: the fields `checkDispatchConflicts` actually consumes. */
+type WritePolicyView = Pick<DesignReviewWritePolicy, "mode" | "writable" | "reason" | "codeDeny">;
 
 /**
  * Describes a read-only ∩ writable path conflict.
@@ -147,8 +151,10 @@ export async function checkDispatchConflicts(
   meta: SessionMeta,
   allowedReadOnlyPaths: string[] | undefined,
   allowedWritePaths: string[] | undefined,
-  resolveWritePolicy: () => Promise<{ mode: string; writable?: readonly string[]; reason?: string }> | { mode: string; writable?: readonly string[]; reason?: string },
-  describeScope: (policy: { mode: string; writable?: readonly string[]; reason?: string }) => Promise<string> | string,
+  // 235 D9: the write-policy shape relaxed to the consumed fields — the
+  // full policy (deliverable identity, codeDeny) satisfies it structurally.
+  resolveWritePolicy: () => Promise<WritePolicyView> | WritePolicyView,
+  describeScope: (policy: WritePolicyView) => Promise<string> | string,
   designDir: string = DEFAULT_DESIGN_DIR,
 ): Promise<DispatchConflictResult | null> {
   // Conflict i: Check if contract-required write target hits read-only AND exemption does NOT apply.

@@ -42,7 +42,7 @@ import {
 import {
   describeWriteScope,
   findWriteScopeConflicts,
-  isPathWithinWriteScope,
+  isPathWithinWriteDomain,
   resolveDesignReviewWritePolicy,
 } from "../../core/design-review/write-policy";
 import {
@@ -58,6 +58,22 @@ import type { DesignReviewUpdateValidationInput } from "../../core/verifiers/des
 import { loadGitignoreInfo } from "../../utils/gitignore";
 import { resolveProtectConfig } from "../../utils/protect";
 import { makeTestConfig, makeTestMeta, standaloneReceiptContent } from "../helpers";
+import type { PipelineConfig } from "../../types";
+import { DEFAULT_CODE_WRITE_DENY } from "../../constants";
+import type { DesignReviewWritePolicy } from "../../core/design-review/write-policy";
+
+/** 235 D9: the resolver now needs the pipeline config (code-deny source). */
+const cfg = (): PipelineConfig => makeTestConfig();
+
+/** 235 D9: assert a write-domain refusal with its machine reason. */
+function isPathWithinWriteDomainDenied(
+  policy: DesignReviewWritePolicy,
+  root: string,
+  absPath: string,
+): unknown {
+  const v = isPathWithinWriteDomain(policy, root, absPath);
+  return { allowed: v.allowed, reason: v.allowed ? undefined : v.reason };
+}
 
 type UpdateContext = Extract<TrustedDomainVerificationContext, { kind: "update" }>;
 type ReviewContext = Extract<TrustedDomainVerificationContext, { kind: "review" }>;
@@ -442,15 +458,16 @@ describe("194 Phase 1 (C2): the pre-advance drift check re-verifies the consumed
 
 describe("194 Phase 1 (C4): the write policy is the single source of the writable list", () => {
   it("no design-review loop keeps the original permission chain", () => {
-    expect(resolveDesignReviewWritePolicy(makeTestMeta({ designReview: undefined }))).toEqual({
+    expect(resolveDesignReviewWritePolicy(makeTestMeta({ designReview: undefined }), cfg())).toEqual({
       mode: "ordinary",
       writable: [],
+      codeDeny: [...DEFAULT_CODE_WRITE_DENY],
     });
   });
 
   it("a loop with no current operation is ordinary too (nothing is executing)", () => {
     const state = stateFor({ phase: "review_ready", operation: undefined });
-    expect(resolveDesignReviewWritePolicy(metaFor(state, "design-review")).mode).toBe("ordinary");
+    expect(resolveDesignReviewWritePolicy(metaFor(state, "design-review"), cfg()).mode).toBe("ordinary");
   });
 
   it("an identity that cannot be proven is blocked and writes nothing", () => {
@@ -459,7 +476,7 @@ describe("194 Phase 1 (C4): the write policy is the single source of the writabl
       authorizationId: "",
       operation: operation("review", REVIEW_OP),
     });
-    const policy = resolveDesignReviewWritePolicy(metaFor(state, "design-review"));
+    const policy = resolveDesignReviewWritePolicy(metaFor(state, "design-review"), cfg());
     expect(policy.mode).toBe("blocked");
     expect(policy.writable).toEqual([]);
     expect(policy.reason).toBe("design_review_identity_incomplete");
@@ -472,7 +489,7 @@ describe("194 Phase 1 (C4): the write policy is the single source of the writabl
       pauseReason: "decision-pending",
       operation: operation("review", REVIEW_OP),
     });
-    const policy = resolveDesignReviewWritePolicy(metaFor(state, "design-review"));
+    const policy = resolveDesignReviewWritePolicy(metaFor(state, "design-review"), cfg());
     expect(policy.mode).toBe("readonly");
     expect(policy.writable).toEqual([]);
     expect(policy.reason).toBe("paused:decision-pending");
@@ -485,7 +502,7 @@ describe("194 Phase 1 (C4): the write policy is the single source of the writabl
       reportDoc,
       operation: operation("review", REVIEW_OP),
     });
-    const policy = resolveDesignReviewWritePolicy(metaFor(state, "design-review"));
+    const policy = resolveDesignReviewWritePolicy(metaFor(state, "design-review"), cfg());
     expect(policy.mode).toBe("scoped");
     expect(policy.writable).toEqual([path.resolve(reportDoc)]);
   });
@@ -496,7 +513,7 @@ describe("194 Phase 1 (C4): the write policy is the single source of the writabl
       reportDoc: undefined,
       operation: operation("review", REVIEW_OP, { dispatchState: "pending" }),
     });
-    const policy = resolveDesignReviewWritePolicy(metaFor(state, "design-review"));
+    const policy = resolveDesignReviewWritePolicy(metaFor(state, "design-review"), cfg());
     expect(policy.mode).toBe("scoped");
     expect(policy.writable).toEqual([]);
     expect(policy.reason).toBe("review_report_path_unbound");
@@ -509,10 +526,10 @@ describe("194 Phase 1 (C4): the write policy is the single source of the writabl
       reportDoc,
       operation: operation("update", UPDATE_OP, { round: ROUND, updateArtifact: artifact }),
     });
-    const policy = resolveDesignReviewWritePolicy(metaFor(state, "plan"));
+    const policy = resolveDesignReviewWritePolicy(metaFor(state, "plan"), cfg());
     expect(policy.mode).toBe("scoped");
     expect(policy.writable).toEqual([path.resolve(planDoc), path.resolve(artifact.receiptDoc)]);
-    expect(describeWriteScope(policy)).toContain("EXACTLY these files");
+    expect(describeWriteScope(policy)).toContain("deliverables (identity, not a whitelist)");
   });
 
   it("a pre-194 update keeps the plan-only grant (embedded receipt)", () => {
@@ -521,7 +538,7 @@ describe("194 Phase 1 (C4): the write policy is the single source of the writabl
       reportDoc,
       operation: operation("update", UPDATE_OP, { round: ROUND }),
     });
-    const policy = resolveDesignReviewWritePolicy(metaFor(state, "plan"));
+    const policy = resolveDesignReviewWritePolicy(metaFor(state, "plan"), cfg());
     expect(policy.mode).toBe("scoped");
     expect(policy.writable).toEqual([path.resolve(planDoc)]);
   });
@@ -535,7 +552,7 @@ describe("194 Phase 1 (C4): the write policy is the single source of the writabl
         updateArtifact: foreignArtifact(receiptDoc),
       }),
     });
-    const policy = resolveDesignReviewWritePolicy(metaFor(state, "plan"));
+    const policy = resolveDesignReviewWritePolicy(metaFor(state, "plan"), cfg());
     expect(policy.mode).toBe("blocked");
     expect(policy.reason).toContain("update_output_unprovable:update_artifact_unknown_format");
     expect(policy.writable).toEqual([]);
@@ -547,7 +564,7 @@ describe("194 Phase 1 (C4): the write policy is the single source of the writabl
       reportDoc,
       operation: operation("develop-handoff", HANDOFF_OP),
     });
-    const policy = resolveDesignReviewWritePolicy(metaFor(state, "develop"));
+    const policy = resolveDesignReviewWritePolicy(metaFor(state, "develop"), cfg());
     expect(policy.mode).toBe("scoped");
     expect(policy.writable).toEqual([]);
     expect(policy.reason).toBe("handoff_is_plugin_owned");
@@ -566,21 +583,22 @@ describe("194 Phase 1 (C4): scope membership is canonical-path exact", () => {
         }),
         "plan",
       ),
+      cfg(),
     );
     return { policy, artifact };
   }
 
   it("the granted plan and receipt match; a sibling file or directory does not", () => {
     const { policy } = standaloneScope();
-    expect(isPathWithinWriteScope(policy, root, planDoc)).toBe(true);
-    expect(isPathWithinWriteScope(policy, root, path.join(root, "docs", "plan-update-1-other.md"))).toBe(false);
-    expect(isPathWithinWriteScope(policy, root, path.join(root, "docs"))).toBe(false);
-    expect(isPathWithinWriteScope(policy, root, path.join(root, "src", "index.ts"))).toBe(false);
+    expect(isPathWithinWriteDomain(policy, root, planDoc)).toEqual({ allowed: true });
+    expect(isPathWithinWriteDomainDenied(policy, root, path.join(root, "docs", "plan-update-1-other.md")));
+    expect(isPathWithinWriteDomainDenied(policy, root, path.join(root, "docs")));
+    expect(isPathWithinWriteDomainDenied(policy, root, path.join(root, "src", "index.ts")));
   });
 
   it("a path outside the project root fails closed", () => {
     const { policy } = standaloneScope();
-    expect(isPathWithinWriteScope(policy, root, path.join(tmpdir(), "dr-elsewhere", "plan.md"))).toBe(false);
+    expect(isPathWithinWriteDomainDenied(policy, root, path.join(tmpdir(), "dr-elsewhere", "plan.md")));
   });
 
   it("a symlinked twin of a granted file is not writable through the grant", () => {
@@ -588,26 +606,35 @@ describe("194 Phase 1 (C4): scope membership is canonical-path exact", () => {
     const realReceipt = path.join(root, "docs", "real-receipt.md");
     const link = path.resolve(artifact.receiptDoc);
     fs.writeFileSync(realReceipt, "original\n", "utf-8");
-    // The receipt itself IS granted lexically...
-    expect(isPathWithinWriteScope(policy, root, link)).toBe(true);
-    // ...but a symlink standing in for it must not let the guard write its target.
+    // The receipt itself is inside the write domain...
+    expect(isPathWithinWriteDomain(policy, root, link)).toEqual({ allowed: true });
+    // 235 D9: the domain is "project minus codeDeny" — a symlink standing in
+    // for the receipt resolves INSIDE that domain now (docs/ is not code-deny),
+    // so the resolved target is writable too. The exact-deliverable grant no
+    // longer exists; code writes stay the enforced boundary.
     fs.rmSync(link);
     fs.symlinkSync(realReceipt, link);
-    expect(isPathWithinWriteScope(policy, root, link)).toBe(true); // lexical identity
-    expect(isPathWithinWriteScope(policy, root, fs.realpathSync(link))).toBe(false); // resolved target
+    expect(isPathWithinWriteDomain(policy, root, link)).toEqual({ allowed: true }); // lexical identity
+    // The symlink resolves OUTSIDE the lexical root (/var → /private/var on
+    // macOS temp dirs) → the fail-closed outside_root verdict holds, same as
+    // pre-235 (now via the domain rule, not the exact grant).
+    expect(isPathWithinWriteDomainDenied(policy, root, fs.realpathSync(link))).toMatchObject({ allowed: false, reason: "outside_root" });
+    // ...but a source file stays refused (the enforced boundary).
+    expect(isPathWithinWriteDomainDenied(policy, root, path.join(root, "src", "index.ts")));
   });
 
   it("non-scoped modes can never be matched", () => {
-    const ordinary = resolveDesignReviewWritePolicy(makeTestMeta({ designReview: undefined }));
-    expect(isPathWithinWriteScope(ordinary, root, planDoc)).toBe(false);
+    const ordinary = resolveDesignReviewWritePolicy(makeTestMeta({ designReview: undefined }), cfg());
+    expect(isPathWithinWriteDomainDenied(ordinary, root, planDoc));
     const readonlyPolicy = resolveDesignReviewWritePolicy(
       metaFor(
         stateFor({ phase: "paused", pauseReason: "executor-failed", operation: operation("update", UPDATE_OP) }),
         "plan",
       ),
+      cfg(),
     );
     expect(readonlyPolicy.mode).toBe("readonly");
-    expect(isPathWithinWriteScope(readonlyPolicy, root, planDoc)).toBe(false);
+    expect(isPathWithinWriteDomainDenied(readonlyPolicy, root, planDoc));
   });
 });
 
@@ -681,7 +708,7 @@ describe("194 Phase 1 (C4): the pre-dispatch probe reports scope collisions", ()
     // Source code is not a declared deliverable: probing it must not grant it.
     const src = path.join(root, "src", "index.ts");
     expect(findWriteScopeConflicts(config, "plan", root, [src], null)).toEqual([]);
-    expect(isPathWithinWriteScope(resolveDesignReviewWritePolicy(makeTestMeta()), root, src)).toBe(false);
+    expect(isPathWithinWriteDomainDenied(resolveDesignReviewWritePolicy(makeTestMeta(), cfg()), root, src));
   });
 });
 

@@ -532,6 +532,7 @@ edited plan document and ONE standalone update receipt document:
 - \`fixed\` requires actual changes in the plan document AND a plan Phase location in \`### Changes Made\` — do NOT claim "fixed" without them
 - Do NOT add new clarification rounds and do NOT fabricate user confirmation
 - Do NOT modify source code, the requirement document, or any other file
+- You may create scratch files under the allowed outside roots; the plan/receipt paths are your DELIVERABLES, not your only writable files. Source-code directories are refused and evidence of a code write fails the update.
 - If an issue needs a NEW requirement or decision you cannot make alone, set its disposition to \`new-decision\` and STOP for owner review
 - If an issue is provably unfixable in this plan, set its disposition to \`unfixable\` and explain why
 

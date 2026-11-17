@@ -41,6 +41,8 @@ import type {
 } from "../../types";
 import { hasCompleteDesignReviewIdentity } from "./state";
 import { narrowUpdateArtifact } from "./update-artifact";
+import { resolveStageCodeDeny, matchCodeDeny } from "../write-scope/code-deny";
+import { formatWriteRefusal } from "../write-scope/refusal-copy";
 import {
   isHardcodedProtected,
   isPathReadOnly,
@@ -62,8 +64,15 @@ export interface DesignReviewWritePolicy {
   /** Design-review phase at resolution time. */
   phase?: DesignReviewPhase;
   /**
-   * EXACT absolute paths that may be written. Non-empty only in `scoped`
-   * mode; `readonly`/`blocked` always carry an empty list.
+   * 235 D9: deliverable identity for rendering/verification ONLY — never an
+   * enforcement whitelist.
+   */
+  deliverable?: { planDoc: string; reportDoc?: string; receiptDoc?: string };
+  /** 235 D5/D9: project-relative code write-deny prefixes of the CURRENT stage. */
+  codeDeny?: readonly string[];
+  /**
+   * 235 D9: LEGACY field, now purely descriptive — the deliverable paths
+   * (no longer the write domain). `readonly`/`blocked` carry an empty list.
    */
   writable: readonly string[];
   /** Machine-readable explanation when writes are narrowed or refused. */
@@ -81,8 +90,8 @@ export interface DesignReviewWritePolicy {
 const NO_WRITABLE: readonly string[] = Object.freeze([]);
 
 /** Ordinary flow: the design-review loop does not govern this session. */
-function ordinary(): DesignReviewWritePolicy {
-  return { mode: "ordinary", writable: NO_WRITABLE };
+function ordinary(config: PipelineConfig, stage: PipelineStage): DesignReviewWritePolicy {
+  return { mode: "ordinary", writable: NO_WRITABLE, codeDeny: resolveStageCodeDeny(config, stage) };
 }
 
 /**
@@ -98,7 +107,11 @@ function ordinary(): DesignReviewWritePolicy {
  * a review/update operation, or none) release with the artifact guard,
  * matching the 191-compat `classifyDesignReviewFlow` terminal behavior.
  */
-function resolveFinishedRelease(state: DesignReviewState): DesignReviewWritePolicy {
+function resolveFinishedRelease(
+  state: DesignReviewState,
+  config: PipelineConfig,
+  stage: PipelineStage,
+): DesignReviewWritePolicy {
   const operation = state.operation;
   const operationKind = operation?.kind;
 
@@ -109,6 +122,7 @@ function resolveFinishedRelease(state: DesignReviewState): DesignReviewWritePoli
       ...(operationKind !== undefined ? { operationKind } : {}),
       phase: "finished",
       writable: NO_WRITABLE,
+      codeDeny: resolveStageCodeDeny(config, "develop"),
       reason: "design_review_identity_incomplete",
     };
   }
@@ -125,6 +139,7 @@ function resolveFinishedRelease(state: DesignReviewState): DesignReviewWritePoli
         operationKind: operation.kind,
         phase: "finished",
         writable: NO_WRITABLE,
+        codeDeny: resolveStageCodeDeny(config, stage),
         reason: "finished_release_unproven",
       };
     }
@@ -134,6 +149,7 @@ function resolveFinishedRelease(state: DesignReviewState): DesignReviewWritePoli
       operationKind: operation.kind,
       phase: "finished",
       writable: NO_WRITABLE,
+      codeDeny: resolveStageCodeDeny(config, stage),
     };
   }
 
@@ -145,6 +161,7 @@ function resolveFinishedRelease(state: DesignReviewState): DesignReviewWritePoli
     ...(operationKind !== undefined ? { operationKind } : {}),
     phase: "finished",
     writable: NO_WRITABLE,
+    codeDeny: resolveStageCodeDeny(config, stage),
   };
 }
 
@@ -201,22 +218,24 @@ export function isPausedReportEditable(state: DesignReviewState): boolean {
  */
 export function resolveDesignReviewWritePolicy(
   meta: SessionMeta | undefined,
+  config: PipelineConfig,
 ): DesignReviewWritePolicy {
+  const stage: PipelineStage = meta?.currentStage ?? "develop";
   const state = meta?.designReview;
-  if (!state) return ordinary();
+  if (!state) return ordinary(config, stage);
 
   // 194 Phase 3 (C4): `finished` is a CONDITIONAL release, evaluated before
   // the no-operation shortcut so a finished record is never treated as if no
   // loop had ever governed this session.
   if (state.phase === "finished") {
-    return resolveFinishedRelease(state);
+    return resolveFinishedRelease(state, config, stage);
   }
 
   const operation = state.operation;
   // No current operation: nothing is executing under this loop, so the
   // original permission chain governs (the pending-decision read-only window
   // is enforced separately by decision-guard).
-  if (!operation) return ordinary();
+  if (!operation) return ordinary(config, stage);
 
   // Phase is read BEFORE the identity predicate below, which narrows the state
   // type to `never` in its negative branch (DesignReviewState already satisfies
@@ -230,6 +249,7 @@ export function resolveDesignReviewWritePolicy(
       operationKind: operation.kind,
       phase,
       writable: NO_WRITABLE,
+      codeDeny: resolveStageCodeDeny(config, stage),
       reason: "design_review_identity_incomplete",
     };
   }
@@ -248,6 +268,8 @@ export function resolveDesignReviewWritePolicy(
           operationKind: operation.kind,
           phase,
           writable: Object.freeze([path.resolve(report)]),
+          codeDeny: resolveStageCodeDeny(config, stage),
+          deliverable: { planDoc: path.resolve(state.planDoc), reportDoc: path.resolve(report) },
         };
       }
     }
@@ -256,6 +278,7 @@ export function resolveDesignReviewWritePolicy(
       operationKind: operation.kind,
       phase,
       writable: NO_WRITABLE,
+      codeDeny: resolveStageCodeDeny(config, stage),
       reason: state.pauseReason ? `paused:${state.pauseReason}` : "paused",
     };
   }
@@ -269,6 +292,7 @@ export function resolveDesignReviewWritePolicy(
         operationKind: operation.kind,
         phase,
         writable: NO_WRITABLE,
+        codeDeny: resolveStageCodeDeny(config, stage),
         reason: "review_report_path_unbound",
       };
     }
@@ -277,6 +301,8 @@ export function resolveDesignReviewWritePolicy(
       operationKind: operation.kind,
       phase,
       writable: Object.freeze([path.resolve(report)]),
+      codeDeny: resolveStageCodeDeny(config, stage),
+      deliverable: { planDoc: path.resolve(state.planDoc), reportDoc: path.resolve(report) },
     };
   }
 
@@ -295,6 +321,7 @@ export function resolveDesignReviewWritePolicy(
         operationKind: operation.kind,
         phase,
         writable: NO_WRITABLE,
+        codeDeny: resolveStageCodeDeny(config, stage),
         reason: `update_output_unprovable:${output.reason}`,
       };
     }
@@ -305,6 +332,8 @@ export function resolveDesignReviewWritePolicy(
         operationKind: operation.kind,
         phase,
         writable: Object.freeze([path.resolve(state.planDoc)]),
+        codeDeny: resolveStageCodeDeny(config, stage),
+        deliverable: { planDoc: path.resolve(state.planDoc) },
       };
     }
     return {
@@ -312,6 +341,8 @@ export function resolveDesignReviewWritePolicy(
       operationKind: operation.kind,
       phase,
       writable: Object.freeze([path.resolve(state.planDoc), path.resolve(output.receiptDoc)]),
+      codeDeny: resolveStageCodeDeny(config, stage),
+      deliverable: { planDoc: path.resolve(state.planDoc), receiptDoc: path.resolve(output.receiptDoc) },
     };
   }
 
@@ -321,29 +352,45 @@ export function resolveDesignReviewWritePolicy(
     operationKind: operation.kind,
     phase: state.phase,
     writable: NO_WRITABLE,
+    codeDeny: resolveStageCodeDeny(config, stage),
     reason: "handoff_is_plugin_owned",
   };
 }
 
 /**
- * Exact-path membership test for guards.
- *
- * Both the lexical operand and the symlink-resolved target must pass (the
- * caller checks each separately, as 192 issue 4 established); matching is
- * canonical string equality against `policy.writable` — no prefixes, no globs,
- * no directory grants, so a scoped file can never smuggle in its siblings.
+ * 235 D9: the ENFORCED write-domain verdict. One rule: project in-root minus
+ * `codeDeny`. The deliverable identity is NOT enforced here — it is used for
+ * rendering and verification only.
  */
-export function isPathWithinWriteScope(
+export type WriteDomainVerdict =
+  | { allowed: true }
+  | { allowed: false; reason: "not_scoped" | "outside_root" | "code_deny"; hit?: string };
+
+/** The reason discriminant of a refusing verdict (usable outside the union). */
+export type WriteDomainReason = "not_scoped" | "outside_root" | "code_deny";
+
+/**
+ * 235 D9: the ENFORCED predicate — one rule: project in-root minus codeDeny.
+ * - `mode !== "scoped"` ⇒ `not_scoped` (the original stage/protect chain governs;
+ *   a scoped mode with an EMPTY writable list is fail-closed the same way, so
+ *   `handoff_is_plugin_owned` / unbound-report never open the domain).
+ * - `toProjectRelative(...) === null` ⇒ `outside_root` (governed by the
+ *   `allowOutsideRoot` channel, never fail-closed inside the scoped domain).
+ * - `matchCodeDeny(rel, policy.codeDeny)` ⇒ `code_deny` + `hit`.
+ */
+export function isPathWithinWriteDomain(
   policy: DesignReviewWritePolicy,
   projectRoot: string,
   absPath: string,
-): boolean {
-  if (policy.mode !== "scoped") return false;
-  if (policy.writable.length === 0) return false;
+): WriteDomainVerdict {
+  if (policy.mode !== "scoped" || policy.writable.length === 0) {
+    return { allowed: false, reason: "not_scoped" };
+  }
   const rel = toProjectRelative(projectRoot, absPath);
-  if (rel === null) return false; // outside the project root — fail closed
-  const canonical = path.resolve(absPath);
-  return policy.writable.some((candidate) => candidate === canonical);
+  if (rel === null) return { allowed: false, reason: "outside_root" };
+  const hit = matchCodeDeny(rel, policy.codeDeny ?? []);
+  if (hit !== null) return { allowed: false, reason: "code_deny", hit };
+  return { allowed: true };
 }
 
 /** A deliverable the declared scope cannot actually be written under. */
@@ -410,6 +457,13 @@ export function findWriteScopeConflicts(
  * Human/prompt-readable rendering of the scope, shared by the injected prompt
  * and guard messages so the model is never told one thing the guard enforces
  * differently.
+ *
+ * 235 D9 three-part shape for `scoped`: the (enforced) write domain, then the
+ * deliverable identity. The `nothing` prefix stays ONLY for `blocked`,
+ * `readonly` and an empty `scoped` (guard-conflict-report keys its
+ * `empty_write_scope` verdict on `startsWith("nothing")`); the `ordinary`
+ * branches keep their pre-235 copy verbatim because the prompt injects them
+ * into the develop stage directly.
  */
 export function describeWriteScope(policy: DesignReviewWritePolicy): string {
   switch (policy.mode) {
@@ -425,13 +479,57 @@ export function describeWriteScope(policy: DesignReviewWritePolicy): string {
       return `nothing — this run's identity or output binding cannot be proven (${policy.reason ?? "unknown"})`;
     case "readonly":
       return `nothing — the loop is paused waiting for the owner (${policy.reason ?? "paused"})`;
-    case "scoped":
+    case "scoped": {
       if (policy.writable.length === 0) {
         return `nothing — this ${policy.operationKind ?? "design-review"} operation writes no model-owned files${policy.reason ? ` (${policy.reason})` : ""}`;
       }
-      return [
-        `EXACTLY these files (everything else is read-only):`,
-        ...policy.writable.map((p) => `- ${p}`),
-      ].join("\n");
+      const denyList = policy.codeDeny ?? [];
+      const domain = denyList.length > 0
+        ? `the project EXCEPT the code write-deny paths (allowedReadOnlyPaths: ${denyList.join(", ")}) — plus the allowed outside roots for scratch files (protect.allowOutsideRoot)`
+        : "the project — plus the allowed outside roots for scratch files (protect.allowOutsideRoot)";
+      const d = policy.deliverable;
+      const deliverables: string[] = [];
+      if (d) {
+        deliverables.push(`plan ${d.planDoc}`);
+        if (d.reportDoc) deliverables.push(`report ${d.reportDoc}`);
+        if (d.receiptDoc) deliverables.push(`receipt ${d.receiptDoc}`);
+      }
+      const lines = [
+        `this ${policy.operationKind ?? "update"}'s write domain: ${domain}`,
+      ];
+      if (deliverables.length > 0) {
+        lines.push(`deliverables (identity, not a whitelist): ${deliverables.join("; ")}`);
+      }
+      return lines.join("\n");
+    }
   }
+}
+
+/**
+ * 235 D8 (design-review half): a write-domain refusal rendered from the SAME
+ * policy the guard enforces — no second copy source. `describeWriteScope`
+ * supplies the actually-allowed domain; `formatWriteRefusal` supplies the
+ * fixed refusal structure (domain / deny source / hit / throttle / next step).
+ */
+export function describeWriteRefusal(
+  policy: DesignReviewWritePolicy,
+  input: {
+    reason: WriteDomainReason;
+    hit?: string;
+    priorRejections?: number;
+    nextStep: string;
+  },
+): string {
+  const operationKind = policy.operationKind ?? "design-review";
+  const summary = input.reason === "code_deny"
+    ? `FORBIDDEN: '${input.hit ?? "path"}' is in the code write-deny paths of the current ${operationKind} operation.`
+    : `FORBIDDEN: this path is outside the ${operationKind} write domain (mode: ${policy.mode}${policy.reason ? `, reason: ${policy.reason}` : ""}).`;
+  return formatWriteRefusal({
+    summary,
+    allowed: describeWriteScope(policy),
+    deniedSource: input.reason === "code_deny" ? "allowedReadOnlyPaths" : undefined,
+    denied: input.hit ? [input.hit] : undefined,
+    priorRejections: input.priorRejections,
+    nextStep: input.nextStep,
+  });
 }
