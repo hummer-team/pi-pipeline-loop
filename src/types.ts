@@ -865,6 +865,10 @@ export interface SessionMeta {
    * `recordedAt` is written by the dispatch-time reset even when `paths` is
    * empty — its PRESENCE is the proof that the recorder ran for this
    * operation ("no writes" vs "no evidence" must stay distinguishable).
+   *
+   * Default: absent (reset writes `paths: []` + `recordedAt` on every dispatch).
+   * Scope: the current design-review operation only (owner session meta).
+   * Read by: `collectCodeDenyEvidence` (channel ii-a) and `resetScopedWrites`.
    */
   designReviewScopedWrites?: {
     operationId: string;
@@ -1654,6 +1658,11 @@ export type DesignReviewState = {
    * the CURRENT set differs (DR-2-5) the crosscheck is skipped +
    * `code_deny_crosscheck_skipped: code_deny_changed` is audited instead of
    * mixing two sets.
+   *
+   * Default: absent (no update dispatched yet, or `execFn` unavailable at
+   * dispatch — then channel ii-b is unavailable and the audit says so).
+   * Scope: the CURRENT update operation (cleared with the operation).
+   * Read by: `collectCodeDenyEvidence` (channel ii-b) via `auto-verifier.ts`.
    */
   codeDenyBaseline?: { capturedAt: number; paths: string[]; codeDeny: string[] };
 
@@ -2012,6 +2021,12 @@ export interface ProtectConfig {
    * - "protect" (default): a gitignored path is refused for write/edit/bash (pre-235).
    * - "allow": gitignored paths become writable/deletable; `git add`/`commit`
    *   interception is UNCHANGED (that chain never honours this key).
+   *
+   * Effective scope: the MODIFY channels only (`write` / `edit` / `bash`), in
+   * EVERY session role (no child short-circuit).
+   * Read by: `resolveProtectConfig` → `ProtectState.gitignoreModify`, then
+   * `isGitignoreModifyProtected` (the ONE predicate the guard consumes) and
+   * `auditGitignoreModifyAllowed` (throttled grant audit).
    */
   gitignoreModify?: "protect" | "allow";
 
@@ -2100,6 +2115,11 @@ export interface ProtectConfig {
    * - "freeze": pre-235 behaviour (violation_overflow + decision menu).
    * Child sessions ALWAYS behave as "notify" for those two buckets (D7) —
    * the key cannot open a child freeze. `git_policy`/`legacy` are unaffected.
+   *
+   * Effective scope: the two WRITE-DOMAIN buckets only, owner sessions only.
+   * Read by: `resolveBreakerAction` in `core/violation-tracker.ts` (the ONE
+   * decision point — role is checked BEFORE the config read). `/pipeline-auto`
+   * pins it to "notify" via the unattended overlay.
    */
   blockedWriteBreaker?: "notify" | "freeze";
 

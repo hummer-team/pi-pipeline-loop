@@ -130,6 +130,8 @@ Each action is audited. The menu is also available programmatically when no TUI 
 
 Additionally, each stage has a write whitelist controlling which directories can be modified. Stage whitelists cannot override hardcoded protection.
 
+235: the read-only stages (`clarify` / `plan` / `design-review` / `review`) deny CODE directories by default (`allowedReadOnlyPaths`, default `["src/", "scripts/"]`) — any other code directory (e.g. `app/`, `packages/`) stays writable until the project declares it in `pipeline_loop.json`. See guide §3.4.1 for a copyable snippet and the migration notes.
+
 When `protect.ask` is enabled, a 3-choice dialog is shown for protection violations: follow plugin default / allow this edit / allow for session.
 
 ### Destructive Command Interception

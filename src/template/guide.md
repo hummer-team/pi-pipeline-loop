@@ -258,6 +258,13 @@ bun add @earendil-works/pi-pipeline
    - ⚠️ `allow` **不放开** git add/commit 操作
    - ⚠️ `allow` **不影响**硬编码保护路径
 
+**两个 235 新增开关**（细粒度键见 §3.2.2，机制见 §3.2.3）：
+
+| 键 | 默认值 | 生效范围 | 子会话 |
+| --- | --- | --- | --- |
+| `protect.gitignoreModify` | `"protect"` | `write` / `edit` / `bash` 三条修改通道的 gitignore 层；`git add` / `git commit` **永不读取**该键（提交拦截与 `"allow"` 无关） | 无角色短路：对所有会话一致生效 |
+| `protect.blockedWriteBreaker` | `"notify"` | 写域桶（`dynamic_write_scope` / `read_only_path`）满 `DEFAULT_MAX_VIOLATIONS`（3）之后的裁决；`git_policy` / `legacy` 两桶不受本键影响 | **恒 `notify`**：配置无法为 child 开启 `freeze`（见 §3.2.3、§16.2） |
+
 **拦截反馈机制**：
 
 - 拦截返回 `{ block: true, reason: "FORBIDDEN: ..." }`，reason 自动反馈给模型
@@ -325,6 +332,27 @@ bun add @earendil-works/pi-pipeline
 - **`protect.allowOutsideRoot`**（234 新增）：**项目外**允许根的绝对路径列表。未设置/空数组 ⇒ 默认根 `{os.tmpdir() realpath, /tmp, /private/tmp}`；非空 ⇒ **替换**默认根（临时根不再隐含——替换发生时会写一次启动审计 `scratch_roots_replaced` 并发一条一次性通知）。语义：**只有严格子路径**可写（目标 ≠ 根且位于 `根/` 之下）；`chmod`/`chown` 在本通道治理域内（允许根的子路径 / 根本身 / glob 目标（`/tmp/*`））**恒拒**，其余项目外路径维持 234 前行为（不合成 file-arg target，带引号操作数同样进入判定）；`rm`/`mv` 在严格子路径上放行（破坏性判定在 `destructiveCommand` 解析**之前**由本通道处理）。归一化是 symlink-aware 的：解析后落在根外的链接目标一律拒绝；`/tmp/x/../..` 归一为 `/` 后按根外拒绝。**fail fast 口径**：配置项仅在三种情况启动报错 —— 非绝对路径、含 glob 元字符（`*` `?` `[` `{` `}`）、无法 canonicalize（如 ELOOP/EACCES）；**不要求**目录已存在、**不要求**是目录（临时目录稍后创建属正常）。
 - **`protect.blockedWriteBreaker`**（235 D6/D7 新增）：**写域桶**（`dynamic_write_scope` / `read_only_path`）满 `DEFAULT_MAX_VIOLATIONS`（3）之后的裁决。`"notify"`（默认）= 继续计数（计数事实保留：审计仍写 `bucketCount`/`bucketLimit`），写一条**节流**审计 `protect_breaker_notify` + 一行可执行提示，**不冻结**、pipeline 维持 `running`；`"freeze"` = 恢复 235 之前的 `violation_overflow` 冻结 + 决策菜单。**不变量**：① **child 会话恒 `notify`** —— 配置不可开启（`resolveBreakerAction` 先判角色再读配置）；② `git_policy` / `legacy` 两个桶**不受本键影响**，第三次拒绝仍冻结；③ `bash_destructive` 维持既有的"永不冻结"（advisory-only，桶上限是 `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX`）。**与 `confirmOverflow` 的关系**：两者治理的对象完全不同 —— `confirmOverflow` 管的是**确认门**（Confirm 拒绝次数 `maxConfirmRejections` 溢出）的行为，**不是** violation 桶；`blockedWriteBreaker` 只管 violation 桶满额后的冻结/通知。`/pipeline-auto` 的 `unattended`（默认 true）会把本键钉在 `"notify"`（无人可裁决决策菜单）。
 - `audit.autoDecisions`：**只控制** `pipeline_auto_decision` 一个事件（受控白名单）；生命周期/安全类审计事件恒写。缺省 `true`。
+
+#### 3.2.3 保护反馈不中断（235）
+
+本节是**配置视角**的摘要；机制细节（`resolveBreakerAction` 的单一判定点、逃逸与节流审计字段、`confirmOverflow` 的区分）以 §16.2 / §16.3 为准，此处不复述。
+
+**写域桶 = `notify`**：`dynamic_write_scope`（design-review 写域拒绝）与 `read_only_path`（stage 只读 / 白名单拒绝）两个桶满 `DEFAULT_MAX_VIOLATIONS`（3）后**默认不冻结**——计数继续（审计仍写 `bucketCount`/`bucketLimit`），插件写一条节流审计 `protect_breaker_notify` + 一行可执行提示，pipeline 维持 `running`，模型改道即可纠偏。`protect.blockedWriteBreaker: "freeze"` 可显式恢复 235 之前的冻结。
+
+**`violation_overflow` 仍保留给 `git_policy`**：`git_policy`（受保护阶段的 git 写命令）与 `legacy`（无 `guardSource` 的历史条目）两桶不受 `blockedWriteBreaker` 影响，第三次拒绝照旧冻结 + 决策菜单；`bash_destructive` 维持既有"永不冻结"（advisory-only，桶上限 `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX`）。
+
+**子会话恒 `notify`**：child 会话对这两个写域桶**永远** `notify`——`resolveBreakerAction` 先判角色再读配置，所以该键无法为 child 打开冻结（D7）。child 第三次命中后 `flowState` 仍为 `running`，每次调用照常拿到 `{block, reason}` 并可改道。
+
+**拒绝文案的三段式**：写域拒绝的 `FORBIDDEN` 文案由同一渲染器（`formatWriteRefusal`）产出固定的三段结构，模型读到的就是 guard 实际执行的判据——
+
+1. **首行 `summary`**：`FORBIDDEN: '<path>' ...` 说明拒绝事实与所在 stage / operation；
+2. **`Allowed now:`**：当前**真实**可写域（`describeWriteScope`，与 guard 同源）。`scoped` 下它自身再分三段：① 写域「项目内除代码目录（`allowedReadOnlyPaths`）外放行」② 交付物身份（`deliverables (identity, not a whitelist)`）③ `paused(no-change)` 自愈窗口的下一步句（见 §3.4.2）；
+3. **`Denied by <键名>: <命中项>` + 节流行 + `Next step:`**：命中来源（如 `allowedReadOnlyPaths`）、同桶重复次数提示（"change the target"——**不再**承诺熔断，因为写域桶已 `notify`）、以及一条可执行的下一步。
+
+**`warnReadOnlyWriteIntersection` / 配置冲突的两条澄清（235 DR-3-2）**：
+
+- 只读阶段的 `allowedWritePaths: ["**"]` + 非空 `allowedReadOnlyPaths: [...]` 是**设计内形态**（D5 的窄化由禁写集表达，不是冲突），**不再**产生 `readonly_write_intersection_warning`、也不写 `readOnlyIntersectionWarned`；只有"**窄**写白名单 ∧ 与读集重叠"才是真冲突（该分支的既有告警用例保持不变）。
+- 配置冲突报告里的后果陈述已改为 **D6 事实**：写域桶 `notify`（pipeline 继续 `running`）、`git_policy` / `legacy` 仍触发 `violation_overflow` 冻结、显式 `protect.blockedWriteBreaker: "freeze"` 可恢复写域桶的冻结。报告**不会**再教人"删掉代码目录禁写集"来消警。
 
 ### 3.3 Stage 级写白名单（allowedWritePaths）
 
@@ -469,6 +497,28 @@ bun add @earendil-works/pi-pipeline
 - **`_Develop_Commit.md` 属框架契约交付物，已被判定层豁免**：develop/fix 阶段写入 `docs/design/{reqBase}_Develop_Commit.md`（201 命名 v2；历史 `*_plan_commit.md` 旧名同样豁免）时，判定层自动跳过只读拦截（审计事件 `readonly_exempt_applied`），无需手动配置白名单
 
 **优先级**：只读优先于写白名单（F8 设计）——当路径同时命中 `allowedWritePaths` 和 `allowedReadOnlyPaths` 时，只读拦截生效（豁免路径除外）。
+
+#### 3.4.2 design-review 写域（235）
+
+design-review 的 update / review 子代理工作时，写权限由**一套规则**决定，而不是"可写文件清单"。四个输入，缺一不可：
+
+| 输入 | 回答的问题 | 默认 |
+| --- | --- | --- |
+| 阶段只读语义（`phase` + `mode`） | "此刻有没有写权限"——`scoped` 有、`paused` 的决策锚窗口与 `blocked` 无（fail-closed） | 按 lifecycle 判定，不可配置 |
+| 代码目录 `allowedReadOnlyPaths` | "项目内哪些目录恒定禁写"——命中即 `code_deny` | `["src/", "scripts/"]`（D5） |
+| `protect.allowOutsideRoot` | "项目外的 scratch 文件写在哪"——只有允许根的**严格子路径**可写 | `{os.tmpdir() realpath, /tmp, /private/tmp}` |
+| `protect.gitignoreModify` | "gitignored 路径能不能改"——不影响提交拦截 | `"protect"` |
+
+**一条规则**：`scoped` 模式下，**项目内非代码目录**的任意路径可写；代码目录（`allowedReadOnlyPaths`）恒拒（`code_deny`）；项目外目标由 `protect.allowOutsideRoot` 另行治理，**不在 scoped 内 fail-closed**；gitignored 路径的修改权由 `protect.gitignoreModify` 决定（`git add`/`commit` 拦截不因此放开）。
+
+**交付物身份：只判定、不拦截**。plan / review 报告 / update 回执三个路径是**身份（identity）**，不是白名单：提示词会以 `deliverables (identity, not a whitelist)` 渲染它们，验证层用它核对"改动是否落在该轮的交付物上"；但**写域判定不再以"是否等于交付物"为依据**——写入未列出的非代码目录路径不会因为"不是交付物"而被拦。反过来，交付物本身若落在保护面内（`preflightUpdateScope` 按 `plan` 阶段的 protect 链与只读集预检），派发前就会以 `update_scope_conflict` 拦下并明确报**交付物身份冲突**，而不是等执行体写到一半才发现。
+
+**paused 的两个豁口**（其余 paused 一律 `readonly`、可写域为 `nothing`）：
+
+1. **review 报告豁口**：非决策锚的 paused（`pauseReason` 不是 `decision-pending` / `new-decision`）且当前 operation 是 `review` 时，该轮的 `reportDoc` 保持可写——执行体要能把报告落盘。决策锚窗口**不**开（人要读的正是决策所哈希的内容）。
+2. **`no-change` 的 update 豁口**（235 D2 自愈）：`phase === "paused"` ∧ operation 为 `update` ∧ `pauseReason === "no-change"` 时，写域**与 update 运行时完全相同**（plan + 该轮回执），并额外渲染一句"把修订 persist 下来，下一次 settle 会重新验证同一 operation"。`drift` / `update-invalid` / `executor-failed` / `unknown-dispatch` 等**不**开豁口——那些原因意味着循环读到的内容不可信，放宽会让修订掩盖真实故障。
+
+**判定与证据的分工**：写域判定（上式）只回答"能不能写"；"评审期是否夹带了业务代码"由机械证据兜住（D10 三证据链：放行记账 + dispatch 期 git-status 基线 + 交付物绑定），命中即 update `invalid`。`scope_violation` 仍是硬失败，不受本小节的放宽影响。
 
 ### 3.5 候选文档目录（docs.stageDirs）
 
@@ -2070,6 +2120,31 @@ FAIL → plan 修正的回执**不再内嵌 plan 正文**：插件派生独立�
 | 旧 run 的迟到 terminal | 与当前 identity 不匹配 → 当前记录零触碰                                                                                                                                                                                                      | `late_event_ignored`             |
 | 子会话绑定旧 run       | `child-stale` 拒绝，零写入（身份一经更早 run 冻结）                                                                                                                                                                                          | `identity_frozen_by_earlier_run` |
 | 同 visit 失败预算      | 执行器连续失败预算由 `DEFAULT_EXECUTOR_FAILURE_BUDGET`（默认 3）管控，与返工预算 `maxLoopCycles`（默认 5）解耦；继承 `consecutiveFailures`，达到执行器预算上限后新 run 拒绝 `budget_exhausted_same_visit`；completed terminal **不**重置预算 | —                                |
+
+#### 18.4.1 Tuning `spawnWaitTimeoutMs` for design-review updates
+
+`spawnWaitTimeoutMs` 现在**同时**是两个界（同一个键，两个消费者）：
+
+- **G5/G7 的确认门等待界**：确认弹窗在子代理仍 live 时的后置等待上限；
+- **235 的操作终态闸门界**：`resolveOperationLiveness` 对 `executor_run` / `dispatch_state` / `probe_unknown` 三种依据统一施加的逃逸界。
+
+**默认值与现场事实**：默认 `120000`（`src/constants.ts:125` 的 `DEFAULT_SPAWN_WAIT_TIMEOUT_MS`）。但现场同型 update 实测约 **239s**（需求 `docs/design/235_Bug.md:248` 的时间线：15:19:24 派发 → 15:23:23 子代理完成）。因此一个"慢但合法"的 update 会先越过 120s 界：
+
+1. 触发**一次** `design_review_operation_liveness_escape`（含 `basis` / `elapsedMs` / `timeoutMs`，按 `operationId + basis + anchor` 节流，同一 operation 只逃逸一次）；
+2. 闸门降级后照常消费 → 仍读不到 plan 字节 → `paused(no-change)`；
+3. **自愈口**（§3.4.2 第二个豁口）随即打开写域，下一次 settle 重新验证同一 operation 并正常收敛。
+
+结论：**不会死锁**，代价是多一次暂停。要消掉这次多余暂停，就得把界抬到现场时长之上。
+
+**建议**：把 `spawnWaitTimeoutMs` 设为该工程 update **观察时长的 1.5–2 倍**，并在 `pipeline_loop.json` 里**显式写明**（不要依赖默认值）。以 239s 为例 ⇒ `300000`–`500000`：
+
+```jsonc
+{
+  "spawnWaitTimeoutMs": 300000   // 120s 默认 < 现场 239s 的 update；取 1.25–2× 观察值
+}
+```
+
+**注意 `probe_live` 通道的上限是该值的 2 倍**（`2 × spawnWaitTimeoutMs`）：`probe_live` 每次都重采**新鲜**证据，因此拿到更宽的界，但**仍然有界**——`probeAgentState` 没有 TTL，陈旧的注册记录不得成为永久 defer 理由。抬高本键会同比抬高这条通道的上限，但不会取消它。
 
 ---
 
