@@ -72,6 +72,8 @@ import {
 import { prepareUpdateDispatch } from "./update-preparation";
 import { decideDesignReviewRoute } from "./decision-policy";
 import { isPausedReportEditable } from "./write-policy";
+import { designReviewOperationIsLive } from "./operation-liveness";
+import { auditOperationLiveDefer, auditOperationLivenessEscape } from "./liveness-audit";
 import {
   applyHumanDecisionChoice,
   beginHumanDecisionMenu,
@@ -667,6 +669,33 @@ async function handleReviewRunning(
   drState: DesignReviewState,
   trigger: string,
 ): Promise<CoordinatorResult> {
+  // 235 D1: a LIVE bound operation is in-flight work — defer the consumption
+  // instead of verifying a report the executor may still be writing. The
+  // terminal writeback + owner wake re-drive this handler. Never changes
+  // `phase`, never writes `paused`, never increments round (D1's success
+  // signal is "no more paused:no-change while the executor runs").
+  const liveness = designReviewOperationIsLive(meta, ctx.config);
+  if (liveness.live) {
+    await auditOperationLiveDefer({
+      pipelineId: meta.pipelineId,
+      stage: meta.currentStage,
+      round: drState.round,
+      action: "consume_deferred",
+      trigger,
+      operationId: drState.operation?.operationId ?? "-",
+    }, liveness);
+    return { status: "handled", action: "pending", reason: "design_review_operation_live" };
+  }
+  if (liveness.escapedByTimeout) {
+    await auditOperationLivenessEscape({
+      pipelineId: meta.pipelineId,
+      stage: meta.currentStage,
+      round: drState.round,
+      action: "consume_escaped",
+      trigger,
+      operationId: drState.operation?.operationId ?? "-",
+    }, liveness);
+  }
   // Obtain the trusted outcome through the SHARED verification service.
   let outcome = ctx.verificationResult?.designReviewOutcome;
   if (!outcome) {
@@ -2635,6 +2664,33 @@ async function handleUpdateRunning(
   drState: DesignReviewState,
   trigger: string,
 ): Promise<CoordinatorResult> {
+  // 235 D1: same gate as handleReviewRunning — a LIVE bound operation is
+  // in-flight work; consuming it now would judge plan bytes the executor has
+  // not written yet (the false no-change deadlock). Defer; the terminal
+  // writeback + owner wake re-drive. Never changes phase / writes paused /
+  // increments round.
+  const liveness = designReviewOperationIsLive(meta, ctx.config);
+  if (liveness.live) {
+    await auditOperationLiveDefer({
+      pipelineId: meta.pipelineId,
+      stage: meta.currentStage,
+      round: drState.round,
+      action: "consume_deferred",
+      trigger,
+      operationId: drState.operation?.operationId ?? "-",
+    }, liveness);
+    return { status: "handled", action: "pending", reason: "design_review_operation_live" };
+  }
+  if (liveness.escapedByTimeout) {
+    await auditOperationLivenessEscape({
+      pipelineId: meta.pipelineId,
+      stage: meta.currentStage,
+      round: drState.round,
+      action: "consume_escaped",
+      trigger,
+      operationId: drState.operation?.operationId ?? "-",
+    }, liveness);
+  }
   // 192 Phase 3 (F05): ALL triggers are consumed through the shared
   // verification outcome — advance/verify/handoff must not fall back to the
   // ordinary plan-confirm/auto-advance branches for an authorized update.

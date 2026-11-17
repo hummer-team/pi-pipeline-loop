@@ -41,7 +41,7 @@ import {
 } from "../../core/design-review/develop-transition";
 import { applyHumanDecisionChoice, clearAllHumanDecisionMenus } from "../../core/design-review/human-decision";
 import type { DesignReviewApprovalBasis } from "../../core/design-review/decision-types";
-import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
 
 const PIPE = "pipe-test-001";
 const OWNER = "/x/owner-session.json";
@@ -174,9 +174,16 @@ describe("193 Phase 2: develop approval authorization bases", () => {
     return { reviewOpId: session.getMeta()!.designReview!.operation!.operationId, planHash };
   }
 
-  function writeReport(reviewOpId: string, planHash: string, verdict: "PASS" | "FAIL"): string {
+  function writeReport(
+    session: ReturnType<typeof makeStrictSession>,
+    reviewOpId: string,
+    planHash: string,
+    verdict: "PASS" | "FAIL",
+  ): string {
     const reportDoc = deriveReportPath(planDoc, 1);
     fs.writeFileSync(reportDoc, report({ planDoc, operationId: reviewOpId, inputHash: planHash, verdict }), "utf-8");
+    // 235 D1: "the report arrived" implies the executor reported its terminal.
+    writebackDesignReviewTerminal(session, reviewOpId);
     return reportDoc;
   }
 
@@ -187,7 +194,7 @@ describe("193 Phase 2: develop approval authorization bases", () => {
     choice: "Revise Plan" | "Proceed to Develop",
   ): Promise<{ reviewOpId: string; planHash: string; reportDoc: string }> {
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    const reportDoc = writeReport(reviewOpId, planHash, "FAIL");
+    const reportDoc = writeReport(session, reviewOpId, planHash, "FAIL");
     ctx.actor = { isChild: false, sessionFile: OWNER };
     ctx.ui!.select = async () => choice;
     return { reviewOpId, planHash, reportDoc };
@@ -197,7 +204,7 @@ describe("193 Phase 2: develop approval authorization bases", () => {
     const spawnLog: SpawnRec[] = [];
     const { ctx, session } = makeCtx(makeMeta(), spawnLog);
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash, "PASS");
+    writeReport(session, reviewOpId, planHash, "PASS");
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "advanced").toBe(true);
@@ -337,7 +344,7 @@ describe("193 Phase 2: develop approval authorization bases", () => {
     const spawnLog: SpawnRec[] = [];
     const { ctx, session } = makeCtx(makeMeta(), spawnLog);
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash, "FAIL");
+    writeReport(session, reviewOpId, planHash, "FAIL");
     const r1 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(reasonOf(r1)).toBe("decision_pending");
 

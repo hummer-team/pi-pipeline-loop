@@ -259,6 +259,44 @@ describe("218 P0 spawn-ledger: three-source writes and boundaries", () => {
     expect(sweeps).toHaveLength(2);
     expect(sweeps.some((l) => l.includes("kept=2") && l.includes("cleared=1") && l.includes("total=3"))).toBe(true);
     expect(sweeps.some((l) => l.includes("kept=1") && l.includes("cleared=1") && l.includes("total=2"))).toBe(true);
+    // 235 D3: the sweep names WHO it cleared and WHY (`stage:agentId:reason`),
+    // so a mistaken sweep is locatable instead of inferred from a bare count.
+    const firstSweep = sweeps.find((l) => l.includes("kept=2"))!;
+    expect(firstSweep).toContain("clearedStages=review:settled-1:settled");
+    const secondSweep = sweeps.find((l) => l.includes("kept=1"))!;
+    expect(secondSweep).toContain("clearedStages=fix:ghost-1:ttl");
+    // A sweep that cleared nothing still reports the (empty) field, so the
+    // reader never has to distinguish "absent" from "none".
+    expect(sweeps.every((l) => l.includes("clearedStages="))).toBe(true);
+  });
+
+  it("case 5f: clearedStages is stage-sorted and `-` stands in for a missing agentId", async () => {
+    // 235 D3 (task 5): shape/ordering contract only — no judgement change.
+    const config = makeTwinConfig();
+    const meta = makeTestMeta({ currentStage: "develop", pipelineId: "pipe-ledger-cleared-stages" });
+    setSpawnLedgerConfig(config);
+    setSpawnLedgerSession(sessionFor(meta) as never);
+    const seeded = Date.now();
+    meta.activeSpawns = {
+      review: { agentName: "twin-agent", agentId: "review-1", startedAt: seeded },
+      clarify: { agentName: "twin-agent", agentId: "clarify-1", startedAt: seeded },
+      // No agentId ⇒ the probe is "unknown" ⇒ age-bounded only. Seeding it
+      // past the TTL exercises the `-` placeholder on the TTL path.
+      plan: { agentName: "twin-agent", startedAt: seeded - ACTIVE_SPAWN_TTL_MS - 1 } as never,
+    } as never;
+    (globalThis as Record<symbol, unknown>)[MANAGER_SYMBOL] = {
+      getRecord: () => ({ status: "completed" }),
+      hasRunning: () => false,
+    };
+
+    reconcileActiveSpawns(seeded + 1);
+    await flush();
+    const sweep = auditText("pipe-ledger-cleared-stages")
+      .split("\n")
+      .find((l) => l.includes("spawn_ledger_reconciled"))!;
+    expect(sweep).toContain(
+      "clearedStages=clarify:clarify-1:settled,plan:-:ttl,review:review-1:settled",
+    );
   });
 
   // ── 218 review #3: synthetic placeholder ids are replaceable ─────────────

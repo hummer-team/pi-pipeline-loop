@@ -25,7 +25,7 @@ import { __resetSharedStateDir } from "../../core/session-state";
 import { computeHash, deriveReportPath, classifyDesignReviewFlow, createInitialState } from "../../core/design-review/state";
 import { markSubagentsReady, __resetSubagentsReady } from "../../utils/subagent-availability";
 import { initAuditLog, __resetAuditDirPath } from "../../utils/auditLog";
-import { makeTestConfig, makeTestMeta, writeStandaloneUpdateDeliverables, deployDispatchAssets } from "../helpers";
+import { makeTestConfig, makeTestMeta, writeStandaloneUpdateDeliverables, deployDispatchAssets, writebackDesignReviewTerminal } from "../helpers";
 
 // ─── harness ─────────────────────────────────────────────────────────────────
 
@@ -312,16 +312,26 @@ function writeReport(h: Harness, verdict: "PASS" | "FAIL", issues: string[] = []
     "",
   ];
   fs.writeFileSync(deriveReportPath(st.planDoc, st.round), lines.join("\n"), "utf-8");
+  // 235 D1: "the report arrived" implies the executor reported its TERMINAL.
+  // Replay the production writeback (design-review receipt + executor run) so
+  // the operation-liveness gate releases the consumption exactly like
+  // production does (a still-`running` run must defer — that is the whole
+  // point of the gate).
+  writebackDesignReviewTerminal(h.session, op.operationId, op.agentId);
 }
 
 function writePlanUpdate(h: Harness) {
   // 194 Phase 1: the update writes a revised plan body PLUS its standalone
   // receipt; the plan keeps no `## Design Review Update` protocol section.
+  const op = stateOf(h).operation;
   writeStandaloneUpdateDeliverables({
     planDoc: h.planDoc,
     state: stateOf(h),
     pipelineId: h.session.getMeta()!.pipelineId ?? "unknown",
   });
+  // 235 D1: the revision landing IS the update executor's terminal — replay
+  // the production writeback so the gate releases the consumption.
+  if (op) writebackDesignReviewTerminal(h.session, op.operationId, op.agentId);
 }
 
 // ─── tests ───────────────────────────────────────────────────────────────────

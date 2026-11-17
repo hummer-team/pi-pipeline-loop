@@ -43,7 +43,7 @@ import { DESIGN_REVIEW_PENDING_RESUME_INSTRUCTION } from "../../core/design-revi
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
 import { __resetMemoryThrottle } from "../../utils/audit-throttle";
 import type { DesignReviewActorInput, DesignReviewInteractionSource } from "../../core/design-review/decision-types";
-import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
 
 const PIPE = "pipe-212-incident";
 const OWNER = "/x/owner-session.json";
@@ -206,6 +206,9 @@ describe("212 Phase 3 integration: the incident recovery chain end to end (publi
         }),
         "utf-8",
       );
+      // 235 D1: the report writing IS the review executor's terminal — replay
+      // the production writeback so the liveness gate releases the consumption.
+      writebackDesignReviewTerminal(session, st.operation!.operationId, st.operation!.agentId);
     }
 
     // ── Step 1: the CHILD settles ⇒ pending created on the owner, menu denied
@@ -380,6 +383,8 @@ describe("212 Phase 3 integration: the incident recovery chain end to end (publi
       }),
       "utf-8",
     );
+    // 235 D1: the report writing IS the review executor's terminal.
+    writebackDesignReviewTerminal(session, reviewOp.operationId, reviewOp.agentId);
     const createdSettle = await coordinateDesignReview(childCtx, session.getMeta()!, "settle");
     expect(reasonOf(createdSettle)).toBe("decision_pending");
     const createdDecision = session.getMeta()!.designReview!.decision!;

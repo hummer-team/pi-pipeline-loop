@@ -78,6 +78,8 @@ import { consumeDesignReviewResult } from "./design-review/entry-result";
 import { createDesignReviewRuntimeContext } from "./design-review/runtime-context";
 // 192 Phase 3: flow classification for the shared verification wiring (K02)
 import { classifyDesignReviewFlow } from "./design-review/state";
+import { designReviewOperationIsLive } from "./design-review/operation-liveness";
+import { auditOperationLiveDefer, auditOperationLivenessEscape } from "./design-review/liveness-audit";
 // 194 Phase 3 (task 3): trusted wake-source gate + visible C5 waiting state
 import { verifyOwnerWakeTurn, recordAwaitingOwnerConsumption } from "./stage-executor/turn-source";
 // 194 Phase 3 (task 7): closed-loop executor ownership gate for the 189 bypass
@@ -632,6 +634,39 @@ export function createAgentSettled(
             pi: ctx.pi,
           });
           const runningPhase = drFlow.state?.phase === "review_running" || drFlow.state?.phase === "update_running";
+          // 235 D1: do NOT consume a running phase while the bound operation is
+          // still live — the executor may be mid-write, so a plan-byte check
+          // would produce a FALSE `no-change` pause. The terminal writeback +
+          // owner wake drive the real consumption.
+          if (runningPhase) {
+            const liveness = designReviewOperationIsLive(freshMeta, config);
+            if (liveness.live) {
+              await auditOperationLiveDefer({
+                pipelineId: freshMeta.pipelineId,
+                stage: freshMeta.currentStage,
+                round: drFlow.state?.round,
+                operationId: drFlow.state?.operation?.operationId ?? "-",
+                trigger: "settle",
+              }, liveness);
+              return; // terminal writeback + owner wake re-drive the settle
+            }
+            if (liveness.escapedByTimeout) {
+              // 235 DR-1-2 / DR-2-2: NEVER silent — a stale live fact must be
+              // visible with the basis that produced it (`executor_run`
+              // included), so a lost terminal writeback is diagnosable instead
+              // of hanging forever.
+              await auditOperationLivenessEscape({
+                pipelineId: freshMeta.pipelineId,
+                stage: freshMeta.currentStage,
+                round: drFlow.state?.round,
+                operationId: drFlow.state?.operation?.operationId ?? "-",
+                trigger: "settle",
+              }, liveness);
+              // The escape only RELEASES the deferral: this settle proceeds to
+              // runVerification normally; a `no-change` verdict then hands
+              // over to the Phase 5 self-heal branch (B half).
+            }
+          }
           let vrForCoordinator: Awaited<ReturnType<typeof runVerification>> | undefined;
           if (runningPhase) {
             // Hook-level shared verification: agent-settled → runVerification

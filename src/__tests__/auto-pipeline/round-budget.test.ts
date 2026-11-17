@@ -16,6 +16,7 @@ import { join } from "node:path";
 import type { PipelineConfig, SessionMeta } from "../../types";
 import { makeTestConfig, makeTestMeta, reviewReportContent, boundReviewOperation } from "../helpers";
 import { matchCommitExpectation } from "../../core/session-state";
+import { writebackDesignReviewResult } from "../../core/design-review/dispatch";
 import { computeHash, createInitialState } from "../../core/design-review/state";
 import type { CoordinatorContext } from "../../core/design-review/coordinator";
 import { coordinateDesignReview } from "../../core/design-review/coordinator";
@@ -237,7 +238,10 @@ describe("round-budget — B2 end-to-end (coordinator)", () => {
     const runningMeta = ctx.session.getMeta()!;
     const runningOp = runningMeta.designReview?.operation;
     await writePassReport({ operationId: runningOp?.operationId, round: runningMeta.designReview?.round });
-    const consumed = await coordinateDesignReview(ctx, runningMeta, "settle");
+    // 235 D1: consumption happens AFTER the terminal writeback — replay it.
+    writebackDesignReviewResult(ctx.session, runningOp!.operationId, runningOp!.agentId, "completed", "trusted_id");
+    const consumedMeta = ctx.session.getMeta()!;
+    const consumed = await coordinateDesignReview(ctx, consumedMeta, "settle");
     expect(consumed.status === "handled" && consumed.action === "advanced").toBe(true);
     expect(ctx.session.getMeta()!.autoJob?.designReviewRounds).toBe(1);
     expect(ctx.session.getMeta()!.autoJob?.lastCountedDesignReviewRound).toBe(1);

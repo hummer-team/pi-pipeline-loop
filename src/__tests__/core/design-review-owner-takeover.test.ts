@@ -56,7 +56,7 @@ import type {
   HumanDecisionRecordBase,
 } from "../../core/design-review/decision-types";
 import type { DesignReviewState } from "../../types";
-import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
 
 const PIPE = "pipe-213-tk";
 const GONE = "/x/gone-child-session.json";
@@ -538,6 +538,8 @@ describe("213 P1: presenter takeover wiring on the resume channel (five-step aud
       // 2. FAIL report on disk.
       const reportDoc = deriveReportPath(planDoc, 1);
       fs.writeFileSync(reportDoc, report({ planDoc, operationId: reviewOpId, inputHash: planHash, verdict: "FAIL" }), "utf-8");
+      // 235 D1: the report writing IS the review executor's terminal.
+      writebackDesignReviewTerminal(session, reviewOpId, running.operation!.agentId);
       // 3. the GONE session settles: creation binds decision owner = GONE; the
       //    presenter refuses a menu (no select) and the decision stays pending.
       const settleCtx = mkCtx({ actor: { isChild: false, sessionFile: GONE } });
@@ -812,6 +814,8 @@ describe("213 P1: presenter takeover wiring on the resume channel (five-step aud
     const planHash = computeHash(fs.readFileSync(planDoc, "utf-8"));
     const reportDoc = deriveReportPath(planDoc, 1);
     fs.writeFileSync(reportDoc, report({ planDoc, operationId: running.operation!.operationId, inputHash: planHash, verdict: "FAIL" }), "utf-8");
+    // 235 D1: the report writing IS the review executor's terminal.
+    writebackDesignReviewTerminal(h.session, running.operation!.operationId, running.operation!.agentId);
     const orphanCtx = h.mkCtx({ actor: { isChild: false } });
     const created = await coordinateDesignReview(orphanCtx, h.session.getMeta()!, "settle");
     expect(created.status === "handled" && created.action === "pending").toBe(true);

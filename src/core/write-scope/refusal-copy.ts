@@ -90,3 +90,35 @@ export function formatStageWriteDomain(input: StageWriteDomainInput): string {
   }
   return `only ${input.allowedWritePaths.join(", ")}`;
 }
+
+// ─── 235 Phase 4/5: pending-reason next-step copy (DR-3-4 / D8) ──────────────
+
+/**
+ * 235 Phase 5 (D2/R3-1): the ONE "persist the revision" sentence. Both the
+ * pending-reason lookup (`formatPendingMessage`) and the write-domain scoped
+ * copy (`describeWriteScope` in design-review/write-policy.ts) render THIS
+ * constant — one string, two channels (I1).
+ */
+export const PAUSED_NO_CHANGE_NEXT_STEP =
+  "the last update left the plan unchanged — persist the revision (and its receipt) now; the next settle re-verifies the same operation";
+
+/**
+ * 235 DR-3-4 / D8: the ONE next-step copy per pending reason (tool result
+ * channel). `reason` stays a machine token (audits and `reasonText` consumers
+ * rely on it verbatim); the MESSAGE is what the model reads.
+ */
+export const PENDING_NEXT_STEP: Readonly<Record<string, string>> = Object.freeze({
+  design_review_operation_live:
+    "The update/review executor is still live — end your turn; verification runs automatically on its terminal writeback. Nothing is required from you now.",
+  "no-change":
+    "The last update left the plan unchanged. Its write domain is open — persist the revision (and its receipt) now; the next settle re-verifies the same operation.",
+  "paused:no_actual_change": PAUSED_NO_CHANGE_NEXT_STEP,
+});
+
+/**
+ * 235 DR-3-4: render the pending message from the lookup table, falling back
+ * to the raw reason when the token is unknown (never worse than pre-235).
+ */
+export function formatPendingMessage(reason: string, fallback: string): string {
+  return PENDING_NEXT_STEP[reason] ?? fallback;
+}

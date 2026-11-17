@@ -20,6 +20,7 @@ import { detectSessionRole } from "../session-role";
 import { detectPendingConfirmGate } from "../stage-advancer";
 import { scanActiveSpawnEvidence } from "../../utils/spawn-evidence";
 import { resolveAgentMention, deliverOwnerMessage } from "../../utils/subagent-rpc";
+import { designReviewOperationIsLive } from "../design-review/operation-liveness";
 import { safeWriteAuditLog } from "../../utils/auditLog";
 import { stopAutoDocOnHardFailure } from "./stop-policy";
 import { readStateForActiveLock } from "./config-overlay";
@@ -130,6 +131,16 @@ async function isTurnIdle(config: PipelineConfig, meta: SessionMeta): Promise<bo
   const expectedAgent = resolveAgentMention(config, meta.currentStage) ?? "";
   if (expectedAgent && scanActiveSpawnEvidence(meta.activeSpawns, expectedAgent) !== null) return false;
   if (await detectPendingConfirmGate(config, meta)) return false;
+  // 235 D1: a LIVE design-review operation is in-flight work, not an ASK.
+  // `isTurnIdle` is the async layer that already owns config + I/O; the pure
+  // `shouldReprompt({ meta, before, now })` keeps its signature and stays
+  // pure (it has no config to resolve the timeout with). Counting a running
+  // executor toward CONFIRM_GATE_REASK_MAX would make the D1 defer burn the
+  // re-prompt budget — the same "in-flight work is not silence" rule the
+  // pending_spawn exclusion above already implements. The bounded escape
+  // (`escapedByTimeout → live:false`) closes this exclusion automatically, so
+  // no "escaped but still excluded" loop exists.
+  if (designReviewOperationIsLive(meta, config).live) return false;
   return true;
 }
 

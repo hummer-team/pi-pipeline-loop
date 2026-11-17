@@ -63,7 +63,7 @@ import { createPipelineResumeCommand } from "../../commands/pipeline-resume";
 import { createSessionStarter } from "../../core/session-starter";
 import { markSubagentsReady, __resetSubagentsReady } from "../../utils/subagent-availability";
 import { initAuditLog, __resetAuditDirPath } from "../../utils/auditLog";
-import { makeTestConfig, makeTestMeta, writeStandaloneUpdateDeliverables, deployDispatchAssets } from "../helpers";
+import { makeTestConfig, makeTestMeta, writeStandaloneUpdateDeliverables, deployDispatchAssets, writebackDesignReviewTerminal } from "../helpers";
 
 const PIPE = "pipe-decision-1";
 
@@ -335,22 +335,35 @@ function writeReport(
     lines.push("## Plan Revision Decision", "", `**action**: ${smartDecision.action}`, `**reason**: ${smartDecision.reason}`, "");
   }
   fs.writeFileSync(deriveReportPath(st.planDoc, st.round), lines.join("\n"), "utf-8");
+  // 235 D1: "the report arrived" implies the executor reported its TERMINAL —
+  // replay the production writeback so the operation-liveness gate releases
+  // the consumption (a still-`running` run must defer, in production too).
+  writebackDesignReviewTerminal(h.session, op.operationId, op.agentId);
 }
 
 function writeGarbageReport(h: Harness) {
   const st = stateOf(h);
+  const op = st.operation;
   fs.writeFileSync(deriveReportPath(st.planDoc, st.round), "not a contract report\n", "utf-8");
+  // 235 D1: the (invalid) report still means the executor reported its
+  // terminal — replay the writeback so the gate releases the consumption and
+  // the invalid-report budget path is reached.
+  if (op) writebackDesignReviewTerminal(h.session, op.operationId, op.agentId);
 }
 
 function writePlanUpdate(h: Harness) {
   // 194 Phase 1: the update writes a revised plan body PLUS its standalone
   // receipt; the plan keeps no `## Design Review Update` protocol section.
   const meta = h.session.getMeta()!;
+  const op = meta.designReview?.operation;
   writeStandaloneUpdateDeliverables({
     planDoc: h.planDoc,
     state: meta.designReview!,
     pipelineId: meta.pipelineId ?? "unknown",
   });
+  // 235 D1: the revision landing IS the update executor's terminal — replay
+  // the production writeback so the gate releases the consumption.
+  if (op) writebackDesignReviewTerminal(h.session, op.operationId, op.agentId);
 }
 
 function humanMenus(h: Harness): number {

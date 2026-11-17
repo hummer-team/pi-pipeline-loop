@@ -54,7 +54,7 @@ import { loadJsonConfig, resolvePipelineConfig } from "../../core/json-config-lo
 import { __resetMemoryThrottle } from "../../utils/audit-throttle";
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
 import type { DesignReviewActorInput, HumanDecision } from "../../core/design-review/decision-types";
-import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
 
 function reasonOf(r: CoordinatorResult): string {
   return (r as { reason?: string }).reason ?? "";
@@ -554,6 +554,8 @@ describe("212 Phase 1: coordinator-level one-shot auto re-presentation", () => {
         report({ planDoc, operationId: reviewOpId, inputHash: planHash, verdict: "FAIL" }),
         "utf-8",
       );
+      // 235 D1: the report writing IS the review executor's terminal.
+      writebackDesignReviewTerminal(session, reviewOpId);
     }
 
     /** Create a child-bound pending decision (child settle, menu refused). */

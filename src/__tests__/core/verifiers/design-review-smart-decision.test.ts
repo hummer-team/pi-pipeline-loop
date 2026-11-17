@@ -41,7 +41,7 @@ import {
   deriveReportPath,
 } from "../../../core/design-review/state";
 import { coordinateDesignReview, type CoordinatorContext } from "../../../core/design-review/coordinator";
-import { makeTestConfig, makeTestMeta, makeStrictSession, boundReviewOperation } from "../../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, boundReviewOperation, writebackDesignReviewTerminal } from "../../helpers";
 
 // ─── report fixtures ─────────────────────────────────────────────────────────
 
@@ -416,11 +416,18 @@ describe("193 Phase 1: coordinator smart FAIL routing (revise-plan routes, reque
     return { reviewOpId: st.operation!.operationId, planHash };
   }
 
-  function writeFailReport(reviewOpId: string, planHash: string, decisionBody: string[] | null): string {
+  function writeFailReport(
+    session: ReturnType<typeof makeStrictSession>,
+    reviewOpId: string,
+    planHash: string,
+    decisionBody: string[] | null,
+  ): string {
     const reportDoc = deriveReportPath(planDoc, 1);
     fs.writeFileSync(reportDoc, report({
       planDoc, operationId: reviewOpId, inputHash: planHash, verdict: "FAIL", decision: decisionBody,
     }), "utf-8");
+    // 235 D1: "the report arrived" implies the executor reported its terminal.
+    writebackDesignReviewTerminal(session, reviewOpId);
     return reportDoc;
   }
 
@@ -435,7 +442,7 @@ describe("193 Phase 1: coordinator smart FAIL routing (revise-plan routes, reque
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
     expect(spawnLog[0].prompt).toContain("## Design Review Smart Plan-Revision Decision");
 
-    writeFailReport(reviewOpId, planHash, actionReason("revise-plan", "All listed gaps are plan-internal."));
+    writeFailReport(session, reviewOpId, planHash, actionReason("revise-plan", "All listed gaps are plan-internal."));
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "routed" && (r2 as { toStage: string }).toStage === "plan").toBe(true);
 
@@ -456,7 +463,7 @@ describe("193 Phase 1: coordinator smart FAIL routing (revise-plan routes, reque
     const { ctx, session } = makeCtx(meta, spawnLog);
 
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeFailReport(reviewOpId, planHash, actionReason("request-human", "The requirement conflict needs the owner."));
+    writeFailReport(session, reviewOpId, planHash, actionReason("request-human", "The requirement conflict needs the owner."));
 
     // 193 Phase 2 (tasks 5/6): the pure policy routes smart `request-human`
     // to the human decision flow. The Phase-1 conservative park is REPLACED
@@ -495,7 +502,7 @@ describe("193 Phase 1: coordinator smart FAIL routing (revise-plan routes, reque
     const { ctx, session } = makeCtx(meta, spawnLog);
 
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeFailReport(reviewOpId, planHash, null);
+    writeFailReport(session, reviewOpId, planHash, null);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "verify_failed").toBe(true);
@@ -519,6 +526,8 @@ describe("193 Phase 1: coordinator smart FAIL routing (revise-plan routes, reque
     fs.writeFileSync(reportDoc, report({
       planDoc, operationId: reviewOpId, inputHash: planHash, verdict: "PASS", decision: null,
     }), "utf-8");
+    // 235 D1: the report writing IS the review executor's terminal.
+    writebackDesignReviewTerminal(session, reviewOpId);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "advanced").toBe(true);

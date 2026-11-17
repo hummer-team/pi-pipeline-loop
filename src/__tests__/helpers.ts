@@ -3,8 +3,10 @@ import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { getDateAuditFileName } from "../utils/auditLog";
 import { readdirSync } from "node:fs";
 import { deriveStandaloneReceiptPath } from "../core/design-review/update-artifact";
+import { writebackDesignReviewResult } from "../core/design-review/dispatch";
 import type { RuntimeCtx } from "../core/runtime-ctx";
-import { matchCommitExpectation } from "../core/session-state";
+import { matchCommitExpectation, strictCommitMeta } from "../core/session-state";
+import { executorExpectationFromCurrent } from "../core/stage-executor/commit-guard";
 // 227 Phase 5: the completion gate's five evidence items.
 import { createHash } from "node:crypto";
 import { docsDirsOf } from "../docs-paths";
@@ -583,6 +585,55 @@ export function standaloneReceiptContent(opts: {
   lines.push("");
   return lines.join("\n");
 }
+/**
+ * 235 D1: replay the PRODUCTION terminal writeback for a dispatched
+ * design-review operation — BOTH the design-review state
+ * (`dispatchState → completed`, via `writebackDesignReviewResult`) and the
+ * stage-executor run (`stageExecutorRun.status → completed`). Consumption
+ * happens only after this; test fixtures that emulate "the report arrived"
+ * must call it before the next settle/advance.
+ */
+export function writebackDesignReviewTerminal(
+  session: {
+    getMeta(): SessionMeta | undefined;
+    updateMeta(patch: Partial<SessionMeta>): SessionMeta | undefined;
+    updateMetaVerified?(
+      patch: Partial<SessionMeta>,
+      expected: import("../core/session-state").MetaCommitExpectation,
+    ): import("../types").ReliableMetaCommitResult;
+  },
+  operationId: string,
+  agentId?: string,
+): void {
+  // Half 1: the design-review dispatch receipt (production: `recordOperationTerminal`).
+  writebackDesignReviewResult(
+    session as unknown as Parameters<typeof writebackDesignReviewResult>[0],
+    operationId,
+    agentId,
+    "completed",
+    "trusted_id",
+  );
+  // Half 2: the closed-loop executor run (production: `applyExecutorTerminal`).
+  // Without this half the run stays `running`, so the D1 operation-liveness
+  // gate would still see `executor_run` and defer — which is exactly the
+  // production behaviour for an executor that has not reported its terminal.
+  //
+  // The run record is protected against PLAIN whole-meta writes
+  // (`executor_run_overwrite_requires_strict`,
+  // src/core/stage-executor/commit-guard.ts:128-138), so this replay goes
+  // through the same STRICT commit the production terminal uses.
+  const meta = session.getMeta();
+  const run = meta?.stageExecutorRun;
+  if (!meta || !run) return;
+  if (run.binding.operationId !== operationId) return;
+  if (run.status !== "running" && run.status !== "unknown") return;
+  strictCommitMeta(
+    session,
+    { stageExecutorRun: { ...run, status: "completed", terminalConsumed: true } },
+    { pipelineId: meta.pipelineId ?? "unknown", ...executorExpectationFromCurrent(meta) },
+  );
+}
+
 export function boundReviewOperation(operationId: string, inputHash: string, round?: number) {
   const now = Date.now();
   return {
@@ -590,7 +641,12 @@ export function boundReviewOperation(operationId: string, inputHash: string, rou
     kind: "review" as const,
     stageVisitId: now,
     attempt: 1,
-    dispatchState: "dispatched" as const,
+    // 235 D1: the coordinator CONSUMES a review only after its terminal
+    // writeback flips the dispatch state off "dispatched" — fixtures that
+    // emulate "the report arrived" must carry the post-terminal shape,
+    // otherwise the operation-liveness gate would defer them exactly like the
+    // production gate defers a still-running executor.
+    dispatchState: "completed" as const,
     agentId: "agent-fixture-review",
     inputHash,
     round: round ?? 1,

@@ -36,7 +36,7 @@ import { coordinateDesignReview } from "../../core/design-review/coordinator";
 import type { CoordinatorContext } from "../../core/design-review/coordinator";
 import { writebackDesignReviewResult, isCurrentOperation } from "../../core/design-review/dispatch";
 import { matchCommitExpectation } from "../../core/session-state";
-import { makeTestConfig, makeTestMeta, makeStrictSession, standaloneReceiptContent } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, standaloneReceiptContent, writebackDesignReviewTerminal } from "../helpers";
 
 describe("192 Phase 1: single-session operation cycle (F01 capture)", () => {
   let projectRoot: string;
@@ -146,6 +146,8 @@ describe("192 Phase 1: single-session operation cycle (F01 capture)", () => {
       "| DR-1-2 | Blocker | missing AC coverage | Incomplete specification |",
       "",
     ].join("\n"), "utf-8");
+    // 235 D1: the report landing means the executor reported its terminal.
+    writebackDesignReviewTerminal(session, reviewOpId, session.getMeta()!.designReview!.operation?.agentId);
 
     const settleMeta = session.getMeta()!;
     const r2 = await coordinateDesignReview(ctx, settleMeta, "settle");
@@ -242,6 +244,9 @@ describe("192 Phase 1: single-session operation cycle (F01 capture)", () => {
       "utf-8",
     );
 
+    // 235 D1: the revision + receipt landing is the update executor's terminal.
+    writebackDesignReviewTerminal(session, updateOpId, session.getMeta()!.designReview!.operation?.agentId);
+
     const r3 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r3.status === "handled" && r3.action === "routed").toBe(true);
 
@@ -303,6 +308,8 @@ describe("192 Phase 1: single-session operation cycle (F01 capture)", () => {
       "None",
       "",
     ].join("\n"), "utf-8");
+    // 235 D1: replay the executor terminal so the liveness gate releases it.
+    writebackDesignReviewTerminal(session, reviewOpId, session.getMeta()!.designReview!.operation?.agentId);
 
     const r = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r.status === "handled" && r.action === "advanced").toBe(true);
@@ -373,6 +380,8 @@ describe("192 Phase 1: single-session operation cycle (F01 capture)", () => {
         "| DR-1-1 | Blocker | failing assertion | Missing error handling |",
         "",
       ].join("\n"), "utf-8");
+      // 235 D1: replay the executor terminal so the liveness gate releases it.
+      writebackDesignReviewTerminal(session, session.getMeta()!.designReview!.operation!.operationId, session.getMeta()!.designReview!.operation!.agentId);
 
       const r = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
       expect(r.status === "handled" && r.action === "pending").toBe(true);
@@ -483,6 +492,8 @@ describe("192 Phase 1: single-session operation cycle (F01 capture)", () => {
       "None",
       "",
     ].join("\n"), "utf-8");
+    // 235 D1: replay the executor terminal so the liveness gate releases it.
+    writebackDesignReviewTerminal(session, reviewOpId, session.getMeta()!.designReview!.operation?.agentId);
 
     // PASS settle: receipt persists, the FINISHED commit fails → pending
     const r = await coordinateDesignReview(ctx, session.getMeta()!, "settle");

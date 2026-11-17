@@ -395,10 +395,15 @@ describe("design-review multi-entrypoint consistency", () => {
             kind: "update" as const,
             stageVisitId: Date.now(),
             attempt: 1,
-            dispatchState: "dispatched" as const,
+            // 235 D1: this fixture means "the update executor FINISHED without
+            // changing the plan", so the persisted operation carries the
+            // post-terminal shape. A still-`dispatched` operation is live work
+            // and the settle gate defers it (that is the gate's whole point).
+            dispatchState: "completed" as const,
             agentId: "agent-u",
             round: 1,
             createdAt: Date.now(),
+            settledAt: Date.now(),
             updatedAt: Date.now(),
           },
         },

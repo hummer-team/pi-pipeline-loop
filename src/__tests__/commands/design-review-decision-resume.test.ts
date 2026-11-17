@@ -40,7 +40,7 @@ import {
 import { createPipelineResumeCommand } from "../../commands/pipeline-resume";
 import { createSessionStarter } from "../../core/session-starter";
 import { getFlowState } from "../../core/flow-state";
-import { makeTestConfig, makeTestMeta, createMockCtx } from "../helpers";
+import { makeTestConfig, makeTestMeta, createMockCtx, writebackDesignReviewTerminal } from "../helpers";
 import { initAuditLog } from "../../utils/auditLog";
 
 const PIPE = "pipe-test-001";
@@ -170,6 +170,9 @@ describe("193 Phase 3: resume/startup entries and the human decision", () => {
       ].join("\n"),
       "utf-8",
     );
+    // 235 D1: the report writing IS the review executor's terminal — replay
+    // the production writeback so the liveness gate releases the consumption.
+    writebackDesignReviewTerminal(cmdCtx.session, st.operation!.operationId, st.operation!.agentId);
   }
 
   /** Real persisted pending decision: manual FAIL + menu Cancel. */
@@ -297,6 +300,11 @@ describe("193 Phase 3: resume/startup entries and the human decision", () => {
     // contract-invalid report → the shared verification service returns
     // kind "invalid", which routes to the honest verify_failed consumption
     fs.writeFileSync(deriveReportPath(planDoc, 1), "not a contract report\n", "utf-8");
+    // 235 D1: an (invalid) report still means the executor reported terminal.
+    {
+      const st = cmdCtx.session.getMeta()!.designReview!;
+      writebackDesignReviewTerminal(cmdCtx.session, st.operation!.operationId, st.operation!.agentId);
+    }
 
     const sends: string[] = [];
     (cmdCtx.pi as { sendUserMessage: (m: string) => void }).sendUserMessage = (m: string) => {
@@ -352,6 +360,11 @@ describe("193 Phase 3: resume/startup entries and the human decision", () => {
   it("startup with a domain verify_failed: consumed once, NO stale_startup abort", async () => {
     await toReviewRunning();
     fs.writeFileSync(deriveReportPath(planDoc, 1), "not a contract report\n", "utf-8");
+    // 235 D1: an (invalid) report still means the executor reported terminal.
+    {
+      const st = cmdCtx.session.getMeta()!.designReview!;
+      writebackDesignReviewTerminal(cmdCtx.session, st.operation!.operationId, st.operation!.agentId);
+    }
 
     const sends: string[] = [];
     const startupCtx = createMockCtx(cmdCtx.session.getMeta() as SessionMeta, {

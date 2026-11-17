@@ -31,6 +31,7 @@ import type { PipelineUI } from "../pipeline-ui";
 import { isChildRuntimeCtx } from "../../utils/subagent-rpc";
 import type { CoordinatorResult } from "./coordinator";
 import { buildDesignReviewReportFeedback } from "./report-feedback";
+import { formatPendingMessage } from "../write-scope/refusal-copy";
 
 /** Entry that produced the coordinator result. */
 export type DesignReviewEntryKind = "hook" | "tool" | "command";
@@ -236,11 +237,17 @@ export async function consumeDesignReviewResult(
 
   // ── every other handled action: honest flags, no budget side effects ──────
   const success = successForAction(action);
+  // 235 DR-3-4 / D8: a `pending` result is a WAITING state, not a failure —
+  // the raw reason token alone told the model nothing ("no-change" was the
+  // named defect shape). The lookup table supplies the ONE next-step copy per
+  // pending reason; every other action keeps its channel unchanged.
+  const isPending = action === "pending";
+  const message = isPending ? formatPendingMessage(reasonText, reasonText) : reasonText;
   return {
     handled: true,
     failureRecorded: false,
     deferredToOwner: false,
-    message: reasonText,
+    message,
     toolResult:
       entry === "hook"
         ? undefined
@@ -248,7 +255,7 @@ export async function consumeDesignReviewResult(
             success,
             passed: success,
             action,
-            message: toStage !== undefined ? `${reasonText} → ${toStage}` : reasonText,
+            message: toStage !== undefined ? `${message} → ${toStage}` : message,
             ...(toStage !== undefined ? { toStage } : {}),
           },
   };

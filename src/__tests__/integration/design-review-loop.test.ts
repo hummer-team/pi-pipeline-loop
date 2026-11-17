@@ -50,6 +50,7 @@ import {
   deployDispatchAssets,
   designReviewIssueRows,
   designReviewLedgerRows,
+  writebackDesignReviewTerminal,
 } from "../helpers";
 
 // ─── full-cycle harness: ordinary plan start + real TUI menu ────────────────
@@ -279,17 +280,22 @@ function writeReport(h: LoopHarness, verdict: "PASS" | "FAIL", issues: string[] 
     "",
   ];
   fs.writeFileSync(deriveReportPath(st.planDoc, st.round), lines.join("\n"), "utf-8");
+  // 235 D1: "the report arrived" implies the executor reported its TERMINAL.
+  writebackDesignReviewTerminal(h.session, op.operationId, op.agentId);
 }
 
 /** Apply the plan update exactly as the delivered update prompt requires. */
 function writePlanUpdate(h: LoopHarness) {
   // 194 Phase 1: the update writes a revised plan body PLUS its standalone
   // receipt; the plan keeps no `## Design Review Update` protocol section.
+  const op = stateOf(h).operation;
   writeStandaloneUpdateDeliverables({
     planDoc: h.planDoc,
     state: stateOf(h),
     pipelineId: h.session.getMeta()!.pipelineId ?? "unknown",
   });
+  // 235 D1: the revision landing IS the update executor's terminal.
+  if (op) writebackDesignReviewTerminal(h.session, op.operationId, op.agentId);
 }
 
 describe("192 full cycle (rewritten per plan Phase 5 task 3): ordinary plan + real TUI menu", () => {

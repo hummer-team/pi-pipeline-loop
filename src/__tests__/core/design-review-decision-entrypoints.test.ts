@@ -29,7 +29,7 @@ import {
   coordinateDesignReview,
   type CoordinatorContext,
 } from "../../core/design-review/coordinator";
-import { makeTestConfig, makeTestMeta, makeStrictSession } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, writebackDesignReviewTerminal } from "../helpers";
 import {
   clearAllHumanDecisionMenus,
   HUMAN_DECISION_TITLE,
@@ -308,6 +308,8 @@ describe("193 Phase 3: only an explicit resume re-presents a pending decision", 
       ].join("\n"),
       "utf-8",
     );
+    // 235 D1: the report writing IS the review executor's terminal.
+    writebackDesignReviewTerminal(session, st.operation!.operationId, st.operation!.agentId);
     return reportDoc;
   }
 

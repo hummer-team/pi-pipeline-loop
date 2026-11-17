@@ -58,7 +58,7 @@ import {
   HUMAN_DECISION_MAX_ISSUES,
 } from "../../core/design-review/human-decision";
 import type { HumanDecision } from "../../core/design-review/decision-types";
-import { makeTestConfig, makeTestMeta, makeStrictSession, writeStandaloneUpdateDeliverables, designReviewIssueRows } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, writeStandaloneUpdateDeliverables, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
 
 const PIPE = "pipe-test-001";
 const OWNER = "/x/owner-session.json";
@@ -194,13 +194,28 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
     return { reviewOpId: st.operation!.operationId, planHash };
   }
 
-  function writeReport(reviewOpId: string, planHash: string, o?: { verdict?: "PASS" | "FAIL"; issues?: string[] }): string {
+  /** 235 D1: writing the report replays the production terminal writeback
+   *  (`dispatchState → completed`) — consumption happens only after it. */
+  function writeReport(
+    session: ReturnType<typeof makeStrictSession>,
+    reviewOpId: string,
+    planHash: string,
+    o?: { verdict?: "PASS" | "FAIL"; issues?: string[] },
+  ): string {
     const reportDoc = deriveReportPath(planDoc, 1);
     fs.writeFileSync(
       reportDoc,
       report({ planDoc, operationId: reviewOpId, inputHash: planHash, verdict: o?.verdict ?? "FAIL", ...(o?.issues !== undefined ? { issues: o.issues } : {}) }),
       "utf-8",
     );
+    // 235 D1: replay BOTH halves of the production terminal writeback (the
+    // design-review receipt AND the executor run) — a still-`running` run must
+    // defer the consumption, so a fixture that means "the report arrived" has
+    // to say so on both records.
+    const op = session.getMeta()!.designReview?.operation;
+    if (op && op.operationId === reviewOpId) {
+      writebackDesignReviewTerminal(session, op.operationId, op.agentId);
+    }
     return reportDoc;
   }
 
@@ -217,7 +232,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "routed" && (r2 as { toStage: string }).toStage === "plan").toBe(true);
@@ -251,7 +266,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       select: async () => "Proceed to Develop",
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "advanced" && (r2 as { toStage: string }).toStage === "develop").toBe(true);
@@ -282,7 +297,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       select: async () => "Cancel",
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const before = session.getMeta()!;
     const r2 = await coordinateDesignReview(ctx, before, "settle");
@@ -310,7 +325,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending" && r2.reason === "decision_pending").toBe(true);
@@ -325,7 +340,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       select: async () => undefined,
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending" && r2.reason === "decision_pending").toBe(true);
@@ -359,7 +374,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       return orig(patch, expected);
     };
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending").toBe(true);
@@ -391,7 +406,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending" && r2.reason === "decision_pending").toBe(true);
@@ -411,7 +426,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending" && r2.reason === "decision_pending").toBe(true);
@@ -430,7 +445,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending" && r2.reason === "decision_pending").toBe(true);
@@ -446,7 +461,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       // no select at all
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r.status === "handled" && r.action === "pending" && r.reason === "decision_pending").toBe(true);
@@ -493,7 +508,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       return "Proceed to Develop"; // our (now late) selection
     };
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending" && r2.reason === "decision_pending").toBe(true);
@@ -527,7 +542,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending").toBe(true);
@@ -547,10 +562,10 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       select: async () => "Proceed to Develop",
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
     // During the menu, the reviewer re-runs the report and it now says PASS.
     ctx.ui!.select = async () => {
-      writeReport(reviewOpId, planHash, { verdict: "PASS" });
+      writeReport(session, reviewOpId, planHash, { verdict: "PASS" });
       return "Proceed to Develop";
     };
 
@@ -577,7 +592,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "pending").toBe(true);
@@ -602,7 +617,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
     const r1 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r1.status === "handled" && r1.action === "pending" && r1.reason === "decision_pending").toBe(true);
 
@@ -649,7 +664,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       select: async () => "Revise Plan",
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    const reportDoc = writeReport(reviewOpId, planHash);
+    const reportDoc = writeReport(session, reviewOpId, planHash);
 
     // chosen → routed to the authorized update
     await coordinateDesignReview(ctx, session.getMeta()!, "settle");
@@ -670,6 +685,8 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
         `- ${updateDr.reviewInputReceipt?.issueIds[0] ?? "DR-1-1"}: section:Approach — new rollback coverage section.`,
       ],
     });
+    // 235 D1: the revision landing is the update executor's terminal.
+    writebackDesignReviewTerminal(session, updateOpId, updateDr.operation!.agentId);
 
     const r3 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r3.status === "handled" && r3.action === "routed").toBe(true);
@@ -700,7 +717,7 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    const reportDoc = writeReport(reviewOpId, planHash);
+    const reportDoc = writeReport(session, reviewOpId, planHash);
 
     await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(seenDecisionStates).toEqual(["pending", "paused", "decision-pending", "fail"]);

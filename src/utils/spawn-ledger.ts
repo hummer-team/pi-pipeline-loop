@@ -272,6 +272,9 @@ export function reconcileActiveSpawns(now: number = Date.now()): void {
   const next: ActiveSpawnsMap = { ...ledger };
   let kept = 0;
   let cleared = 0;
+  // 235 D3: per-cleared-entry observability — "who was cleared and why" so a
+  // mistaken sweep is locatable (`stage:agentId:reason`, `-` = no agentId).
+  const clearedStages: string[] = [];
   for (const stage of stages) {
     const entry = ledger[stage];
     if (!entry) continue;
@@ -283,6 +286,7 @@ export function reconcileActiveSpawns(now: number = Date.now()): void {
     if (probe === "settled") {
       delete next[stage];
       cleared++;
+      clearedStages.push(`${stage}:${entry.agentId ?? "-"}:settled`);
       continue;
     }
     // "unknown": age-bounded only — a dead id must not strand the ledger.
@@ -291,6 +295,7 @@ export function reconcileActiveSpawns(now: number = Date.now()): void {
     } else {
       delete next[stage];
       cleared++;
+      clearedStages.push(`${stage}:${entry.agentId ?? "-"}:ttl`);
     }
   }
 
@@ -302,6 +307,8 @@ export function reconcileActiveSpawns(now: number = Date.now()): void {
     kept: String(kept),
     cleared: String(cleared),
     total: String(stages.length),
+    // 235 D3: stage-sorted so the same sweep always logs identically.
+    clearedStages: clearedStages.sort().join(","),
   });
 }
 

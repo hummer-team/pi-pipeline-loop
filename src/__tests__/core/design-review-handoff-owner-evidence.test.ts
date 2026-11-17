@@ -43,7 +43,7 @@ import { createInitialState, computeHash, deriveReportPath } from "../../core/de
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
 import { __resetMemoryThrottle } from "../../utils/audit-throttle";
 import type { DesignReviewActorInput } from "../../core/design-review/decision-types";
-import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
 
 const PIPE = "pipe-212-handoff";
 const OWNER = "/x/owner-session.json";
@@ -231,6 +231,8 @@ describe("212 Phase 2: proceed-develop handoff guard (coordinator)", () => {
         report({ planDoc, operationId: reviewOpId, inputHash: planHash, verdict: "FAIL" }),
         "utf-8",
       );
+      // 235 D1: the report writing IS the review executor's terminal.
+      writebackDesignReviewTerminal(session, reviewOpId);
     }
 
     /**

@@ -72,6 +72,7 @@ import {
   makeTestConfig,
   makeTestMeta,
   designReviewIssueRows,
+  writebackDesignReviewTerminal,
 } from "../helpers";
 import { makeChainHarness } from "./executor-chain-harness";
 import type { HumanDecision } from "../../core/design-review/decision-types";
@@ -450,6 +451,8 @@ describe("200 Bug Phase 5 chain B: decision window READ-ONLY, drift window scope
         issues: ["fix the drift guard before Phase 5"],
       }),
     );
+    // 235 D1: the report writing IS the review executor's terminal.
+    writebackDesignReviewTerminal(session, st.operation!.operationId, st.operation!.agentId);
 
     // Settle WITHOUT a menu answer → the decision parks pending (H1 anchored).
     await coordinateDesignReview(ctx, session.getMeta()!, "settle");

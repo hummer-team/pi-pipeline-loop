@@ -34,7 +34,7 @@ import {
 } from "../../core/design-review/state";
 import { clearAllHumanDecisionMenus } from "../../core/design-review/human-decision";
 import type { HumanDecision } from "../../core/design-review/decision-types";
-import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
 
 const PIPE = "pipe-test-001";
 const OWNER = "/x/owner-session.json";
@@ -169,6 +169,8 @@ describe("200 Bug Phase 4: lazy decision reportHash re-anchor", () => {
       report({ planDoc, operationId: st.operation!.operationId, inputHash: planHash, verdict: "FAIL", issues: ["fix the drift guard"] }),
       "utf-8",
     );
+    // 235 D1: the report writing IS the review executor's terminal.
+    writebackDesignReviewTerminal(session, st.operation!.operationId, st.operation!.agentId);
     // Settle WITHOUT a select capability → the creation path persists the
     // pending decision (anchored at H1) and the menu is skipped.
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");

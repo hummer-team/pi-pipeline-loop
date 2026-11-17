@@ -48,7 +48,7 @@ import { buildPendingHumanDecision, clearAllHumanDecisionMenus } from "../../cor
 import { createInitialState, computeHash, deriveReportPath } from "../../core/design-review/state";
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
 import { __resetMemoryThrottle } from "../../utils/audit-throttle";
-import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
 
 const CHILD = "/x/child-session.json";
 const PARENT = "/x/owner-session.json";
@@ -253,13 +253,19 @@ describe("212 Phase 0: coordinator creation binding (child never owns a decision
     return { reviewOpId: st.operation!.operationId, planHash };
   }
 
-  function writeReport(reviewOpId: string, planHash: string): string {
+  function writeReport(
+    session: ReturnType<typeof makeStrictSession>,
+    reviewOpId: string,
+    planHash: string,
+  ): string {
     const reportDoc = deriveReportPath(planDoc, 1);
     fs.writeFileSync(
       reportDoc,
       report({ pipelineId: "pipe-212-ev", planDoc, operationId: reviewOpId, inputHash: planHash, verdict: "FAIL" }),
       "utf-8",
     );
+    // 235 D1: "the report arrived" implies the executor reported its terminal.
+    writebackDesignReviewTerminal(session, reviewOpId);
     return reportDoc;
   }
 
@@ -277,7 +283,7 @@ describe("212 Phase 0: coordinator creation binding (child never owns a decision
       },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r.status === "handled" && r.action === "pending" && r.reason === "decision_pending").toBe(true);
@@ -312,7 +318,7 @@ describe("212 Phase 0: coordinator creation binding (child never owns a decision
       actor: { isChild: false, sessionFile: PARENT },
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r.status === "handled" && r.action === "pending" && r.reason === "decision_pending").toBe(true);
@@ -341,7 +347,7 @@ describe("212 Phase 0: coordinator creation binding (child never owns a decision
       select: async () => undefined,
     });
     const { reviewOpId, planHash } = await dispatchReview(ctx, session);
-    writeReport(reviewOpId, planHash);
+    writeReport(session, reviewOpId, planHash);
 
     const r = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r.status === "handled" && r.action === "pending" && r.reason === "decision_pending").toBe(true);

@@ -75,10 +75,12 @@ beforeEach(() => {
   __setSafeWriteAuditLogOverride(async (event, message) => {
     audits.push({ event, message: message as Record<string, string | boolean> | undefined });
   });
-  return () => __setSafeWriteAuditLogOverride(null);
 });
 
 afterEach(() => {
+  // The override is PROCESS-GLOBAL: leaving it installed would silently swallow
+  // every later file's audit writes (bun runs test files in one process).
+  __setSafeWriteAuditLogOverride(null);
   while (roots.length > 0) {
     rmSync(roots.pop()!, { recursive: true, force: true });
   }
@@ -282,6 +284,77 @@ describe("227 P4: maybeAutoAskReprompt wiring", () => {
 
     expect(audits.some((a) => a.event === "auto_ask_reprompt_exhausted")).toBe(false);
     expect(audits.some((a) => a.event === "auto_ask_reprompt")).toBe(false);
+    expect(meta.autoAskReprompt).toMatchObject({ count: 3 });
+  });
+
+  it("235 D1: a live design-review operation is not a silent settle (no delivery, no budget burn)", async () => {
+    // `isTurnIdle`'s third exclusion: an operation whose executor is still
+    // live is IN-FLIGHT WORK, not an ASK. Counting it would let the D1 settle
+    // deferral burn the re-prompt budget.
+    const projectRoot = await makeRunningJobRoot();
+    const sent: string[] = [];
+    const liveOperation = {
+      operationId: "op-live",
+      kind: "update" as const,
+      stageVisitId: 1,
+      attempt: 1,
+      // `dispatched` with a fresh `updatedAt` is the persisted liveness basis
+      // (no run record needed) — it stays live for `spawnWaitTimeoutMs`.
+      dispatchState: "dispatched" as const,
+      agentId: "agent-live",
+      inputHash: "hash-live",
+      round: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const meta = autoMeta({
+      designReview: { phase: "update_running", round: 1, operation: liveOperation } as never,
+      autoAskReprompt: { stage: "develop", fingerprint: `${STAGE_START}:${VISITS.length}`, count: 1 },
+    });
+    const ctx = createMockCtx(meta, {
+      pi: { sendUserMessage: (msg: string) => sent.push(msg) },
+    });
+
+    await maybeAutoAskReprompt({
+      ctx: ctx as never,
+      config: { stages: {}, projectRoot } as never,
+      before: BEFORE,
+    });
+
+    expect(sent).toHaveLength(0);
+    expect(meta.autoAskReprompt).toMatchObject({ count: 1 });
+    expect(audits.some((a) => a.event === "auto_ask_reprompt")).toBe(false);
+  });
+
+  it("235 D1: a spent budget is not a hard stop while the design-review operation is live", async () => {
+    // The bounded escape (`escapedByTimeout → live:false`) is what re-enables
+    // this stop, so the exclusion can never become a permanent no-op.
+    const projectRoot = await makeRunningJobRoot();
+    const liveOperation = {
+      operationId: "op-live-2",
+      kind: "update" as const,
+      stageVisitId: 1,
+      attempt: 1,
+      dispatchState: "dispatched" as const,
+      agentId: "agent-live-2",
+      inputHash: "hash-live-2",
+      round: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const meta = autoMeta({
+      designReview: { phase: "update_running", round: 1, operation: liveOperation } as never,
+      autoAskReprompt: { stage: "develop", fingerprint: `${STAGE_START}:${VISITS.length}`, count: 3 },
+    });
+    const ctx = createMockCtx(meta);
+
+    await maybeAutoAskReprompt({
+      ctx: ctx as never,
+      config: { stages: {}, projectRoot } as never,
+      before: BEFORE,
+    });
+
+    expect(audits.some((a) => a.event === "auto_ask_reprompt_exhausted")).toBe(false);
     expect(meta.autoAskReprompt).toMatchObject({ count: 3 });
   });
 

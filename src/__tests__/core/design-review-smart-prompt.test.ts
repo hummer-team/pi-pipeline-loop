@@ -49,6 +49,7 @@ import {
   makeStrictSession,
   writePromptYml,
   writeStandaloneUpdateDeliverables,
+  writebackDesignReviewTerminal,
 } from "../helpers";
 import {
   computeHash,
@@ -515,6 +516,8 @@ describe("193 Phase 1: review dispatch integration (exact prompt, blocking, reco
       "**reason**: every listed gap is fixable inside the plan document.",
       "",
     ].join("\n"), "utf-8");
+    // 235 D1: the report writing IS the review executor's terminal.
+    writebackDesignReviewTerminal(session, reviewOpId);
     const r2 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r2.status === "handled" && r2.action === "routed").toBe(true);
     const updateOpId = session.getMeta()!.designReview!.operation!.operationId;
@@ -530,6 +533,8 @@ describe("193 Phase 1: review dispatch integration (exact prompt, blocking, reco
       state: session.getMeta()!.designReview!,
       pipelineId: PIPE,
     });
+    // 235 D1: the revision landing IS the update executor's terminal.
+    writebackDesignReviewTerminal(session, updateOpId);
     const newPlanHash = computeHash(fs.readFileSync(planDoc, "utf-8"));
     const r3 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
     expect(r3.status === "handled" && r3.action === "routed").toBe(true);
