@@ -526,6 +526,21 @@ function parseProtectConfig(raw: unknown): ProtectConfig | undefined {
     }
   }
 
+  // 235 D4: parse gitignoreModify — enum ("protect" | "allow"). An invalid
+  // value warns and FALLS BACK to "protect" (deliberately unlike
+  // `allowOutsideRoot` above, which throws): the invalid value converges to
+  // the safer side (gitignore keeps protecting modifications), so fail-fast
+  // is not needed; the whole key just stops being honoured.
+  if (obj.gitignoreModify !== undefined) {
+    if (obj.gitignoreModify === "protect" || obj.gitignoreModify === "allow") {
+      result.gitignoreModify = obj.gitignoreModify;
+    } else {
+      console.warn(
+        `[pi-pipeline] Invalid protect.gitignoreModify "${String(obj.gitignoreModify)}" — expected "protect"|"allow", falling back to "protect"`,
+      );
+    }
+  }
+
   // 234: parse allowOutsideRoot — string[] of ABSOLUTE outside-project roots.
   // UNLIKE whitelistAllow above (warn-and-ignore), a malformed value here
   // THROWS (fail fast): an outside-root list that silently degrades would
@@ -1665,6 +1680,8 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
     llmExtract: json.llmExtract ?? false,
     protect: {
       gitignore: json.protect?.gitignore ?? true,
+      // 235 D4: gitignored paths stay modify-protected unless explicitly "allow".
+      gitignoreModify: json.protect?.gitignoreModify ?? "protect",
       paths: json.protect?.paths ?? [],
       allow: json.protect?.allow ?? [],
       ask: json.protect?.ask ?? false,

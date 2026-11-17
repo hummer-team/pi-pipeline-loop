@@ -21,6 +21,11 @@ export interface ProtectState {
   allow: string[];
   /** Parsed gitignore info (null if gitignore disabled or not found) */
   gitignore: GitignoreInfo | null;
+  /**
+   * 235 D4: the effective gitignore MODIFY-protection mode ("protect" | "allow").
+   * Missing = "protect" (pre-235 behaviour).
+   */
+  gitignoreModify?: "protect" | "allow";
 }
 
 /**
@@ -68,7 +73,21 @@ export function resolveProtectConfig(
   // Normalize allow list
   const allow = normalizeAllow(protect.allow ?? []);
 
-  return { hardcoded, allow, gitignore };
+  return { hardcoded, allow, gitignore, gitignoreModify: protect.gitignoreModify ?? "protect" };
+}
+
+/**
+ * 235 D4: does the GITIGNORE layer refuse this path for MODIFY right now?
+ * The ONE implementation — consumed by `isPathProtectedForModify` (bash
+ * chain) and by the write/edit inline chain in `tool-guard`. `allow` takes
+ * the gitignore layer out of modify protection ONLY; the git add/commit
+ * chain never reads `gitignoreModify`.
+ */
+export function isGitignoreModifyProtected(
+  relPath: string,
+  state: ProtectState
+): boolean {
+  return Boolean(state.gitignore) && state.gitignoreModify !== "allow" && isGitignored(state.gitignore!, relPath);
 }
 
 /**
@@ -255,8 +274,8 @@ export function isPathProtectedForModify(
     return false;
   }
 
-  // Layer 3: Gitignore dynamic protection
-  if (state.gitignore && isGitignored(state.gitignore, relPath)) {
+  // Layer 3: Gitignore dynamic protection (235 D4: honours `gitignoreModify`)
+  if (isGitignoreModifyProtected(relPath, state)) {
     return true;
   }
 

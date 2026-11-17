@@ -41,6 +41,7 @@ import {
   resolveDestructiveCommandPolicy,
   resolveWhitelistAllowGlobs,
   isPathWhitelistAllowHit,
+  isGitignoreModifyProtected,
   type ProtectState,
 } from "../utils/protect";
 import {
@@ -57,12 +58,13 @@ import {
 } from "./stage-executor/lifecycle-access";
 import { ALLOWED_WRITE_ALL, AUDIT_THROTTLE_WINDOW_MS, DEFAULT_DESIGN_DIR, FROZEN_ABORT_EXEMPT_TOOLS, FROZEN_BLOCKED_READONLY_TOOLS, SPAWN_TOOL_NAMES } from "../constants";
 import { resolveGitignoreSkipDirs } from "../utils/work-dir";
-import { loadGitignoreInfo, isGitignored, type GitignoreInfo } from "../utils/gitignore";
+import { loadGitignoreInfo, type GitignoreInfo } from "../utils/gitignore";
 import { splitShellSegments, extractBashFileTargets, tokenize, stripInlineQuotes } from "../utils/bash-parse";
 import { createPipelineUI } from "./pipeline-ui";
 import { isFrozen, getFlowState, formatFrozenReason, formatAbortedNotifyText, formatDecisionMenuHint } from "./flow-state";
 import { safeWriteAuditLog, setAuditPipelineContext } from "../utils/auditLog";
 import { shouldEmitWithinWindow } from "../utils/audit-throttle";
+import { auditGitignoreModifyAllowed, isGitignoreModifyAllowedGrant } from "../utils/protect-audit";
 import { getStageDeliverableExemptions } from "./verify-path-resolver";
 // 222 Phase 2: resolved docs directories (design-dir deliverable exemptions).
 import { docsDirsOf } from "../docs-paths";
@@ -941,6 +943,11 @@ async function checkBashFileTargets(
           ui.notify(ctx, reason);
           return { block: true, reason };
         }
+      }
+      // 235 D4: a bash target granted with the gitignore layer inert leaves a
+      // trace (`gitignore_modify_allowed`) — the relaxation is observable.
+      if (isGitignoreModifyAllowedGrant(state, relPath)) {
+        await auditGitignoreModifyAllowed(relPath, meta.currentStage, meta.pipelineId);
       }
     } else {
       // Path outside project root
@@ -2056,47 +2063,60 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
                 // Allow exemption check (only for gitignore protection)
                 if (isPathAllowed(relPath, state.allow)) {
                   // Allowed - proceed with hash recording
-                } else if (state.gitignore) {
-                  // Check gitignore protection
-                  if (isGitignored(state.gitignore, relPath)) {
-                    // 219 Phase 0 (B1): policy from the fine-grained key, falling back to protect.ask
-                    if (resolveProtectedPathPolicy(config) === "ask") {
-                      // Phase 1 (190) Fix-A extension: child sessions hard-block on gitignore paths
-                      const childBlock = await childHardBlockForProtectedPath(
-                        isChild, relPath, "gitignore", state, toolName, trackViolation, ui, ctx, designDir,
-                      );
-                      if (childBlock) return childBlock;
-                      
-                      const outcome = await askProtectDecision(ctx, meta, relPath, config);
-                      if (outcome.decision === "block") {
-                        const reason = `FORBIDDEN: Cannot modify protected path '${relPath}' (gitignore protected).`;
-                        // Phase 4 (173) C11: dismissed action does NOT count as violation
-                        if (outcome.action !== "dismissed") {
-                          await trackViolation({
-                            type: "write_protected",
-                            tool: toolName,
-                            detail: reason,
-                            suggestion: `Gitignore protected. Use protect.allow to exempt specific paths.`,
-                          }, "git_policy");
-                        }
-                        ui.notify(ctx, reason);
-                        return { block: true, reason };
-                      }
-                      // "allow" → proceed with hash recording
-                    } else {
+                } else if (isGitignoreModifyProtected(relPath, state)) {
+                  // 235 D4 (DR-2-1): the gitignore MODIFY layer is the SINGLE
+                  // predicate `isGitignoreModifyProtected` — the same one the
+                  // bash chain (`isPathProtectedForModify`) consults. When
+                  // `protect.gitignoreModify === "allow"` this layer is inert,
+                  // so reaching here means the path IS refused under the
+                  // current config.
+                  // 219 Phase 0 (B1): policy from the fine-grained key, falling back to protect.ask
+                  if (resolveProtectedPathPolicy(config) === "ask") {
+                    // Phase 1 (190) Fix-A extension: child sessions hard-block on gitignore paths
+                    const childBlock = await childHardBlockForProtectedPath(
+                      isChild, relPath, "gitignore", state, toolName, trackViolation, ui, ctx, designDir,
+                    );
+                    if (childBlock) return childBlock;
+                    
+                    const outcome = await askProtectDecision(ctx, meta, relPath, config);
+                    if (outcome.decision === "block") {
                       const reason = `FORBIDDEN: Cannot modify protected path '${relPath}' (gitignore protected).`;
-                      await trackViolation({
-                        type: "write_protected",
-                        tool: toolName,
-                        detail: reason,
-                        suggestion: `Gitignore protected. Use protect.allow to exempt specific paths.`,
-                      }, "git_policy");
+                      // Phase 4 (173) C11: dismissed action does NOT count as violation
+                      if (outcome.action !== "dismissed") {
+                        await trackViolation({
+                          type: "write_protected",
+                          tool: toolName,
+                          detail: reason,
+                          suggestion: `Gitignore protected. Use protect.allow to exempt specific paths.`,
+                        }, "git_policy");
+                      }
                       ui.notify(ctx, reason);
                       return { block: true, reason };
                     }
+                    // "allow" → proceed with hash recording
+                  } else {
+                    const reason = `FORBIDDEN: Cannot modify protected path '${relPath}' (gitignore protected).`;
+                    await trackViolation({
+                      type: "write_protected",
+                      tool: toolName,
+                      detail: reason,
+                      suggestion: `Gitignore protected. Use protect.allow to exempt specific paths.`,
+                    }, "git_policy");
+                    ui.notify(ctx, reason);
+                    return { block: true, reason };
                   }
+                } else if (isGitignoreModifyAllowedGrant(state, relPath)) {
+                  // 235 D4: the gitignore layer WOULD have refused this path
+                  // (not allow-listed, not hardcoded) and `gitignoreModify:
+                  // "allow"` let it through — leave the throttled trace.
+                  await auditGitignoreModifyAllowed(relPath, meta.currentStage, meta.pipelineId);
                 }
               }
+            }
+            // 235 D4: the allow-whitelist grant also leaves a trace when the
+            // gitignore layer is inert (`gitignoreModify === "allow"`).
+            if (stageCheck.status === "allow-whitelist" && isGitignoreModifyAllowedGrant(state, relPath)) {
+              await auditGitignoreModifyAllowed(relPath, meta.currentStage, meta.pipelineId);
             }
             // "allow-whitelist" → fall through to hash recording (gitignore exemption implicit)
           }

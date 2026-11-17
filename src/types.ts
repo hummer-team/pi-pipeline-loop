@@ -1980,6 +1980,14 @@ export interface ProtectConfig {
   gitignore?: boolean;
 
   /**
+   * 235 D4: does gitignore participate in MODIFY protection?
+   * - "protect" (default): a gitignored path is refused for write/edit/bash (pre-235).
+   * - "allow": gitignored paths become writable/deletable; `git add`/`commit`
+   *   interception is UNCHANGED (that chain never honours this key).
+   */
+  gitignoreModify?: "protect" | "allow";
+
+  /**
    * Additional hardcoded protected paths (merged with built-in `.pi/`, `AGENTS.md`, `.git/`).
    * These paths cannot be exempted via the `allow` list.
    */

@@ -144,6 +144,7 @@ bun add @earendil-works/pi-pipeline
 - `output.pipelineStage`：是否在 TUI 状态栏显示阶段转换（默认 true）。状态栏格式：`[ {pipelineId} • {stage} -> {nextStage} ]`（nextStage 置灰；completed 无箭头；无 meta 时回退 `Pipeline → {stage}`）
 - `protect`：文件保护配置（详见 3.2 节）
   - `gitignore`：是否解析 `.gitignore` 动态保护（默认 true）
+  - `gitignoreModify`：**235 新增** gitignore 是否参与**修改保护**（`"protect"`（默认）| `"allow"`）。`"allow"` 时 gitignored 路径对 `write`/`edit`/`bash` 三条链可写可删；**`git add`/`commit` 拦截不受影响**（该链永不读取此键）。与 `allow` 的区别：`allow` 是**按路径**豁免，`gitignoreModify` 是**整层**开关
   - `paths`：追加硬编码保护路径（与内置 `.pi/`、`AGENTS.md`、`.git/` 合并）
   - `allow`：仅放开 gitignore 动态保护的**编辑**权限（git add/commit 仍拦截）
   - `gitModify`：全局 git 写操作策略（`"allow"` | `"block"`）。控制 git 原生写子命令（add/commit/merge 等）在各阶段是否允许。三级解析链：`stages.{stage}.protect.gitModify > protect.gitModify > 内置矩阵默认`。内置矩阵：clarify/plan/review/completed/awaiting_human = `"block"`；develop/fix = `"allow"`。危险子命令（filter-branch、reset --hard、push --force 等）恒拒，不受此配置影响
