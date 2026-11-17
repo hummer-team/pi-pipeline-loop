@@ -726,20 +726,33 @@ async function checkBashFileTargets(
 
   // 194 Phase 3 (C4): a blocked/readonly lifecycle (fail-closed identity,
   // stale/unknown closed-loop child, paused loop, unproven finished release)
-  // refuses EVERY mutating target BEFORE the session allowance, the stage
-  // whitelist and any protection opening can pass.
+  // refuses every IN-ROOT mutating target BEFORE the session allowance, the
+  // stage whitelist and any protection opening can pass.
+  // 235 D11: the freeze is scoped to the PROJECT — out-of-root targets fall
+  // through to the governed outside-root branch below (read-only stages keep
+  // the allowed-roots gate via `isOutsideRootGoverned`; develop/fix keep the
+  // legacy unrestricted behaviour), so `bash` and `write` agree on `/tmp`.
   if (targets.length > 0 && (access.policy.mode === "blocked" || access.policy.mode === "readonly")) {
-    const reason =
-      `FORBIDDEN: Bash command mutates files while the design-review lifecycle refuses writes ` +
-      `(${access.policy.reason ?? access.policy.mode}). Writable now: ${describeWriteScope(access.policy)}`;
-    await trackViolation({
-      type: "write_protected",
-      tool: "bash",
-      detail: reason,
-      suggestion: "Resolve the lifecycle state via the owner (decision / recovery) first.",
-    }, "dynamic_write_scope");
-    ui.notify(ctx, reason);
-    return { block: true, reason };
+    const inRootMutating = targets.some((t) => {
+      // Bare shell operators leak through the file-arg extractor — they are
+      // not filesystem targets.
+      if (["<", ">", ">>", "|"].includes(t.target)) return false;
+      const abs = path.isAbsolute(t.target) ? t.target : path.join(config.projectRoot, t.target);
+      return toProjectRelative(config.projectRoot, abs) !== null;
+    });
+    if (inRootMutating) {
+      const reason =
+        `FORBIDDEN: Bash command mutates project files while the design-review lifecycle refuses writes ` +
+        `(${access.policy.reason ?? access.policy.mode}). Writable now: ${describeWriteScope(access.policy)}`;
+      await trackViolation({
+        type: "write_protected",
+        tool: "bash",
+        detail: reason,
+        suggestion: "Resolve the lifecycle state via the owner (decision / recovery) first.",
+      }, "dynamic_write_scope");
+      ui.notify(ctx, reason);
+      return { block: true, reason };
+    }
   }
 
   const sessionPaths = meta.sessionAllowedWritePaths || [];
@@ -1860,20 +1873,25 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
         const writePolicy = lifecycleAccess.policy;
         const drState = meta.designReview;
 
-        // blocked/readonly lifecycle: refuse EVERY write attempt, fail closed,
-        // before any whitelist/session-allowance opening can pass.
+        // blocked/readonly lifecycle: refuse every IN-ROOT write attempt,
+        // fail closed, before any whitelist/session-allowance opening can
+        // pass. 235 D11: out-of-root targets fall through to the same
+        // governed outside-root branch the in-root path uses below, so
+        // `write /tmp/x.ts` and `bash … /tmp/x.ts` reach one verdict.
         if (writePolicy.mode === "blocked" || writePolicy.mode === "readonly") {
-          const reason =
-            `FORBIDDEN: Path '${relPath ?? absPath}' is refused by the design-review lifecycle ` +
-            `(${writePolicy.reason ?? writePolicy.mode}). Writable now: ${describeWriteScope(writePolicy)}`;
-          await trackViolation({
-            type: "write_protected",
-            tool: toolName,
-            detail: reason,
-            suggestion: "Resolve the lifecycle state via the owner (decision / recovery) first.",
-          }, "dynamic_write_scope");
-          ui.notify(ctx, reason);
-          return { block: true, reason };
+          if (relPath !== null) {
+            const reason =
+              `FORBIDDEN: Path '${relPath}' is refused by the design-review lifecycle ` +
+              `(${writePolicy.reason ?? writePolicy.mode}). Writable now: ${describeWriteScope(writePolicy)}`;
+            await trackViolation({
+              type: "write_protected",
+              tool: toolName,
+              detail: reason,
+              suggestion: "Resolve the lifecycle state via the owner (decision / recovery) first.",
+            }, "dynamic_write_scope");
+            ui.notify(ctx, reason);
+            return { block: true, reason };
+          }
         }
 
         // 218 Phase 2 (T2.6): the merged-decision inputs are needed by BOTH

@@ -478,7 +478,7 @@ export function describeWriteScope(policy: DesignReviewWritePolicy): string {
     case "blocked":
       return `nothing — this run's identity or output binding cannot be proven (${policy.reason ?? "unknown"})`;
     case "readonly":
-      return `nothing — the loop is paused waiting for the owner (${policy.reason ?? "paused"})`;
+      return `nothing — the loop is paused waiting for the owner (${policy.reason ?? "paused"}); project-external targets follow protect.allowOutsideRoot (scratch files belong there)`;
     case "scoped": {
       if (policy.writable.length === 0) {
         return `nothing — this ${policy.operationKind ?? "design-review"} operation writes no model-owned files${policy.reason ? ` (${policy.reason})` : ""}`;
