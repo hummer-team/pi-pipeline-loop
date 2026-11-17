@@ -29,6 +29,7 @@ import { createToolGuard } from "../../core/tool-guard";
 import { makeTestConfig, makeTestMeta, createMockCtx, STAGE_LIST } from "../helpers";
 import { resetGitignoreCache } from "../../utils/gitignore";
 import { initAuditLog } from "../../utils/auditLog";
+import { __resetMemoryThrottle } from "../../utils/audit-throttle";
 import { isFrozen, executeDecision } from "../../core/flow-state";
 import { readDenialCount, recordDenial } from "../../core/write-scope/denials";
 import type { PipelineConfig, SessionMeta, WhitelistMissMode } from "../../types";
@@ -44,6 +45,11 @@ let TMP: string;
 
 beforeEach(async () => {
   resetGitignoreCache();
+  // 235 D6: the `protect_breaker_notify` audit is throttled by a PROCESS-level
+  // in-memory map keyed on `${stage}:${guardSource}` only. A sibling suite that
+  // trips the same bucket under the default (notify) config would otherwise
+  // swallow this file's notify audit and make the assertions order-dependent.
+  __resetMemoryThrottle();
   TMP = join(tmpdir(), "pi-wlmiss-dec-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6));
   await fs.mkdir(TMP, { recursive: true });
   // .tmp-r4/ is gitignore-protected; secure/ is protect.paths-protected;
