@@ -19,6 +19,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -289,6 +290,23 @@ function gitStatusFn(stdout: string, code = 0): ExecFn {
   };
 }
 
+/**
+ * 235 CR-1-3: a REAL git execution for the cases that must observe git's own
+ * untracked-file collapsing. Injected through the same `ExecFn` seam production
+ * uses — the production modules still never fall back to `child_process`.
+ */
+const realGitExec: ExecFn = async (cmd, args, cwd) =>
+  await new Promise((resolve) => {
+    execFile(cmd, args, { cwd, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+      const exitCode = error === null
+        ? 0
+        : typeof (error as { code?: unknown }).code === "number"
+          ? (error as { code: number }).code
+          : 1;
+      resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code: exitCode });
+    });
+  });
+
 function cleanBaseline(h: Harness, overrides: Partial<CodeDenyBaseline> = {}): CodeDenyBaseline {
   return {
     capturedAt: Date.now(),
@@ -375,6 +393,61 @@ describe("235 Phase 7: the code-directory evidence chain", () => {
     expect(okRun.designReviewOutcome?.kind).toBe("update");
     if (okRun.designReviewOutcome?.kind === "update") {
       expect(okRun.designReviewOutcome.status).toBe("ready");
+    }
+  });
+
+  it("a new file inside an already-untracked deny directory fails the update", async () => {
+    harness = makeHarness();
+    const h = harness;
+    writeDeliverables(h, UPDATE_OP_ID);
+
+    // 235 CR-1-3: REAL git, because the bug only exists in git's own output
+    // shape. A wholly-untracked deny directory is collapsed to ONE `?? src/`
+    // entry by default; with `-uall` every file inside it is listed.
+    const init = await realGitExec("git", ["init"], h.projectRoot);
+    expect(init.code).toBe(0);
+    fs.mkdirSync(path.join(h.projectRoot, "src", "generated"), { recursive: true });
+    // NOT staged: at dispatch time the directory is already untracked as a whole.
+    fs.writeFileSync(path.join(h.projectRoot, "src", "generated", "existing.ts"), "export const x = 1;\n", "utf-8");
+
+    const codeDeny = resolveStageCodeDeny(h.config, "plan");
+    const capture = await captureCodeDenyBaseline({
+      execFn: realGitExec,
+      projectRoot: h.projectRoot,
+      codeDeny,
+    });
+    const baseline = capture.baseline;
+    expect(baseline).toBeDefined();
+    // `-uall` is what makes the baseline name the FILE — without it this is the
+    // collapsed "src/generated/" entry and the delta below would be empty.
+    expect(baseline!.paths).toContain("src/generated/existing.ts");
+    expect(baseline!.paths).not.toContain("src/generated/");
+
+    // The write the guard never saw (an external tool wrote it): same directory,
+    // one new file. Only `-uall` makes this produce a delta.
+    fs.writeFileSync(path.join(h.projectRoot, "src", "generated", "evil.ts"), "export const y = 2;\n", "utf-8");
+
+    const evidence = await collectCodeDenyEvidence({
+      projectRoot: h.projectRoot,
+      codeDeny,
+      baseline: baseline!,
+      granted: { present: true, paths: [], truncated: false },
+      execFn: realGitExec,
+    });
+    expect(evidence.crosscheckSkipped).toBeUndefined();
+    expect(evidence.violations).toContain("src/generated/evil.ts");
+    // The pre-existing file is baseline dirt, never blamed on this update.
+    expect(evidence.violations).not.toContain("src/generated/existing.ts");
+    expect(evidence.evidence).not.toBe("none");
+
+    // …and the verifier refuses to certify the update: NOT `ready`.
+    const meta = updateMeta(h, { granted: [], baseline: baseline! });
+    const vr = await runVerification(h.config, meta, [], { execFn: realGitExec });
+    const out = vr.designReviewOutcome;
+    expect(out?.kind).toBe("invalid");
+    if (out?.kind === "invalid") {
+      expect(out.failures[0]!.detail).toContain("code_deny_violation");
+      expect(out.failures[0]!.detail).toContain("src/generated/evil.ts");
     }
   });
 
@@ -717,7 +790,9 @@ describe("235 Phase 7: the code-deny baseline sample", () => {
     });
     expect(seen).toHaveLength(1);
     expect(seen[0]!.cmd).toBe("git");
-    expect(seen[0]!.args).toEqual(["status", "--porcelain", "-z", "--", "src/", "scripts/"]);
+    // 235 CR-1-3: `-uall` is part of the frozen argv — without it a wholly
+    // untracked deny directory collapses into one `?? dir/` entry.
+    expect(seen[0]!.args).toEqual(["status", "--porcelain", "-z", "-uall", "--", "src/", "scripts/"]);
     expect(seen[0]!.cwd).toBe("/tmp/project");
     expect(capture.baseline?.paths).toEqual(["src/a.ts"]);
 

@@ -72,7 +72,15 @@ export function parsePorcelainZ(stdout: string): string[] {
 }
 
 /**
- * Sample `git status --porcelain -z -- <codeDeny...>` at dispatch time.
+ * Sample `git status --porcelain -z -uall -- <codeDeny...>` at dispatch time.
+ *
+ * 235 CR-1-3: `-uall` is REQUIRED, never optional. Git's default
+ * `status.showUntrackedFiles=normal` collapses a wholly-untracked directory
+ * into ONE `?? src/generated/` entry. When dispatch sampling happens while that
+ * directory is ALREADY untracked (a leftover build artifact, a previous
+ * update), a code file created inside it later produces the SAME collapsed
+ * entry ⇒ an empty delta ⇒ the fail-open this channel exists to prevent. With
+ * `-uall` both samples list the individual files, so the delta is real.
  *
  * @param input.execFn - Injected shell execution (absent ⇒ honest skip).
  * @param input.projectRoot - Working directory of the repository.
@@ -96,7 +104,11 @@ export async function captureCodeDenyBaseline(input: {
     return { baseline: { capturedAt: Date.now(), paths: [], codeDeny } };
   }
   try {
-    const res = await input.execFn("git", ["status", "--porcelain", "-z", "--", ...codeDeny], input.projectRoot);
+    const res = await input.execFn(
+      "git",
+      ["status", "--porcelain", "-z", "-uall", "--", ...codeDeny],
+      input.projectRoot,
+    );
     if (res.code !== 0) return { skipped: "git_failed" };
     return {
       baseline: {

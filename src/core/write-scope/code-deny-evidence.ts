@@ -103,7 +103,10 @@ export async function collectCodeDenyEvidence(
       try {
         const res = await input.execFn(
           "git",
-          ["status", "--porcelain", "-z", "--", ...codeDeny],
+          // 235 CR-1-3: `-uall` MUST match the dispatch-side sample verbatim —
+          // without it a wholly-untracked deny directory is collapsed into one
+          // entry and a file created inside it produces no delta (fail-open).
+          ["status", "--porcelain", "-z", "-uall", "--", ...codeDeny],
           input.projectRoot,
         );
         if (res.code !== 0) {
