@@ -127,6 +127,8 @@ export function createPipelineVerify(
         roleCtx: ctx,
         rawUi: sessionCtx.ui,
         pi: (sessionCtx as any).pi,
+        // 235 D10 (DR-1-1): shell capability for the code-deny baseline sample.
+        ...(deps?.execFn ? { verificationOptions: { execFn: deps.execFn } } : {}),
       });
       const coordinatorResult = await coordinateDesignReview(coordinatorCtx, meta, "verify");
       if (coordinatorResult.status === "handled") {

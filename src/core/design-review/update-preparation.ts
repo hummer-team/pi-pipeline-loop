@@ -28,6 +28,7 @@ import fs from "node:fs/promises";
 import type {
   DesignReviewOperation,
   DesignReviewState,
+  ExecFn,
   PipelineConfig,
   SessionMeta,
 } from "../../types";
@@ -48,6 +49,8 @@ import { findWriteScopeConflicts } from "./write-policy";
 import { resolveProtectConfig } from "../../utils/protect";
 import { loadGitignoreInfo } from "../../utils/gitignore";
 import { safeWriteAuditLog } from "../../utils/auditLog";
+import { resolveStageCodeDeny } from "../write-scope/code-deny";
+import { captureCodeDenyBaseline, type CodeDenyBaseline } from "../write-scope/code-deny-baseline";
 
 /** A prepared, dispatchable update candidate (nothing persisted yet). */
 export interface UpdateDispatchCandidate {
@@ -71,6 +74,13 @@ export interface UpdateDispatchCandidate {
   artifact: StandaloneUpdateArtifact;
   /** Which template produced `prompt` (audit provenance). */
   selection: DesignReviewUpdateTemplateSelection;
+  /**
+   * 235 D10 (ii-b): code-deny git-status baseline sampled at DISPATCH time.
+   * Absent when the sample could not run (already audited as
+   * `code_deny_crosscheck_skipped`); the coordinator commits it as
+   * `designReview.codeDenyBaseline` in the SAME strict commit as the operation.
+   */
+  codeDenyBaseline?: CodeDenyBaseline;
 }
 
 export type UpdatePreparationResult =
@@ -98,6 +108,12 @@ export interface UpdatePreparationRequest {
   issueIds: readonly string[];
   /** Stage visit the candidate operation is bound to (fresh plan visit). */
   stageVisitId: number;
+  /**
+   * 235 D10 (ii-b): injected shell execution for the code-deny baseline
+   * sample. Absent (an entry without shell capability) degrades the sample to
+   * `exec_fn_unavailable` — audited, never blocking.
+   */
+  execFn?: ExecFn;
 }
 /** Step 1+2: baseline read + C1 descriptor pinning. */
 async function pinUpdateCandidate(
@@ -282,6 +298,28 @@ export async function prepareUpdateDispatch(
     return { ok: false, reason: scope.reason, detail: scope.detail };
   }
 
+  // 235 D10 (ii-b): sample the code-deny git baseline at DISPATCH time. This
+  // function is the ONLY common entry of the two production dispatch paths
+  // (FAIL consumption + `update_ready` retry), so the sample lives here.
+  // DR-2-5: the stage is the SAME `meta.currentStage` the verifier and the
+  // guard resolve their deny set from — never a hardcoded "plan".
+  const codeDeny = resolveStageCodeDeny(req.config, req.meta.currentStage);
+  const sample = await captureCodeDenyBaseline({
+    execFn: req.execFn,
+    projectRoot: req.config.projectRoot,
+    codeDeny,
+  });
+  if (sample.skipped !== undefined) {
+    // Fail-open: a failed sample NEVER blocks the review loop. The degradation
+    // is audited so the missing crosscheck is observable, and verification
+    // later relies on the (ii-a) granted-writes channel only.
+    await safeWriteAuditLog("code_deny_crosscheck_skipped", {
+      round: String(req.baseState.round),
+      operationId: pinned.operation.operationId,
+      reason: sample.skipped,
+    }, "warn");
+  }
+
   return {
     ok: true,
     candidate: {
@@ -292,6 +330,7 @@ export async function prepareUpdateDispatch(
       receiptDoc: pinned.artifact.receiptDoc,
       artifact: pinned.artifact,
       selection: rendered.selection,
+      ...(sample.baseline !== undefined ? { codeDenyBaseline: sample.baseline } : {}),
     },
   };
 }

@@ -1061,9 +1061,15 @@ export async function maybeHandleConfirmGate(
     isChild?: boolean;
     /** Phase 1 / 181: child session file, recorded in the suppression audit. */
     sessionFile?: string;
+    /**
+     * 235 D10 (DR-1-1): injected shell execution forwarded into the
+     * design-review entry dispatch so the code-deny baseline can be sampled.
+     * Absent ⇒ audited `exec_fn_unavailable` degradation.
+     */
+    execFn?: ExecFn;
   },
 ): Promise<ConfirmGateResult> {
-  const { mode, needConfirm, defaultReject, isChild = false, sessionFile } = opts;
+  const { mode, needConfirm, defaultReject, isChild = false, sessionFile, execFn } = opts;
   const source = opts.source ?? "owner_settled";
   const currentStage = meta.currentStage;
   const stageConfig = config.stages[currentStage];
@@ -1495,6 +1501,8 @@ export async function maybeHandleConfirmGate(
           config,
           meta: freshMeta,
           state: initialState,
+          // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+          ...(execFn ? { execFn } : {}),
         });
         ui.notify(
           ctx,
@@ -1848,6 +1856,8 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
         roleCtx: ctx,
         rawUi: ctx.ui,
         pi: ctx.pi,
+        // 235 D10 (DR-1-1): shell capability for the code-deny baseline sample.
+        ...(deps?.execFn ? { verificationOptions: { execFn: deps.execFn } } : {}),
       });
       const coordinatorResult = await coordinateDesignReview(coordinatorCtx, meta, "advance");
       if (coordinatorResult.status === "handled" && coordinatorResult.action === "frozen") {
@@ -2276,6 +2286,8 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
             needConfirm: args.needConfirm === true,
             isChild: role.isChild,
             sessionFile: role.sessionFile,
+            // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+            ...(deps?.execFn ? { execFn: deps.execFn } : {}),
           });
           if (gate.result === "handled") {
             if (gate.action === "advanced" || gate.action === "routed") {
@@ -2505,6 +2517,8 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
           config,
           meta: ctx.session.getMeta() ?? meta,
           state: drEntry.state,
+          // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+          ...(deps?.execFn ? { execFn: deps.execFn } : {}),
         });
         if (!dispatched.ok) {
           await safeWriteStageAudit(config, "design_review_dispatch_pending", meta, {

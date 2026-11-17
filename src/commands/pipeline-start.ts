@@ -9,7 +9,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import type { PipelineConfig, PipelineStage, Command, SessionMeta, StartStageMode } from "../types";
+import type { PipelineConfig, PipelineStage, Command, ExecFn, SessionMeta, StartStageMode } from "../types";
 import {
   AUDIT_THROTTLE_WINDOW_MS,
   DEFAULT_VERIFY_FILE,
@@ -832,7 +832,16 @@ export async function dispatchAfterResume(
   meta: SessionMeta,
   doc: string,
   forwardArgs?: string,
-  opts?: { startedBy?: PipelineStartedBy },
+  opts?: {
+    startedBy?: PipelineStartedBy;
+    /**
+     * 235 D10 (DR-1-1): injected shell execution forwarded to the design-review
+     * coordinator so update dispatch can sample the code-deny git baseline.
+     * Absent ⇒ audited `exec_fn_unavailable` degradation (never a
+     * `child_process` fallback).
+     */
+    execFn?: ExecFn;
+  },
 ): Promise<StartDispatchOutcome> {
   const stage = meta.currentStage;
 
@@ -895,6 +904,8 @@ export async function dispatchAfterResume(
         pipelineUiCtx: ctx,
         pi: ctx.pi,
         spawnOverride: ctx.spawnOverride,
+        // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+        ...(opts?.execFn ? { verificationOptions: { execFn: opts.execFn } } : {}),
       });
       try {
         const takeoverResult = await coordinateDesignReview(takeoverCtx, freshMetaD, "advance");
@@ -962,6 +973,8 @@ export async function dispatchAfterResume(
       pi: ctx.pi,
       // Pass through spawnOverride test hook if provided (for testability)
       spawnOverride: ctx.spawnOverride,
+      // 235 D10 (DR-1-1): shell capability for the code-deny baseline sample.
+      ...(opts?.execFn ? { verificationOptions: { execFn: opts.execFn } } : {}),
     });
 
     try {
@@ -1336,6 +1349,12 @@ export async function startNewPipeline(
    * that MUST ride the same commit (§2.1). Absent ⇒ human TUI gate, no budget.
    */
   entryAuth?: { autoJobId?: string; autoJob?: NonNullable<SessionMeta["autoJob"]> },
+  /**
+   * 235 D10 (DR-1-1): injected shell execution forwarded into the
+   * design-review entry dispatch so the code-deny baseline can be sampled.
+   * Absent ⇒ audited `exec_fn_unavailable` degradation.
+   */
+  deps?: { execFn?: ExecFn },
 ): Promise<{
   success: boolean;
   message?: string;
@@ -1544,6 +1563,8 @@ export async function startNewPipeline(
       // freeze predicate.
       meta: (ctx?.session?.getMeta?.() as SessionMeta | undefined) ?? newMeta,
       state: startEntryAuth.state,
+      // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+      ...(deps?.execFn ? { execFn: deps.execFn } : {}),
     });
     // Same audit family as the resume side (`dispatch_after_resume`) —
     // existing key, new trigger value (§1.1). One row per entry dispatch,
@@ -2103,7 +2124,19 @@ async function handleAbortedPipeline(
   return startNewPipeline(ctx, config, ui, file || meta.requirementDoc || "", "clarify", meta, forwardArgs);
 }
 
-export function createPipelineStartCommand(config: PipelineConfig): Command {
+/**
+ * 235 D10 (DR-1-1): dependencies forwarded into the design-review entries so
+ * the code-deny git baseline can be sampled at update dispatch.
+ */
+export interface PipelineStartDeps {
+  /** Dependency-injected shell execution (replaces child_process). */
+  execFn?: ExecFn;
+}
+
+export function createPipelineStartCommand(
+  config: PipelineConfig,
+  deps?: PipelineStartDeps,
+): Command {
   return {
     name: "pipeline-start",
     description:
@@ -2185,7 +2218,9 @@ export function createPipelineStartCommand(config: PipelineConfig): Command {
             const pipelineUI = createPipelineUI(config);
             const onStageChanged = async (fresh: SessionMeta): Promise<void> => {
               const doc = fresh.requirementDoc ?? "";
-              await dispatchAfterResume(ctx, config, pipelineUI, fresh, doc);
+              await dispatchAfterResume(ctx, config, pipelineUI, fresh, doc, undefined, {
+                ...(deps?.execFn ? { execFn: deps.execFn } : {}),
+              });
             };
             const menu = await requestDecision(
               // 217 review issue 1 (High): forward the declared capability —

@@ -43,6 +43,7 @@ import {
 } from "../../core/design-review/update-artifact";
 import { computeSectionHashes } from "../../core/design-review/section-hashes";
 import { PAUSED_NO_CHANGE_NEXT_STEP } from "../../core/write-scope/refusal-copy";
+import { resolveStageCodeDeny } from "../../core/write-scope/code-deny";
 import { initAuditLog, __resetAuditDirPath } from "../../utils/auditLog";
 import { __resetMemoryThrottle } from "../../utils/audit-throttle";
 import {
@@ -244,11 +245,30 @@ function pausedNoChangeMeta(
     currentStage: "plan",
     pipelineId: PIPELINE_ID,
     requirementDoc: path.join(h.projectRoot, REQUIREMENT_DOC),
+    // 235 D10: the fixture represents an operation that WAS dispatched by
+    // `handleFail` / `handleUpdateReady`, and from this phase on every such
+    // dispatch writes the granted-write ledger reset (+ the code-deny git
+    // baseline) in the SAME strict commit. Without them the evidence chain
+    // correctly refuses to certify — the fixture would be modelling a legacy
+    // in-flight operation, not a dispatched one.
+    designReviewScopedWrites: {
+      operationId: UPDATE_OP_ID,
+      pipelineId: PIPELINE_ID,
+      paths: [],
+      recordedAt: Date.now(),
+      updatedAt: Date.now(),
+    },
     designReview: {
       ...base,
       phase: "paused",
       pauseReason: "no-change",
       reportDoc: h.reviewDoc,
+      // Sampled over the SAME stage the verifier enforces (DR-2-5).
+      codeDenyBaseline: {
+        capturedAt: Date.now(),
+        paths: [],
+        codeDeny: resolveStageCodeDeny(h.config, "plan"),
+      },
       // The preparation-time section-hash baseline the update was DISPATCHED
       // with (`coordinator.ts:1495`). Without it the standalone receipt is
       // judged through the legacy aggregate path
@@ -318,12 +338,14 @@ function coordinatorCtx(
     pi: { sendUserMessage: () => {} },
     // The counting exec is always injected: it only reaches the shell when the
     // harness installed a verify contract, where it is the run counter.
+    // 235 D10: it now ALSO serves the code-deny git crosscheck, so the counter
+    // is keyed on the probe command itself (one `requiredCommands` call per
+    // verification run) instead of raw execFn invocations.
     verificationOptions: {
       execFn: async (cmd, args, cwd) => {
-        void cmd;
         void args;
         void cwd;
-        h.verificationRuns.count += 1;
+        if (cmd === "self-heal-probe") h.verificationRuns.count += 1;
         return { stdout: "", stderr: "", code: 0 };
       },
     },

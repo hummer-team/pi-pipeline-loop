@@ -146,7 +146,7 @@ export function createAgentSettled(
       if (rawMeta && (await consumeAutoStopPending(ctx, config, rawMeta, { ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}) }))) return;
       // 227 Phase 2 (D-8): complete a child-deferred design-review entry — the
       // owner is the ONLY session that can authorise the domain.
-      if (rawMeta && (await maybeEnterPendingDesignReview(ctx, config, rawMeta))) return;
+      if (rawMeta && (await maybeEnterPendingDesignReview(ctx, config, rawMeta, { ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}) }))) return;
       if (rawMeta && (await handleAutoSettle(ctx, config, rawMeta))) return;
 
       // 227 review fix (issue 1): the re-prompt wrapper starts HERE — after
@@ -632,6 +632,10 @@ export function createAgentSettled(
             roleCtx: ctx,
             rawUi: ctx.ui,
             pi: ctx.pi,
+            // 235 D10 (DR-1-1): forward the shell capability so update
+            // dispatch can sample the code-deny git baseline; without it the
+            // sample degrades to an audited `exec_fn_unavailable` skip.
+            ...(verifyOptions !== undefined ? { verificationOptions: { ...verifyOptions } } : {}),
           });
           const runningPhase = drFlow.state?.phase === "review_running" || drFlow.state?.phase === "update_running";
           // 235 D1: do NOT consume a running phase while the bound operation is

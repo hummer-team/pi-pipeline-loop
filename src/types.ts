@@ -858,6 +858,24 @@ export interface SessionMeta {
   };
 
   /**
+   * 235 D10 (ii-a): project-relative paths the design-review guard GRANTED
+   * during the CURRENT operation. Self-invalidating on operationId+pipelineId
+   * (see write-scope/denials.ts for the same discipline); capped and
+   * de-duplicated so a chatty executor cannot grow meta without bound.
+   * `recordedAt` is written by the dispatch-time reset even when `paths` is
+   * empty — its PRESENCE is the proof that the recorder ran for this
+   * operation ("no writes" vs "no evidence" must stay distinguishable).
+   */
+  designReviewScopedWrites?: {
+    operationId: string;
+    pipelineId?: string;
+    paths: string[];
+    truncated?: boolean;
+    recordedAt: number;
+    updatedAt: number;
+  };
+
+  /**
    * C2 flag: set true when stage_advance successfully advances within the current turn.
    * Consumed by agent_settled to skip redundant verification (idempotent guard).
    * Cleared after agent_settled processes it, or on stage transitions.
@@ -1628,6 +1646,16 @@ export type DesignReviewState = {
    * renders from it; absent ⇒ the directive falls back to "undeclared".
    */
   lastDeclaredScope?: { phases: number[]; sections: string[] };
+
+  /**
+   * 235 D10 (ii-b): code-deny git-status baseline sampled at update dispatch.
+   * `codeDeny` pins the set that was sampled so the verification-time delta
+   * compares like with like even if the config changed mid-operation; when
+   * the CURRENT set differs (DR-2-5) the crosscheck is skipped +
+   * `code_deny_crosscheck_skipped: code_deny_changed` is audited instead of
+   * mixing two sets.
+   */
+  codeDenyBaseline?: { capturedAt: number; paths: string[]; codeDeny: string[] };
 
   /** Timestamp when authorization was granted */
   authorizedAt: number;

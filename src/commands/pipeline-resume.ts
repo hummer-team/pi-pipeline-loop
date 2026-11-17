@@ -30,7 +30,7 @@
  *   - With --force-resume → explicit skip, executeDecision("resume") + dispatch (Phase 6 / 195)
  */
 
-import type { PipelineConfig, Command, SessionMeta } from "../types";
+import type { PipelineConfig, Command, ExecFn, SessionMeta } from "../types";
 import { isFrozen, getFlowState, executeDecision, formatFrozenReason, requestDecision, resolveDecisionReason, formatDecisionMenuHint } from "../core/flow-state";
 import { dispatchAfterResume } from "./pipeline-start";
 import { createPipelineUI, syncStageStatusBar } from "../core/pipeline-ui";
@@ -86,6 +86,11 @@ async function idempotentStageDispatch(
   ui: ReturnType<typeof createPipelineUI>,
   currentMeta: SessionMeta,
   forwardArgs?: string,
+  /**
+   * 235 D10 (DR-1-1): shell capability forwarded to the dispatch seam so the
+   * code-deny baseline can be sampled for a design-review update dispatch.
+   */
+  deps?: { execFn?: ExecFn },
 ): Promise<void> {
   const stage = currentMeta.currentStage;
   // Clarify is launched by the canonical entry (`dispatchAfterResume` →
@@ -131,7 +136,9 @@ async function idempotentStageDispatch(
 
   if (shouldSpawn) {
     const doc = currentMeta.requirementDoc ?? "";
-    await dispatchAfterResume(ctx, config, ui, currentMeta, doc, forwardArgs || undefined);
+    await dispatchAfterResume(ctx, config, ui, currentMeta, doc, forwardArgs || undefined, {
+      ...(deps?.execFn ? { execFn: deps.execFn } : {}),
+    });
   }
 }
 
@@ -141,7 +148,14 @@ async function idempotentStageDispatch(
  * @param config - The pipeline configuration
  * @returns A Command object for the "pipeline-resume" slash command
  */
-export function createPipelineResumeCommand(config: PipelineConfig): Command {
+export function createPipelineResumeCommand(
+  config: PipelineConfig,
+  /**
+   * 235 D10 (DR-1-1): dependencies forwarded into the design-review entries so
+   * the code-deny git baseline can be sampled at update dispatch.
+   */
+  deps?: { execFn?: ExecFn },
+): Command {
   const ui = createPipelineUI(config);
 
   return {
@@ -236,6 +250,8 @@ export function createPipelineResumeCommand(config: PipelineConfig): Command {
           pipelineUi: ui,
           pipelineUiCtx: ctx,
           pi: ctx.pi,
+          // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+          ...(deps?.execFn ? { verificationOptions: { execFn: deps.execFn } } : {}),
         });
         const coordResult: CoordinatorResult = await coordinateDesignReview(coordCtx, meta, "settle");
         if (coordResult.status === "handled") {
@@ -462,7 +478,10 @@ export function createPipelineResumeCommand(config: PipelineConfig): Command {
         if (!forceResume) {
           const onStageChangedForResume = async (freshMeta: SessionMeta): Promise<void> => {
             const doc = freshMeta.requirementDoc ?? "";
-            await dispatchAfterResume(ctx, config, ui, freshMeta, doc, forwardArgs || undefined);
+            await dispatchAfterResume(ctx, config, ui, freshMeta, doc, forwardArgs || undefined, {
+              // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+              ...(deps?.execFn ? { execFn: deps.execFn } : {}),
+            });
           };
           const menu = await requestDecision(
             // 217 review issue 1 (High): forward the declared capability — the
@@ -542,7 +561,9 @@ export function createPipelineResumeCommand(config: PipelineConfig): Command {
                 // above (`resume_dispatch_skipped_live`).
                 if (menu.decision !== "resume") {
                   // Shared idempotent dispatch helper (probe-live skip + spawn)
-                  await idempotentStageDispatch(ctx, config, ui, current, forwardArgs);
+                  await idempotentStageDispatch(ctx, config, ui, current, forwardArgs, {
+                    ...(deps?.execFn ? { execFn: deps.execFn } : {}),
+                  });
                 }
               }
               return { message: "Decision executed." };

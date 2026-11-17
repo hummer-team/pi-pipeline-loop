@@ -208,7 +208,9 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
     // never register it (role gate below).
     let ownerEscalationObserverAttached = false;
     const hooks = [
-      createSessionStarter(config),
+      // 235 D10 (DR-1-1): execFn forwarded into session start so design-review
+      // update dispatch can sample the code-deny git baseline.
+      createSessionStarter(config, { execFn }),
       // 210 Phase 0: execFn injected here (consumed by Phase 6 review change
       // evidence) — same wrapped pi.exec() the verifiers use.
       createPromptInjector(config, { execFn }),
@@ -566,10 +568,10 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
     // ── Commands registration (bridge: SDK registerCommand(name, { handler }) → internal Command) ──
     const commands = [
       createPipelineStatusCommand(config),
-      createPipelineStartCommand(config),
+      createPipelineStartCommand(config, { execFn }),
       createPipelineInitCommand(config),
       createPipelineQuitCommand(config),
-      createPipelineResumeCommand(config),
+      createPipelineResumeCommand(config, { execFn }),
       // 206 Phase 4: archive command gets the wrapped execFn for system-zip DI
       createPipelineArchiveCommand(config, { execFn }),
       // 219 Phase 4: auto pipeline (job menu + internal --next continuation)

@@ -140,6 +140,8 @@ import { sendTrustedOwnerWake } from "../stage-executor/turn-source";
 import { safeWriteAuditLog } from "../../utils/auditLog";
 import { shouldEmitWithinWindow } from "../../utils/audit-throttle";
 import { AUDIT_THROTTLE_WINDOW_MS } from "../../constants";
+// 235 D10 (ii-a): the dispatch-time granted-write ledger reset.
+import { resetScopedWrites } from "../write-scope/scoped-writes";
 // 227 Phase 2 (D-14): in an auto job `request-human` is never a menu.
 import { resolveAutoHumanFallback, applyAutoHumanFallback } from "./auto-human-fallback";
 // 227 Phase 2: the job onFail policy is read through the ONE active-job reader.
@@ -578,7 +580,16 @@ async function handleReviewReady(
 
   // Commit operation to state (this also transitions to review_running) —
   // STRICT commit; failure means zero external calls happened.
-  const committedState = commitDesignReviewOperation(ctx.session, preparedOp, drState);
+  // 235 D10 (ii-a): the SAME commit also RESETS the granted-write ledger, so
+  // the review operation starts from a provable "zero granted writes" —
+  // otherwise the previous update's entries would be read as this
+  // operation's (ii-a) evidence.
+  const committedState = commitDesignReviewOperation(
+    ctx.session,
+    preparedOp,
+    drState,
+    resetScopedWrites(preparedOp.operationId, meta.pipelineId),
+  );
   if (!committedState) {
     return { status: "handled", action: "pending", reason: "operation_commit_failed" };
   }
@@ -1451,6 +1462,9 @@ async function handleFail(
     issues,
     issueIds,
     stageVisitId: newVisit,
+    // 235 D10 (ii-b): the injected shell execution reaches the baseline
+    // sample. Absent capability degrades honestly (audited skip).
+    ...(ctx.verificationOptions?.execFn !== undefined ? { execFn: ctx.verificationOptions.execFn } : {}),
   });
   if (!prepared.ok) {
     await safeWriteAuditLog("design_review_coordinator", {
@@ -1493,6 +1507,11 @@ async function handleFail(
     // the preparation-time section-hash baseline rides
     // in the SAME strict commit (it describes the PRE-update plan bytes).
     updateBaselineSectionHashes: prepared.candidate.baselineSectionHashes,
+    // 235 D10 (ii-b): the dispatch-time code-deny git baseline. Absent when
+    // the sample could not run — the verifier then degrades to (ii-a) only.
+    ...(prepared.candidate.codeDenyBaseline !== undefined
+      ? { codeDenyBaseline: prepared.candidate.codeDenyBaseline }
+      : {}),
     updatedAt: Date.now(),
   };
 
@@ -1509,6 +1528,9 @@ async function handleFail(
     violations: [],
     advancedThisTurn: undefined,
     designReview: failState,
+    // 235 D10 (ii-a): reset the granted-write ledger in the SAME commit that
+    // creates the update operation.
+    ...resetScopedWrites(preparedUpdateOp.operationId, meta.pipelineId),
   };
   const commitRes = strictCommitMeta(ctx.session, stagePatch, {
     pipelineId: meta.pipelineId ?? "unknown",
@@ -2563,6 +2585,8 @@ async function handleUpdateReady(
     issues,
     issueIds,
     stageVisitId: visitId,
+    // 235 D10 (ii-b): same capture as the FAIL consumption path.
+    ...(ctx.verificationOptions?.execFn !== undefined ? { execFn: ctx.verificationOptions.execFn } : {}),
   });
   if (!prepared.ok) {
     if (ctx.ui?.notify) {
@@ -2575,10 +2599,19 @@ async function handleUpdateReady(
 
   // Commit operation (this also transitions to update_running). 
   // the preparation-time section-hash baseline rides in the SAME commit.
+  // 235 D10: the code-deny baseline (ii-b) and the granted-write ledger reset
+  // (ii-a) ride that same commit too — no second commit point.
   const committedState = commitDesignReviewOperation(
     ctx.session,
     preparedOp,
-    { ...drState, updateBaselineSectionHashes: prepared.candidate.baselineSectionHashes },
+    {
+      ...drState,
+      updateBaselineSectionHashes: prepared.candidate.baselineSectionHashes,
+      ...(prepared.candidate.codeDenyBaseline !== undefined
+        ? { codeDenyBaseline: prepared.candidate.codeDenyBaseline }
+        : {}),
+    },
+    resetScopedWrites(preparedOp.operationId, meta.pipelineId),
   );
   if (!committedState) {
     return { status: "handled", action: "pending", reason: "operation_commit_failed" };

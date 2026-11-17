@@ -221,12 +221,21 @@ export function prepareDesignReviewOperation(
  * @param session - Strict-commit-capable session
  * @param operation - Operation to commit
  * @param state - Current (pre-commit) design review state
+ * @param extraPatch - 235 D10: ordinary meta fields that must ride the SAME
+ *   strict commit — currently the granted-write ledger reset
+ *   (`designReviewScopedWrites`). The code-deny baseline travels INSIDE
+ *   `state` because it belongs to `designReview`. It must NEVER carry
+ *   `designReview` / `currentStage` / `previousStage` / `pipelineId` — those
+ *   are the commit's own expectation anchors, and overriding them would
+ *   silently move the revision the commit validates against
+ *   (`sanitizeExtraPatch` drops and audits any such key).
  * @returns Updated state or undefined if commit failed
  */
 export function commitDesignReviewOperation(
   session: StrictCommitSession,
   operation: DesignReviewOperation,
   state: DesignReviewState,
+  extraPatch?: Partial<SessionMeta>,
 ): DesignReviewState | undefined {
   const meta = session.getMeta();
   if (!meta) {
@@ -268,7 +277,10 @@ export function commitDesignReviewOperation(
     stateUpdatedAt: state.updatedAt,
   };
 
-  const result = commitDesignReviewState(session, updatedState, expected);
+  // 235 D10: non-expectation fields (the granted-write ledger reset and the
+  // code-deny baseline) ride this SAME strict commit — the expectation above
+  // stays computed from the pre-commit state, so only ordinary meta fields pass.
+  const result = commitDesignReviewState(session, updatedState, expected, extraPatch);
   if (!result.ok) {
     safeWriteAuditLog("design_review_dispatch", {
       reason: "operation_commit_failed",

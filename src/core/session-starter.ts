@@ -8,7 +8,7 @@
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type { PipelineConfig, Hook, SessionMeta, PipelineStage } from "../types";
+import type { PipelineConfig, Hook, SessionMeta, PipelineStage, ExecFn } from "../types";
 import type { RuntimeCtx } from "./runtime-ctx";
 import { writeAuditLog, safeWriteAuditLog, setAuditPipelineContext } from "../utils/auditLog";
 import { createPipelineUI, syncStageStatusBar } from "./pipeline-ui";
@@ -578,9 +578,19 @@ async function seedCrashContinuityMeta(
  * - Ensures the model matches the current stage's configuration
  *
  * @param config - The pipeline configuration
+ * @param deps - Optional dependencies (235 D10: `execFn` so design-review
+ *   update dispatch can sample the code-deny git baseline)
  * @returns A Hook object for the "session_start" event
  */
-export function createSessionStarter(config: PipelineConfig): Hook<"session_start"> {
+export interface SessionStarterDeps {
+  /** Dependency-injected shell execution (replaces child_process). */
+  execFn?: ExecFn;
+}
+
+export function createSessionStarter(
+  config: PipelineConfig,
+  deps?: SessionStarterDeps,
+): Hook<"session_start"> {
   const ui = createPipelineUI(config);
   return {
     event: "session_start",
@@ -802,6 +812,8 @@ export function createSessionStarter(config: PipelineConfig): Hook<"session_star
             pipelineUi: ui,
             pipelineUiCtx: ctx,
             pi: (ctx as any).pi,
+            // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+            ...(deps?.execFn ? { verificationOptions: { execFn: deps.execFn } } : {}),
           });
           const coordResult: CoordinatorResult = await coordinateDesignReview(coordCtx, meta, "settle");
           if (coordResult.status === "handled") {

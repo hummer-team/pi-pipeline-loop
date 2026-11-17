@@ -61,6 +61,8 @@ import {
 import { ALLOWED_WRITE_ALL, AUDIT_THROTTLE_WINDOW_MS, DEFAULT_DESIGN_DIR, FROZEN_ABORT_EXEMPT_TOOLS, FROZEN_BLOCKED_READONLY_TOOLS, READ_ONLY_WRITE_DOMAIN_STAGES, SPAWN_TOOL_NAMES } from "../constants";
 import { formatWriteRefusal, formatStageWriteDomain } from "./write-scope/refusal-copy";
 import { matchCodeDeny } from "./write-scope/code-deny";
+// 235 D10 (ii-a): granted-write ledger for the current design-review operation.
+import { recordScopedWrites } from "./write-scope/scoped-writes";
 import { resolveGitignoreSkipDirs } from "../utils/work-dir";
 import { loadGitignoreInfo, type GitignoreInfo } from "../utils/gitignore";
 import { splitShellSegments, extractBashFileTargets, tokenize, stripInlineQuotes } from "../utils/bash-parse";
@@ -764,6 +766,16 @@ async function checkBashFileTargets(
   const writePolicy = access.policy;
   const drState = meta.designReview;
 
+  // 235 D10 (ii-a): accumulate the targets this call GRANTED, then write the
+  // ledger ONCE after the loop. A blocked call records nothing (no write
+  // happened), and a granted target is only ever recorded for the scoped
+  // domain — out-of-root targets are not part of the code-directory set.
+  const recordGrants = writePolicy.mode === "scoped" && drState?.operation !== undefined;
+  const grantedRelPaths: string[] = [];
+  const grant = (relPath: string | null): void => {
+    if (recordGrants && relPath !== null) grantedRelPaths.push(relPath);
+  };
+
   for (const t of targets) {
     // Phase 1 / 177 (D3): a "suspicious" target is source text captured by `>`
     // rather than a real path (e.g. `List<String> ids,`). Route it to the user
@@ -793,11 +805,17 @@ async function checkBashFileTargets(
     if (relPath) {
       // Fix #2: git-native write in allow stage → skip .git/** targets only.
       // Non-.git/** working tree targets still go through the full protection chain.
-      if (opts?.skipGitDirTargets && relPath.startsWith(".git/")) continue;
+      if (opts?.skipGitDirTargets && relPath.startsWith(".git/")) {
+        grant(relPath);
+        continue;
+      }
 
       // Fix #1: `.git/*.lock` self-rescue exemption for non-git commands in allow stages.
       // Allows `rm -f .git/index.lock` etc. when gitPolicy="allow" (develop/fix).
-      if (opts?.allowGitLockFiles && isGitLockFile(relPath)) continue;
+      if (opts?.allowGitLockFiles && isGitLockFile(relPath)) {
+        grant(relPath);
+        continue;
+      }
 
       // Phase 4 (191) + 192 Phase 4 (F07): Design-review dynamic scope
       // enforcement over the CANONICAL path (parent-directory links of
@@ -885,7 +903,10 @@ async function checkBashFileTargets(
       }
 
       // Session allowance early bypass
-      if (sessionPaths.includes(relPath)) continue;
+      if (sessionPaths.includes(relPath)) {
+        grant(relPath);
+        continue;
+      }
 
       // 195 Phase 1: Get stage deliverable exemptions for read-only path checks.
       // 222 Phase 2: the exemption path follows the CONFIGURED design directory.
@@ -1034,6 +1055,8 @@ async function checkBashFileTargets(
       if (isGitignoreModifyAllowedGrant(state, relPath)) {
         await auditGitignoreModifyAllowed(relPath, meta.currentStage, meta.pipelineId);
       }
+      // 235 D10 (ii-a): every check passed — this in-root target WAS granted.
+      grant(relPath);
     } else {
       // Path outside project root
       // 194 Phase 3 (C4, task 1): a finished cycle's PINNED documents (plan
@@ -1051,7 +1074,8 @@ async function checkBashFileTargets(
         return { block: true, reason };
       }
       // 218 T2.4/T2.6 bookkeeping: a session-level Allow recorded the ABSOLUTE
-      // target of out-of-root candidates; honour it here.
+      // target of out-of-root candidates; honour it here. No (ii-a) record:
+      // out-of-root targets are outside the code-directory set.
       if (sessionPaths.includes(absTarget)) continue;
 
       // 235 DR-2-3/DR-3-1: governance is `isOutsideRootGoverned` — a whitelist
@@ -1121,6 +1145,13 @@ async function checkBashFileTargets(
         return { block: true, reason };
       }
     }
+  }
+
+  // 235 D10 (ii-a): ONE ledger write per bash call, after every target was
+  // granted. A failure to record never re-blocks the call — the dropped record
+  // is audited inside the recorder, and verification then degrades honestly.
+  if (grantedRelPaths.length > 0 && drState?.operation) {
+    await recordScopedWrites(ctx.session, drState.operation.operationId, grantedRelPaths);
   }
   return undefined;
 }
@@ -2223,6 +2254,14 @@ export function createToolGuard(config: PipelineConfig, deps?: ToolGuardDeps): H
               await auditGitignoreModifyAllowed(relPath, meta.currentStage, meta.pipelineId);
             }
             // "allow-whitelist" → fall through to hash recording (gitignore exemption implicit)
+          }
+
+          // 235 D10 (ii-a): the write/edit call reached the hash-recording
+          // stage, i.e. it was GRANTED — record the in-root target in the
+          // operation ledger. A dropped record is audited inside the recorder;
+          // it never re-blocks an already-granted write.
+          if (writePolicy.mode === "scoped" && drState?.operation) {
+            await recordScopedWrites(ctx.session, drState.operation.operationId, [relPath]);
           }
         } else {
           // Path outside project root

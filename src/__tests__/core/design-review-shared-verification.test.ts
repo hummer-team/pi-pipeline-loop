@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { tmpdir } from "node:os";
 import type { SessionMeta, DesignReviewState } from "../../types";
 import { runVerification } from "../../core/auto-verifier";
+import { resolveStageCodeDeny } from "../../core/write-scope/code-deny";
 import {
   createInitialState,
   computeHash,
@@ -217,8 +218,33 @@ describe("192 Phase 3: runVerification domain outcome wiring", () => {
     });
 
     const config = makeTestConfig({ projectRoot });
-    const metaBefore = JSON.stringify(meta);
-    const vr = await runVerification(config, meta, []);
+    // 235 D10: a legitimately DISPATCHED update carries the granted-write
+    // ledger reset (`recordedAt` present ⇒ the recorder ran, `paths: []` ⇒
+    // zero granted writes) plus a git baseline sampled over the SAME deny set
+    // the verifier enforces. Without either, the evidence chain correctly
+    // refuses to certify — that refusal is asserted separately.
+    const dispatchedMeta: SessionMeta = {
+      ...meta,
+      designReviewScopedWrites: {
+        operationId: "op-update-running-1",
+        pipelineId: "pipe-test-001",
+        paths: [],
+        recordedAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      designReview: {
+        ...meta.designReview!,
+        codeDenyBaseline: {
+          capturedAt: Date.now(),
+          paths: [],
+          codeDeny: resolveStageCodeDeny(config, "plan"),
+        },
+      },
+    };
+    const metaBefore = JSON.stringify(dispatchedMeta);
+    const vr = await runVerification(config, dispatchedMeta, [], {
+      execFn: async () => ({ stdout: "", stderr: "", code: 0 }),
+    });
     const out = vr.designReviewOutcome;
     expect(out?.kind).toBe("update");
     if (out?.kind === "update") {
@@ -228,7 +254,7 @@ describe("192 Phase 3: runVerification domain outcome wiring", () => {
       expect(out.identity.operationId).toBe("op-update-running-1");
     }
     // verification service is READ-ONLY: meta untouched
-    expect(JSON.stringify(meta)).toBe(metaBefore);
+    expect(JSON.stringify(dispatchedMeta)).toBe(metaBefore);
   });
 
   it("update context with structural gap returns invalid failures (no leniency)", async () => {

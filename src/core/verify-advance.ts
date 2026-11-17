@@ -764,6 +764,8 @@ export async function applyVerifyPass(
         config: ctx.config,
         meta: ctx.session.getMeta() ?? meta,
         state: drEntry.state,
+        // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+        ...(opts.execFn ? { execFn: opts.execFn } : {}),
       });
       if (!dispatched.ok) {
         await writeAuditLog("design_review_dispatch_pending", {

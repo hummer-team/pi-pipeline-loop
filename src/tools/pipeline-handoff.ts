@@ -123,6 +123,8 @@ export function createPipelineHandoff(
         roleCtx: ctx,
         rawUi: ctx.ui,
         pi: ctx.pi,
+        // 235 D10 (DR-1-1): shell capability for the code-deny baseline sample.
+        ...(deps?.execFn ? { verificationOptions: { execFn: deps.execFn } } : {}),
       });
       const coordinatorResult = await coordinateDesignReview(coordinatorCtx, meta, "handoff");
       if (coordinatorResult.status === "handled") {
@@ -446,6 +448,8 @@ export function createPipelineHandoff(
           config,
           meta: ctx.session.getMeta() ?? meta,
           state: drEntry.state,
+          // 235 D10 (DR-1-1): shell capability for the code-deny baseline.
+          ...(deps?.execFn ? { execFn: deps.execFn } : {}),
         });
         if (!dispatched.ok) {
           await safeWriteAuditLog("design_review_dispatch_pending", {

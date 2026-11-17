@@ -63,7 +63,14 @@ import {
   resolvePreviousOpenFindings,
 } from "./auto-pipeline/review-findings-directive";
 import { validateDesignReviewUpdate } from "./verifiers/design-review-update-verifier";
-import type { DesignReviewVerificationOutcome } from "../types";
+import type { DesignReviewVerificationOutcome, DesignReviewState } from "../types";
+import { toProjectRelative } from "../utils/protect";
+// 235 D10: the code-directory evidence chain (ii-a guard ledger + ii-b git delta).
+import { collectCodeDenyEvidence, selectWriteDrift } from "./write-scope/code-deny-evidence";
+import { resolveStageCodeDeny } from "./write-scope/code-deny";
+import { readScopedWrites } from "./write-scope/scoped-writes";
+import { shouldEmitWithinWindow } from "../utils/audit-throttle";
+import { AUDIT_THROTTLE_WINDOW_MS } from "../constants";
 import { diagnoseVerifyConfig } from "./verify-config-diagnosis";
 import { resolveVerifyFilePath, loadVerifyContractAnchors } from "../utils/contract-loader";
 import { loadClarifyRuntimeAnchors } from "./auto-pipeline/clarify-runtime-anchors";
@@ -466,7 +473,7 @@ export async function runVerification(
     : options;
   const base = await runVerificationBase(config, meta, assistantMessages, baseOptions);
   const designReviewOutcome = ctx
-    ? await computeDesignReviewDomainOutcome(config, meta, ctx, capture)
+    ? await computeDesignReviewDomainOutcome(config, meta, ctx, capture, baseOptions?.execFn)
     : undefined;
   if (!designReviewOutcome) return base;
   return { ...base, designReviewOutcome };
@@ -482,6 +489,8 @@ async function computeDesignReviewDomainOutcome(
   meta: SessionMeta,
   ctx: TrustedDomainVerificationContext,
   capture?: DesignReviewSnapshotSet,
+  /** 235 D10: injected shell execution for the (ii-b) git crosscheck. */
+  execFn?: ExecFn,
 ): Promise<DesignReviewVerificationOutcome | undefined> {
   const state = meta.designReview!;
   const operation = state.operation!;
@@ -630,6 +639,77 @@ async function computeDesignReviewDomainOutcome(
   if (!identity) {
     return { kind: "invalid", failures: [{ ruleType: "designReviewUpdate", detail: "current update identity is unresolvable", timestamp: Date.now() }] };
   }
+
+  // ── 235 D10: the code-directory evidence chain ────────────────────────────
+  // `ready` must mean "deliverable changed ∧ code directories unchanged ∧
+  // receipt binding holds". The first and third are proven above; this is the
+  // second, from two independent channels (guard ledger + git delta).
+  const codeDeny = resolveStageCodeDeny(config, meta.currentStage);
+  const evidence = await collectCodeDenyEvidence({
+    projectRoot: config.projectRoot,
+    codeDeny,
+    ...(state.codeDenyBaseline !== undefined ? { baseline: state.codeDenyBaseline } : {}),
+    granted: readScopedWrites(meta, operation.operationId, meta.pipelineId),
+    ...(execFn !== undefined ? { execFn } : {}),
+  });
+  if (evidence.violations.length > 0) {
+    const shown = evidence.violations.slice(0, 20);
+    await safeWriteAuditLog("design_review_code_deny_violation", {
+      pipelineId: ctx.pipelineId,
+      stage: "design-review",
+      round: String(ctx.round),
+      operationId: operation.operationId,
+      evidence: evidence.evidence,
+      source: evidence.source,
+      paths: shown.join(","),
+      truncated: String(evidence.violations.length > shown.length),
+    }, "warn");
+    return {
+      kind: "invalid",
+      failures: [{
+        ruleType: "designReviewUpdate",
+        detail:
+          `code_deny_violation — the update wrote inside the code write-deny set (allowedReadOnlyPaths): ${shown.join(", ")}`
+          + (evidence.violations.length > shown.length ? ` …+${evidence.violations.length - shown.length}` : ""),
+        timestamp: Date.now(),
+      }],
+    };
+  }
+  if (evidence.evidence === "none") {
+    // 235 DR-1-5: NO evidence is NOT "clean". Certification requires at least
+    // one available source; this rides the EXISTING verify_failed semantics
+    // (one honest retry-budget attempt, never a false `ready`).
+    await safeWriteAuditLog("code_deny_evidence_unavailable", {
+      pipelineId: ctx.pipelineId,
+      stage: "design-review",
+      round: String(ctx.round),
+      operationId: operation.operationId,
+      crosscheckSkipped: evidence.crosscheckSkipped ?? "-",
+    }, "warn");
+    return {
+      kind: "invalid",
+      failures: [{
+        ruleType: "designReviewUpdate",
+        detail: "code_deny_evidence_unavailable — neither the guard ledger nor the git crosscheck could prove the code directories, so this update cannot be certified",
+        timestamp: Date.now(),
+      }],
+    };
+  }
+  if (evidence.crosscheckSkipped !== undefined) {
+    await safeWriteAuditLog("code_deny_crosscheck_skipped", {
+      pipelineId: ctx.pipelineId,
+      stage: "design-review",
+      round: String(ctx.round),
+      operationId: operation.operationId,
+      reason: evidence.crosscheckSkipped,
+    }, "warn");
+  }
+  // 235 D10-(iii): the file-set extension of the declared-scope audit. A
+  // granted write that is neither a deliverable nor inside the deny set is NOT
+  // a failure — it is recorded (throttled) as input for the next review round.
+  // `scopeEvidence` passes through unchanged to the coordinator.
+  await auditScopedWriteDrift(config, meta, state, codeDeny);
+
   return {
     kind: "update",
     status: "ready",
@@ -644,6 +724,52 @@ async function computeDesignReviewDomainOutcome(
     // `lastDeclaredScope` persistence (the next review round's directive).
     ...(verdict.scope !== undefined ? { declaredScope: { phases: verdict.scope.declared.phases, sections: verdict.scope.declared.sections } } : {}),
   };
+}
+
+/**
+ * 235 D10-(iii): record granted writes that are neither a deliverable nor
+ * inside the code write-deny set.
+ *
+ * Deliberately NOT a verdict input: the update's write domain legitimately
+ * spans the whole project minus the deny set, so such a write is authorized.
+ * It is still the interesting signal for the next review round, so it is
+ * recorded (throttled per operation — verification can run many times for the
+ * same operation) while `scopeEvidence` passes through unchanged.
+ */
+async function auditScopedWriteDrift(
+  config: PipelineConfig,
+  meta: SessionMeta,
+  state: DesignReviewState,
+  codeDeny: readonly string[],
+): Promise<void> {
+  const operation = state.operation;
+  if (!operation) return;
+  const drift = selectWriteDrift({
+    granted: readScopedWrites(meta, operation.operationId, meta.pipelineId),
+    codeDeny,
+    // Deliverables are EXPECTED writes — plan, review report and (standalone
+    // updates) the pinned receipt. Relative form matches the ledger's paths.
+    deliverables: [
+      ...(state.planDoc ? [state.planDoc] : []),
+      ...(state.reportDoc ? [state.reportDoc] : []),
+      ...(state.reviewInputReceipt?.reportDoc ? [state.reviewInputReceipt.reportDoc] : []),
+      ...(operation.updateArtifact?.receiptDoc ? [operation.updateArtifact.receiptDoc] : []),
+    ]
+      .map((abs) => toProjectRelative(config.projectRoot, abs))
+      .filter((rel): rel is string => rel !== null),
+  });
+  if (drift.length === 0) return;
+  // Throttled: one line per operation per window, so N verifications of the
+  // same operation never flood the log.
+  if (!shouldEmitWithinWindow(`write-drift:${operation.operationId}`, AUDIT_THROTTLE_WINDOW_MS)) return;
+  const shown = drift.slice(0, 20);
+  await safeWriteAuditLog("design_review_write_drift", {
+    stage: "design-review",
+    round: String(state.round),
+    operationId: operation.operationId,
+    paths: shown.join(","),
+    truncated: String(drift.length > shown.length),
+  }, "info");
 }
 
 async function runVerificationBase(

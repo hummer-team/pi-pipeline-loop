@@ -341,6 +341,42 @@ export function plainPatchBarrierViolation(
 }
 
 /**
+ * 235 D10: keys an `extraPatch` may never carry — they are the strict commit's
+ * own expectation anchors. Silently allowing them would let a caller move the
+ * revision (stage / round / operation / pipeline identity) inside a commit
+ * whose expectation was computed from the OLD values.
+ */
+const EXTRA_PATCH_RESERVED_KEYS = new Set<keyof SessionMeta>([
+  "designReview",
+  "currentStage",
+  "previousStage",
+  "pipelineId",
+]);
+
+/**
+ * 235 D10: drop reserved keys from a caller-supplied extra patch. Anything
+ * dropped is audited — a silently discarded field would hide a wiring bug.
+ */
+function sanitizeExtraPatch(extraPatch: Partial<SessionMeta> | undefined): Partial<SessionMeta> {
+  if (!extraPatch) return {};
+  const rejected = Object.keys(extraPatch).filter((key) =>
+    EXTRA_PATCH_RESERVED_KEYS.has(key as keyof SessionMeta),
+  );
+  if (rejected.length > 0) {
+    safeWriteAuditLog("design_review_commit", {
+      reason: "extra_patch_reserved_keys_dropped",
+      keys: rejected.join(","),
+    }, "warn");
+  }
+  const kept: Partial<SessionMeta> = {};
+  for (const [key, value] of Object.entries(extraPatch)) {
+    if (EXTRA_PATCH_RESERVED_KEYS.has(key as keyof SessionMeta)) continue;
+    (kept as Record<string, unknown>)[key] = value;
+  }
+  return kept;
+}
+
+/**
  * 192 Phase 1: shared strict-commit for design-review consumers.
  * Requires the adapter to expose `updateMetaVerified`; adapters without a
  * reliable interface get `unavailable` — a local read-back is NEVER
@@ -892,11 +928,18 @@ export type DesignReviewCommitResult =
  * @param state - Design review state to commit
  * @param expected - Optional explicit expectation; defaults to "current state
  *   unchanged since this read" (single-writer revision anchor)
+ * @param extraPatch - 235 D10: ordinary (non-expectation) meta fields that
+ *   must ride the SAME strict commit as `designReview` — the scoped-write
+ *   ledger and the code-deny baseline never get a second commit point.
+ *   Expectation anchors (`designReview`, `currentStage`, `round`,
+ *   `operationId`, pipeline identity) are REJECTED: overriding them would
+ *   silently shift the revision this commit validates against.
  */
 export function commitDesignReviewState(
   session: StrictCommitSession,
   state: DesignReviewState,
   expected?: MetaCommitExpectation,
+  extraPatch?: Partial<SessionMeta>,
 ): DesignReviewCommitResult {
   // Read current meta
   const meta = session.getMeta();
@@ -930,7 +973,7 @@ export function commitDesignReviewState(
   }
 
   const exp = expected ?? expectedFromCurrent(meta);
-  const res = strictCommitMeta(session, { designReview: state }, exp);
+  const res = strictCommitMeta(session, { designReview: state, ...sanitizeExtraPatch(extraPatch) }, exp);
 
   if (res.status === "persisted") {
     safeWriteAuditLog("design_review_commit", {

@@ -18,7 +18,7 @@
  * already committed).
  */
 
-import type { PipelineConfig, SessionMeta, DesignReviewState } from "../../types";
+import type { PipelineConfig, SessionMeta, DesignReviewState, ExecFn } from "../../types";
 import type { RuntimeCtx } from "../runtime-ctx";
 import { detectSessionRole } from "../session-role";
 import { safeWriteAuditLog } from "../../utils/auditLog";
@@ -128,8 +128,15 @@ export async function dispatchDesignReviewEntry(args: {
   config: PipelineConfig;
   meta: SessionMeta;
   state: DesignReviewState;
+  /**
+   * 235 D10 (DR-1-1): injected shell execution forwarded to the coordinator so
+   * update dispatch can sample the code-deny git baseline. Callers without
+   * shell capability simply omit it — the sample then degrades to an audited
+   * `exec_fn_unavailable` skip.
+   */
+  execFn?: ExecFn;
 }): Promise<{ ok: boolean; kind: "pending" | "frozen" | "other"; message: string; action: string }> {
-  const { ctx, config, meta, state } = args;
+  const { ctx, config, meta, state, execFn } = args;
   // Test/entry spawn hook: `RuntimeCtx` does not declare it, but every caller
   // that provides it (harnesses, `stage_advance`) must reach the coordinator.
   type SpawnOverride = Parameters<typeof createDesignReviewRuntimeContext>[0]["spawnOverride"];
@@ -142,6 +149,8 @@ export async function dispatchDesignReviewEntry(args: {
     rawUi: ctx.ui,
     pi: ctx.pi,
     ...(spawnOverride !== undefined ? { spawnOverride } : {}),
+    // 235 D10 (DR-1-1): shell capability for the code-deny baseline sample.
+    ...(execFn !== undefined ? { verificationOptions: { execFn } } : {}),
   });
 
   const result = await coordinateDesignReview(coordinatorCtx, meta, "advance");
@@ -183,6 +192,11 @@ export async function maybeEnterPendingDesignReview(
   ctx: RuntimeCtx,
   config: PipelineConfig,
   meta: SessionMeta,
+  /**
+   * 235 D10 (DR-1-1): shell capability forwarded into the dispatch seam so the
+   * code-deny baseline can be sampled. Absent ⇒ audited degradation.
+   */
+  deps?: { execFn?: ExecFn },
 ): Promise<boolean> {
   if (detectSessionRole(ctx).isChild) return false;
   const fresh = ctx.session.getMeta() ?? meta;
@@ -261,6 +275,7 @@ export async function maybeEnterPendingDesignReview(
       config,
       meta: ctx.session.getMeta() ?? fresh,
       state: auth.state,
+      ...(deps?.execFn !== undefined ? { execFn: deps.execFn } : {}),
     });
     if (!dispatched.ok) {
       await safeWriteAuditLog("design_review_dispatch_pending", {
