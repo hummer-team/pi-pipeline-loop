@@ -115,10 +115,14 @@ export function collectLifecycleEvidence(
 export function resolveLifecycleWriteAccess(
   meta: SessionMeta | undefined,
   evidence: LifecycleRuntimeEvidence,
-  /** 235 D9: pipeline config — resolves the stage code-deny set into the policy. */
-  config?: PipelineConfig,
+  /**
+   * 235 D9 (CR-1-8): pipeline config, REQUIRED — resolves the stage code-deny
+   * set into the policy; callers always have the real config, so the old
+   * empty-object fallback could only mask a missing argument.
+   */
+  config: PipelineConfig,
 ): LifecycleWriteAccess {
-  const policy = resolveDesignReviewWritePolicy(meta, config ?? ({} as PipelineConfig));
+  const policy = resolveDesignReviewWritePolicy(meta, config);
   if (!evidence.isChild || evidence.ownBinding === null) {
     return { policy, callerRole: "none" };
   }

@@ -64,6 +64,13 @@ function setEqual(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+/** Which channel(s) are available / contributed — ONE shape, two call sites. */
+function channelPair(granted: boolean, git: boolean): "both" | "granted" | "git_status" | "none" {
+  if (granted && git) return "both";
+  if (granted) return "granted";
+  return git ? "git_status" : "none";
+}
+
 /**
  * Collect the (ii-a) + (ii-b) evidence for ONE update verification.
  *
@@ -131,25 +138,11 @@ export async function collectCodeDenyEvidence(
   const grantedAvailable = input.granted.present;
   const gitAvailable = crosscheckSkipped === undefined && input.baseline !== undefined;
 
-  const evidence: CodeDenyEvidence["evidence"] =
-    grantedAvailable && gitAvailable
-      ? "both"
-      : grantedAvailable
-        ? "granted"
-        : gitAvailable
-          ? "git_status"
-          : "none";
+  const evidence: CodeDenyEvidence["evidence"] = channelPair(grantedAvailable, gitAvailable);
 
   const contributedGranted = grantedHits.length > 0;
   const contributedGit = deltaHits.length > 0;
-  const source: CodeDenyEvidence["source"] =
-    contributedGranted && contributedGit
-      ? "both"
-      : contributedGranted
-        ? "granted"
-        : contributedGit
-          ? "git_status"
-          : "none";
+  const source: CodeDenyEvidence["source"] = channelPair(contributedGranted, contributedGit);
 
   return {
     violations,

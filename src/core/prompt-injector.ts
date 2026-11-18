@@ -411,7 +411,7 @@ async function buildLoopStatus(
     `- Constraint: You MUST run tests after changes. If tests fail, this counts as an attempt.\n` +
     `- Limit: After ${meta.maxLoops} failed attempts, the pipeline will freeze.\n` +
     `- ${scopeParts.join("\n- ")}\n` +
-    `- Write Scope: ${buildWriteScopeLine(config.stages[meta.currentStage], meta, config, meta.currentStage)}\n` +
+    `- Write Scope: ${buildWriteScopeLine(config.stages[meta.currentStage], meta, config)}\n` +
     // 225 code-review fix (issue 3): loop stages carry the SAME tri-state Git
     // line the non-loop Stage Write Scope uses — previously develop/fix (the
     // only stages that must commit) went silent, contradicting sop.md's
@@ -602,7 +602,6 @@ function buildWriteScopeLine(
   stageConfig: StageConfig,
   meta: SessionMeta,
   config: PipelineConfig,
-  stageName: PipelineStage,
 ): string {
   const policy = resolveDesignReviewWritePolicy(meta, config);
   // 194 Phase 3 (C4): a finished release governs writes too — the develop
@@ -673,7 +672,7 @@ function buildStageWriteScope(
 ): string {
   const lines = [
     `# STAGE WRITE SCOPE`,
-    `- Write Scope: ${buildWriteScopeLine(stageConfig, meta, config, stageName)}`,
+    `- Write Scope: ${buildWriteScopeLine(stageConfig, meta, config)}`,
   ];
   if (includeGitHint) {
     // 225 Phase 0 (T4): three-state output, same effective policy as the guard.
