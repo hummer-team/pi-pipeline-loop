@@ -419,6 +419,34 @@ describe("235 Phase 7: collectCodeDenyEvidence", () => {
     expect(failed.violations).toEqual([]);
   });
 
+  it("collectCodeDenyEvidence samples with -uall so an untracked directory is never collapsed", async () => {
+    // 236 CR-2-1: the evidence-side argv pin, symmetric with the baseline-side
+    // pin in `design-review-code-deny-baseline.test.ts` — a recording execFn
+    // makes the frozen argv observable in ANY ambient git configuration.
+    const seen: { cmd: string; args: string[]; cwd: string }[] = [];
+    const evidence = await collectCodeDenyEvidence({
+      projectRoot: "/tmp/project",
+      codeDeny: ["src/"],
+      baseline: { capturedAt: 1, paths: ["src/a.ts"], codeDeny: ["src/"] },
+      granted: { present: true, paths: [], truncated: false },
+      execFn: async (cmd, args, cwd) => {
+        seen.push({ cmd, args, cwd });
+        return { stdout: " M src/leaked.ts\0", stderr: "", code: 0 };
+      },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.cmd).toBe("git");
+    // `-uall` is part of the frozen argv, verbatim-identical to the dispatch
+    // sample — without it a wholly untracked deny directory collapses into
+    // one `?? dir/` entry and a new file inside it produces no delta.
+    expect(seen[0]!.args).toEqual(["status", "--porcelain", "-z", "-uall", "--", "src/"]);
+    expect(seen[0]!.cwd).toBe("/tmp/project");
+    // The sampled delta still flows through: the new file is blamed, the
+    // baseline entry is subtracted.
+    expect(evidence.violations).toEqual(["src/leaked.ts"]);
+    expect(evidence.crosscheckSkipped).toBeUndefined();
+  });
+
   it("selectWriteDrift ignores deliverables and the deny set", () => {
     const drift = selectWriteDrift({
       granted: {

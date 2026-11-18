@@ -260,17 +260,31 @@ export function gitStatusFn(stdout: string, code = 0): ExecFn {
  * 235 CR-1-3: a REAL git execution for the cases that must observe git's own
  * untracked-file collapsing. Injected through the same `ExecFn` seam production
  * uses — the production modules still never fall back to `child_process`.
+ *
+ * 236 CR-2-1: the child git runs with GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM
+ * pointed at `os.devNull`, so ambient host config (e.g.
+ * `status.showUntrackedFiles = all`) can never mask a missing `-uall` — the
+ * collapse reproduction is decided ONLY by the code under test.
  */
 export const realGitExec: ExecFn = async (cmd, args, cwd) =>
   await new Promise((resolve) => {
-    execFile(cmd, args, { cwd, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
-      const exitCode = error === null
-        ? 0
-        : typeof (error as { code?: unknown }).code === "number"
-          ? (error as { code: number }).code
-          : 1;
-      resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code: exitCode });
-    });
+    execFile(
+      cmd,
+      args,
+      {
+        cwd,
+        maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull },
+      },
+      (error, stdout, stderr) => {
+        const exitCode = error === null
+          ? 0
+          : typeof (error as { code?: unknown }).code === "number"
+            ? (error as { code: number }).code
+            : 1;
+        resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code: exitCode });
+      },
+    );
   });
 
 export function cleanBaseline(h: Harness, overrides: Partial<CodeDenyBaseline> = {}): CodeDenyBaseline {
