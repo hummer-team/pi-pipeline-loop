@@ -1341,6 +1341,16 @@ export interface SessionMeta {
    * (only allowed fields may change afterwards).
    */
   reviewReportHashAtFixStart?: string;
+
+  /**
+   * 238 (W10/I1): per-visit feedback FACT — the last feedback envelope this
+   * visit emitted. `stageStartTime` is the visit identity, so the marker is
+   * self-invalidating on a new visit and survives resume/restart with meta.
+   * Read by `hasFeedbackForVisit` (pure meta read, never in-process state);
+   * the hard-stop observability audit (`hard_stop_without_feedback`) judges
+   * the "hard stop without feedback" invariant from this fact.
+   */
+  lastFeedback?: { code: string; stage: PipelineStage; stageStartTime: number; at: number };
 }
 
 // ─── Design Review State Types (Phase 0 / 191) ───────────────────────────────
