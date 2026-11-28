@@ -38,6 +38,8 @@ import { isAuthorizationValid } from "./design-review/state";
 import { broadcastEscalation } from "../utils/escalation-bus";
 import type { EscalationPayload } from "../utils/escalation-bus";
 import { deliverOwnerWakeOnce } from "./owner-wake-dedupe";
+// 238 (I1/W13): the hard-stop feedback-gap observer (freeze stop point).
+import { auditHardStopFeedbackGap } from "./feedback/hard-stop-audit";
 import { buildContinueResetFields, buildNewPeriodResetFields } from "./meta-reset";
 // 210 Phase 7: usage ledger drain (abort aggregate) + restart clear.
 import { flushUsageToMetaSafely, resetUsage } from "./usage-recorder";
@@ -3041,6 +3043,13 @@ export async function freezeAndPrompt(
   // (J6 reason-change must escalate/popup even while already frozen).
   const hostRole = detectHostRole(ctx);
   const menuCtx = opts?.ui ? { ...ctx, ui: opts.ui } : ctx;
+
+  // ── 238 (I1/W13): the hard-stop feedback-gap OBSERVER — BEFORE any branch.
+  // Pure observability (never changes the stop path): a model-repairable
+  // freeze whose CURRENT visit has NO persisted feedback marker warns
+  // `hard_stop_without_feedback`. The read is `meta.lastFeedback` (the
+  // persisted per-visit fact), never in-process state (DR-2-7).
+  await auditHardStopFeedbackGap({ meta: (ctx.session.getMeta() as SessionMeta | undefined) ?? meta, reason });
 
   const liveMeta = (ctx.session.getMeta() as SessionMeta | undefined) ?? meta;
   const currentState = getFlowState(liveMeta);

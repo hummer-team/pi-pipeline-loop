@@ -1416,7 +1416,9 @@ export async function maybeHandleConfirmGate(
     // silent. Review #3: arm AFTER the suppression audit so the incident chain
     // reads suppressed_child → escalation_armed (audit lines append in write
     // order; the Phase 3 sequence assertion depends on it).
-    await armConfirmGateEscalation({ pi: ctx.pi, session: ctx.session, meta, stage: currentStage });
+    // 238 (W13): the host UI (when present) shows the USER-VISIBLE escalation
+    // notice at the arm point — the incident died silently after this arm.
+    await armConfirmGateEscalation({ pi: ctx.pi, session: ctx.session, meta, stage: currentStage, ...(ctx.ui?.notify ? { ui: { notify: (msg: string) => ctx.ui!.notify!(msg) } } : {}) });
     return { result: "handled", action: "pending", deferred: true };
   }
 

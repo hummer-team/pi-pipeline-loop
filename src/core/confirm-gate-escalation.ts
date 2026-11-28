@@ -48,6 +48,8 @@ export async function armConfirmGateEscalation(input: {
   session: Pick<SessionState, "updateMeta">;
   meta: SessionMeta;
   stage: PipelineStage;
+  /** 238 (W13): the host UI, when available — the arm becomes USER-VISIBLE. */
+  ui?: { notify: (message: string) => void };
 }): Promise<boolean> {
   if (!input.pi) return false;
   const visitOrder = currentStageVisitOrder(input.meta);
@@ -69,6 +71,23 @@ export async function armConfirmGateEscalation(input: {
     stage: input.stage,
     visitOrder: String(visitOrder),
   });
+  // 238 (W13/B2-b): the armed escalation MUST be USER-VISIBLE — the incident
+  // armed the wake and then dropped it (`owner_wake_skipped
+  // no_pending_work` ×3 → the session died silently). When a host UI is
+  // available, show the fixed actionable copy (stage + reason +
+  // `/pipeline-resume`) and audit the visibility fact.
+  if (input.ui?.notify) {
+    try {
+      input.ui.notify(buildConfirmGatePendingWakeSummary(input.stage));
+      await safeWriteAuditLog("confirm_gate_escalation_notified", {
+        pipelineId: input.meta.pipelineId ?? "unknown",
+        stage: input.stage,
+        visitOrder: String(visitOrder),
+      });
+    } catch {
+      // Fail-open: a notify failure must not break the arm.
+    }
+  }
   return true;
 }
 

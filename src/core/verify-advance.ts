@@ -1364,6 +1364,22 @@ export async function applyVerifyFail(
       if (typeof rawSelect === "function") {
         flowUI.select = rawSelect;
       }
+      // 238 (I1, producer: `verify_budget`): the overflow FREEZE is preceded
+      // by attributable feedback — the model learns which rule set failed and
+      // what to repair, and the per-visit marker (`meta.lastFeedback`) makes
+      // the hard-stop invariant observable.
+      await emitFeedback({
+        envelope: {
+          code: "verify_budget",
+          expected: `the stage "${stageName}" verification to pass within ${maxAttempts} attempts`,
+          actual: `verification failed (attempt ${updatedVerifyAttempts}): ${verifyFailures.map((f) => f.detail).join("; ").slice(0, 300)}`,
+          location: `verify rule set ${verifyResult?.rulesSource ?? "unknown"}`,
+          fixTarget: `repair the failing verification items for "${stageName}" (see the corrective message) and re-run verification`,
+          ownerStage: stageName,
+        },
+        meta,
+        session: ctx.session,
+      });
       await freezeAndPrompt(ctx as Parameters<typeof freezeAndPrompt>[0], meta, "verify_attempt_overflow", config, {
         ui: flowUI,
         onStageChanged: buildOnStageChangedCallback(ctx, config),

@@ -48,6 +48,8 @@ import {
 import { releaseSessionResources } from "./cleanup";
 import type { HardStopVerdict, LoopBrakeVerdict } from "./stop-policy";
 import { auditAutoDiagnostic, notifyAuto } from "./diagnostics";
+// 238 (I1/W13): the hard-stop feedback-gap observer (finalize stop point).
+import { auditHardStopFeedbackGap } from "../feedback/hard-stop-audit";
 
 export interface FinalizeResult {
   skipped: boolean;
@@ -220,6 +222,14 @@ export async function finalizeCurrentDoc(
   if (meta) syncAutoCountersFromMeta({ state, meta, docIndex: targetIndex });
   state.lastSettleAt = now;
   state.updatedAt = now;
+
+  // ── 238 (I1/W13): the hard-stop feedback-gap OBSERVER at the finalize stop
+  // point — a FAILED doc stop whose reason is model-repairable must have been
+  // preceded by feedback for the CURRENT visit (observation only; the stop
+  // path is unchanged).
+  if (opts.outcome === "failed" && meta) {
+    await auditHardStopFeedbackGap({ meta, reason: opts.reason ?? stopReason ?? "unknown" });
+  }
 
   // ② sidecar BEFORE release (a crash keeps the receipt).
   await writeJobState(projectRoot, state);

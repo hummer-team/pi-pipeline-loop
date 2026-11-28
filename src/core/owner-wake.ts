@@ -25,6 +25,9 @@ import { registerTerminalObserver, type SubagentLifecycleEntry } from "../utils/
 import { probeAgentState } from "../utils/subagents-introspect";
 import { shouldEmitWithinWindow } from "../utils/audit-throttle";
 import { AUDIT_THROTTLE_WINDOW_MS } from "../constants";
+// 238 (W13/B2-b): the forced escalation wake reuses the confirm-gate pending
+// summary (the same copy the arm point shows).
+import { buildConfirmGatePendingWakeSummary } from "./confirm-gate-escalation";
 
 /**
  * 223 Phase 0: prefix prepended to the wake summary when the terminal event
@@ -199,6 +202,41 @@ function evaluateWake(
   const currentStageClosed = meta.summaries?.[matchingStage]?.status === "valid";
 
   if (!hasPendingSpawns && currentStageClosed) {
+    // 238 (W13/B2-b): an UNCONSUMED confirm-gate escalation IS pending work —
+    // the incident dropped the armed escalation exactly here
+    // (`owner_wake_skipped reason=no_pending_work` ×3 → the session died
+    // silently with a FAIL verdict undelivered). Force the escalation
+    // delivery instead of skipping: notify + audit
+    // `owner_wake_escalation_forced`, and on a delivered wake CONSUME the
+    // credential (converted to `delivered`).
+    const escalation = meta.confirmGateEscalation;
+    if (escalation !== undefined) {
+      deps.audit("owner_wake_escalation_forced", {
+        agentId,
+        stage: matchingStage,
+        pipelineId: pipelineId ?? "",
+        escalationStage: escalation.stage,
+      });
+      const summary = buildConfirmGatePendingWakeSummary(escalation.stage);
+      const outcome: DeliveryOutcome = deps.deliver
+        ? deps.deliver(summary, meta)
+        : (() => { deps.sendFollowUp(summary); return { delivered: true, via: "deps_fallback" as const }; })();
+      if (outcome.delivered) {
+        const visitOrder = meta.stageVisitOrder?.length ?? 0;
+        deps.updateMeta({
+          terminalWake: { agentId, stage: matchingStage, visitOrder, at: Date.now() },
+          confirmGateEscalation: undefined,
+        });
+        deps.audit("owner_wake_on_terminal", {
+          agentId, stage: matchingStage, pipelineId: pipelineId ?? "", forcedBy: "confirm_gate_escalation",
+        });
+      } else {
+        deps.audit("owner_wake_undeliverable", {
+          agentId, stage: matchingStage, pipelineId: pipelineId ?? "", reason: outcome.reason ?? "escalation_delivery_failed", via: outcome.via,
+        });
+      }
+      return;
+    }
     deps.audit("owner_wake_skipped", {
       agentId,
       reason: "no_pending_work",
