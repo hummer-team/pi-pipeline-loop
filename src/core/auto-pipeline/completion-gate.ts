@@ -27,6 +27,8 @@ import { checkCommitProof } from "../commit-proof";
 import { readSummaryCommitIds } from "../stage-evidence";
 import { isDegradedPassBound } from "./degraded-pass";
 import { stopAutoDocOnHardFailure } from "./stop-policy";
+// 238 (W12/I1): every gate failure emits its executable feedback.
+import { emitFeedback } from "../feedback/envelope";
 
 export type CompletionGateFailure = {
   code:
@@ -37,6 +39,12 @@ export type CompletionGateFailure = {
     | "summary_not_valid"
     | "degraded_pass_invalid";
   detail: string;
+  /**
+   * 238 (W12/DR-2-3): when `"fix"`, the failure is REPAIRABLE BY THE FIX
+   * STAGE — every consumer routes back to fix (`routeConfirmReject`) instead
+   * of dead-ending. Only ④ (`fix_commit_unproven`) sets it.
+   */
+  redirectStage?: "fix";
 };
 
 export interface CompletionGateInput {
@@ -252,14 +260,46 @@ export async function evaluateCompletionGate(
 /**
  * D-12: an unsatisfied gate NEVER writes `completed`. Auto job = hard stop
  * (owner executes, child forwards); human track = actionable refusal.
+ *
+ * 238 (W12/DR-2-3): the result carries the FULL failure — every consumer
+ * judges `result.failure?.redirectStage === "fix"` and routes back to fix
+ * (`routeConfirmReject`), so ④ (`fix_commit_unproven`) becomes a repairable
+ * detour instead of a dead end. Each failure also emits its executable
+ * feedback (`completion_gate:<code>`, ownerStage by evidence attribution) —
+ * I1: no hard stop without feedback. With the fix-exit evidence check
+ * (checkFixExitEvidence) running BEFORE this gate on both fix exits, ④ is
+ * unreachable for NEW runs; it remains as the legacy/resume safety net.
  */
 export async function enforceCompletionGate(
   input: CompletionGateInput,
-): Promise<{ allowed: boolean; message: string }> {
+): Promise<{ allowed: true; message: "" } | { allowed: false; message: string; failure: CompletionGateFailure }> {
   const result = await evaluateCompletionGate(input);
   if (result.ok) return { allowed: true, message: "" };
 
   const { code, detail } = result.failure;
+  const failure: CompletionGateFailure = {
+    code,
+    detail,
+    ...(code === "fix_commit_unproven" ? { redirectStage: "fix" as const } : {}),
+  };
+  // 238 (I1/W12): the failure's executable feedback, attributed to the stage
+  // that owns the evidence.
+  await emitFeedback({
+    envelope: {
+      code: `completion_gate:${code}`,
+      expected: EXPECTED_BY_CODE[code],
+      actual: detail,
+      location: `completion gate evidence (${code})`,
+      fixTarget:
+        code === "fix_commit_unproven"
+          ? "supply the missing fix evidence (real commit ids in the fix summary / a compliant **no-op**), then re-run the completion gate"
+          : "repair the failing evidence item and re-run the completion gate",
+      ownerStage: OWNER_STAGE_BY_CODE[code],
+    },
+    meta: input.meta,
+    session: input.session,
+  });
+
   if (!input.meta.autoJob) {
     await safeWriteAuditLog("completion_gate_blocked", {
       pipelineId: input.meta.pipelineId ?? "",
@@ -271,6 +311,7 @@ export async function enforceCompletionGate(
       message:
         `Pipeline cannot complete: ${code} — ${detail} ` +
         "Resolve the evidence (review PASS, closed design-review, no debt, proven fix commits, validated summaries) and retry.",
+      failure,
     };
   }
 
@@ -296,5 +337,26 @@ export async function enforceCompletionGate(
   return {
     allowed: false,
     message: `Pipeline cannot complete: ${code} — ${detail} ${stoppedMessage}`,
+    failure,
   };
 }
+
+/** The executable `expected` copy per gate code (I6). */
+const EXPECTED_BY_CODE: Record<CompletionGateFailure["code"], string> = {
+  review_not_passed: "the CURRENT review round's PASS verdict as evidence ①",
+  design_review_not_closed: "a CLOSED design-review domain (phase finished + approval) as evidence ②",
+  pending_debt: "no To-Fix debt (a declared review FAIL must be routed) and no blocked flow as evidence ③",
+  fix_commit_unproven: "fix commits that reconcile with git via the fix summary's commit ids (or a compliant **no-op**) as evidence ④",
+  summary_not_valid: "a VALID summary for every visited delivery stage as evidence ⑤",
+  degraded_pass_invalid: "a BOUND completion-scope degraded-pass record (zero blocking items, matching identity)",
+};
+
+/** The stage that owns each gate code's repair. */
+const OWNER_STAGE_BY_CODE: Record<CompletionGateFailure["code"], "review" | "fix" | "design-review" | "any"> = {
+  review_not_passed: "review",
+  design_review_not_closed: "design-review",
+  pending_debt: "review",
+  fix_commit_unproven: "fix",
+  summary_not_valid: "any",
+  degraded_pass_invalid: "review",
+};

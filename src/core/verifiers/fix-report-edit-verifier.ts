@@ -76,3 +76,23 @@ export function verifyFixReportEditsAgainstHash(input: {
     ],
   };
 }
+
+/**
+ * 238 (W12/I6): describe the FIRST protected-body difference between the
+ * baseline and the current report, so a whitelist refusal names WHAT changed
+ * (an executable `actual`, not a generic hash complaint). Both texts are
+ * stripped of the allowed lines first — allowed-field edits never show up.
+ */
+export function describeFirstProtectedDifference(baseline: string, current: string): string {
+  const b = stripAllowedFixFields(baseline).split("\n");
+  const c = stripAllowedFixFields(current).split("\n");
+  const max = Math.max(b.length, c.length);
+  for (let i = 0; i < max; i += 1) {
+    if (b[i] !== c[i]) {
+      if (b[i] === undefined) return `protected line ADDED: "${(c[i] ?? "").trim()}"`;
+      if (c[i] === undefined) return `protected line REMOVED: "${(b[i] ?? "").trim()}"`;
+      return `protected line CHANGED: "${(b[i] ?? "").trim()}" → "${(c[i] ?? "").trim()}"`;
+    }
+  }
+  return "protected body changed (hash mismatch, no line-level difference found)";
+}

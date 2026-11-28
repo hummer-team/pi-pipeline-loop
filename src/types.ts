@@ -1364,6 +1364,15 @@ export interface SessionMeta {
   lastFeedback?: { code: string; stage: PipelineStage; stageStartTime: number; at: number };
 
   /**
+   * 238 (W9/DR-2-2): the review report PATH captured at the review→fix
+   * routing — the round-identity file the fix baseline belongs to. The
+   * fix-stage write-whitelist resolves its comparison against THIS path
+   * (never an mtime-latest guess); the fix exit validates the round identity
+   * against `meta.reviewRound.index` (I8).
+   */
+  reviewReportPathAtFixStart?: string;
+
+  /**
    * 238 (W9/DR-2-6): the BLOCKING open ids injected into the CURRENT fix
    * dispatch, captured at the review→fix routing. Three-state semantics:
    * `undefined` = never captured (baseline missing — the fix exit reports

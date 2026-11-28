@@ -673,6 +673,30 @@ export async function executeDecision(
           runtimeCtx: buildRoleCtxForGate(ctx),
         });
         if (!gate.allowed) {
+          // 238 (W12/DR-2-3): ④ is repairable by FIX — the decision menu
+          // routes back (entry: "menu") via the dynamically imported
+          // routeConfirmReject (no static cycle).
+          if (gate.failure.redirectStage === "fix" && meta.currentStage === "review") {
+            await safeWriteAuditLog("completion_gate_fix_redirect", {
+              pipelineId: meta.pipelineId,
+              stage: meta.currentStage,
+              entry: "menu",
+              code: gate.failure.code,
+            }, "warn");
+            const { routeConfirmReject } = await import("./stage-advancer");
+            const routed = await routeConfirmReject(
+              config,
+              ctx as never,
+              (ctx.session.getMeta() as SessionMeta | undefined) ?? meta,
+              "review",
+              "fix",
+              ((ctx.session.getMeta() as SessionMeta | undefined) ?? meta).confirmRejections ?? 0,
+              { reason: `completion gate: ${gate.failure.code}`, auditEvent: "completion_gate_fix_redirect" },
+            );
+            return routed
+              ? { success: true, message: "Routed back to fix to supply the missing evidence." }
+              : { success: false, message: gate.message };
+          }
           const frozenHint = meta.flowState === "blocked"
             ? ' A frozen pipeline cannot be skipped into "completed" — resume or roll back first.'
             : "";
@@ -1467,6 +1491,29 @@ export async function executeDecision(
         ...(degradedPassCandidate !== undefined ? { pendingDegradedPass: degradedPassCandidate } : {}),
       });
       if (!gate.allowed) {
+        // 238 (W12/DR-2-3): the `advance` decision's ④ consumer — route back
+        // to fix (entry: "menu") when the gate failure is fix-repairable.
+        if (gate.failure.redirectStage === "fix" && fromStage === "review") {
+          await safeWriteAuditLog("completion_gate_fix_redirect", {
+            pipelineId: meta.pipelineId,
+            stage: fromStage,
+            entry: "menu",
+            code: gate.failure.code,
+          }, "warn");
+          const { routeConfirmReject } = await import("./stage-advancer");
+          const routed = await routeConfirmReject(
+            config,
+            ctx as never,
+            (ctx.session.getMeta() as SessionMeta | undefined) ?? meta,
+            "review",
+            "fix",
+            ((ctx.session.getMeta() as SessionMeta | undefined) ?? meta).confirmRejections ?? 0,
+            { reason: `completion gate: ${gate.failure.code}`, auditEvent: "completion_gate_fix_redirect" },
+          );
+          return routed
+            ? { success: true, message: "Routed back to fix to supply the missing evidence." }
+            : { success: false, message: gate.message };
+        }
         return { success: false, message: gate.message };
       }
       // ONE commit carries migration + the (unblocked) reviewPendingFail clear.

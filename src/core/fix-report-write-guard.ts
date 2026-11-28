@@ -11,6 +11,17 @@
  * fields: `是否修复` / `状态` / `disposition` and `证据` / `evidence`. Everything
  * else — finding text, severity, ids — must stay byte-stable
  * (see `verifiers/fix-report-edit-verifier`).
+ *
+ * 238 (W11/DR-2-2/I8) baseline identity:
+ * - the baseline is IDENTITY-BOUND: `meta.reviewReportPathAtFixStart` (the
+ *   exact round file captured at the review→fix routing) is preferred;
+ * - the legacy fallback re-derives the path from `meta.reviewRound.index` and
+ *   MUST validate the round + the file's existence — a roundless meta or a
+ *   missing file is reported `fix_baseline_path_unresolved`, NEVER guessed
+ *   (the incident's 8× same-verdict refusals read a FOREIGN round's report);
+ * - the self-heal is LIMITED to the same-round family: only the round
+ *   identity file of `meta.reviewRound.index` may be adopted, never a newer
+ *   or older round's report.
  */
 
 import * as fs from "node:fs/promises";
@@ -19,19 +30,91 @@ import * as path from "node:path";
 import type { PipelineConfig, SessionMeta } from "../types";
 import { codeReviewDocFileName, docsDirsOf, reqBaseFromRequirementDoc } from "../docs-paths";
 import { verifyFixReportEditsAgainstHash } from "./verifiers/fix-report-edit-verifier";
+import { safeWriteAuditLog } from "../utils/auditLog";
 
-/** Refusal copy shared by every fix-exit caller (the owner sees one wording). */
+/**
+ * Refusal copy shared by every fix-exit caller. 238 (task 7): this is a
+ * PREFIX now — the concrete violation detail (code / difference) is appended
+ * by the caller so the model learns WHAT to repair (I6).
+ */
 export const FIX_REPORT_EDIT_VIOLATION_MESSAGE =
   "Fix report write-scope violation: only 是否修复/状态 and 证据 lines may change. Nothing advanced.";
+
+/** True when the file name's round segment matches the given round. */
+function roundSegmentMatches(reportPath: string, round: number): boolean {
+  const base = path.basename(reportPath);
+  const m = /^Code_Review_.+_Develop_Commit_(\d+)\.md$/.exec(base);
+  return m !== null && m[1] !== undefined && Number(m[1]) === round;
+}
+
+/**
+ * Resolve the identity-bound baseline report path for the CURRENT fix visit.
+ *
+ * Resolution order (238 task 7):
+ * 1. `meta.reviewReportPathAtFixStart` — the captured identity path, ACCEPTED
+ *    only when it exists AND its round segment matches
+ *    `meta.reviewRound.index`;
+ * 2. self-heal, same-round family ONLY: the identity path derived from
+ *    `meta.reviewRound.index` (validated existence);
+ * 3. otherwise `null` + the `fix_baseline_path_unresolved` audit — no cross-
+ *    round guess, no mtime scan.
+ *
+ * `null` with NO audit means "nothing to verify" (no baseline captured).
+ */
+export async function resolveFixBaselineReportPath(
+  config: PipelineConfig,
+  meta: SessionMeta,
+): Promise<{ reportPath: string | null; unresolved?: string }> {
+  const baselineHash = meta.reviewReportHashAtFixStart;
+  if (baselineHash === undefined) return { reportPath: null };
+
+  const round = meta.reviewRound?.index;
+  if (round === undefined) {
+    return {
+      reportPath: null,
+      unresolved: "no review round is recorded for this visit (meta.reviewRound absent) — the fix baseline cannot be identity-bound",
+    };
+  }
+  const reviewDir = docsDirsOf(config).reviewDir;
+  const identityPath = path.join(config.projectRoot, reviewDir, codeReviewDocFileName(reqBaseFromRequirementDoc(meta.requirementDoc ?? ""), round));
+
+  // 1 — the captured identity path (same round + still on disk).
+  if (meta.reviewReportPathAtFixStart !== undefined) {
+    const captured = meta.reviewReportPathAtFixStart.startsWith("/")
+      ? meta.reviewReportPathAtFixStart
+      : path.join(config.projectRoot, meta.reviewReportPathAtFixStart);
+    if (roundSegmentMatches(captured, round)) {
+      try {
+        await fs.access(captured);
+        return { reportPath: captured };
+      } catch {
+        // fall through to the same-round family self-heal
+      }
+    }
+  }
+
+  // 2 — self-heal within the SAME round family: the round's identity file.
+  try {
+    await fs.access(identityPath);
+    return { reportPath: identityPath };
+  } catch {
+    return {
+      reportPath: null,
+      unresolved: `neither the captured baseline nor the round-${round} identity report exists under ${reviewDir}`,
+    };
+  }
+}
 
 /**
  * Resolve the protected-body violation of the fix stage's review report.
  *
- * `null` means "nothing to refuse": either no baseline was captured at the
- * review→fix routing, or the report is unreadable. A missing baseline NEVER
- * fabricates a violation (fail-open on absence, fail-closed on an actual
- * protected-body change). The caller writes the `fix_report_edit_violation`
- * audit record so the refusal is attributable to its own entry point.
+ * `null` means "nothing to refuse": no baseline was captured at the
+ * review→fix routing. A RESOLVED baseline that mismatches refuses (fail-closed
+ * on an actual protected-body change); an UNRESOLVABLE baseline with a
+ * captured hash refuses with `fix_baseline_path_unresolved` (fail-closed — a
+ * deleted/moved report must not wave the exit through). The caller writes the
+ * `fix_report_edit_violation` audit record so the refusal is attributable to
+ * its own entry point.
  */
 export async function checkFixReportWriteWhitelist(
   config: PipelineConfig,
@@ -39,17 +122,23 @@ export async function checkFixReportWriteWhitelist(
 ): Promise<string | null> {
   const baselineHash = meta.reviewReportHashAtFixStart;
   if (baselineHash === undefined) return null;
-  const round = meta.reviewRound?.index ?? 1;
-  const reportPath = path.join(
-    config.projectRoot,
-    docsDirsOf(config).reviewDir,
-    codeReviewDocFileName(reqBaseFromRequirementDoc(meta.requirementDoc ?? ""), round),
-  );
+  const resolution = await resolveFixBaselineReportPath(config, meta);
+  if (resolution.reportPath === null) {
+    // 238 (I8/W11): the unresolvable identity baseline is AUDITED + refused —
+    // no cross-round guess can hide a protected-body change.
+    await safeWriteAuditLog("fix_baseline_path_unresolved", {
+      pipelineId: meta.pipelineId,
+      stage: "fix",
+      stageStartTime: String(meta.stageStartTime),
+      reason: resolution.unresolved ?? "the fix baseline report cannot be resolved",
+    }, "warn");
+    return `fix_baseline_path_unresolved — ${resolution.unresolved ?? "the fix baseline report cannot be resolved"}`;
+  }
   let content: string;
   try {
-    content = await fs.readFile(reportPath, "utf-8");
+    content = await fs.readFile(resolution.reportPath, "utf-8");
   } catch {
-    return null;
+    return "fix_baseline_path_unresolved — the fix baseline report is unreadable";
   }
   const verdict = verifyFixReportEditsAgainstHash({ baselineHash, current: content });
   return verdict.ok ? null : verdict.violations.join("; ");

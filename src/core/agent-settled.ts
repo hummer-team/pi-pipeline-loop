@@ -1164,7 +1164,18 @@ export function createAgentSettled(
           // 227 Phase 5: the completion gate reconciles fix commits through git.
           ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}),
         });
-        if (!outcome.advanced) return;
+        if (!outcome.advanced) {
+          // 238 (W12/DR-2-3): the completion gate's ④ (`fix_commit_unproven`)
+          // is repairable by FIX — the settle side routes back (entry:
+          // "settle") instead of dead-ending the verify_config_skip pass.
+          if (outcome.completionGate?.redirectStage === "fix" && fromStage === "review") {
+            await routeReviewFailAuto(config, ctx, meta, ui, {
+              reason: `completion gate: ${outcome.completionGate.code}`,
+            });
+            return;
+          }
+          return;
+        }
         // Phase 4 (169) P2-6 fix: after autoAdvance, if we landed on completed, invoke
         // terminal compact helper. Covers the verify_config_skip→completed path where
         // neither W1 (pre-advance) nor W2 (gate-handled) fires. Without this, compaction
@@ -1297,7 +1308,17 @@ export function createAgentSettled(
           // 227 Phase 5: the completion gate reconciles fix commits through git.
           ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}),
         });
-        if (!outcome.advanced) return;
+        if (!outcome.advanced) {
+          // 238 (W12/DR-2-3): the settle-side ④ consumer — route back to fix
+          // ONCE (entry: "settle") when the gate failure is fix-repairable.
+          if (outcome.completionGate?.redirectStage === "fix" && fromStage === "review") {
+            await routeReviewFailAuto(config, ctx, meta, ui, {
+              reason: `completion gate: ${outcome.completionGate.code}`,
+            });
+            return;
+          }
+          return;
+        }
         // Phase 4 (169) P2-6 fix: after autoAdvance, if we landed on completed, invoke
         // terminal compact helper. Covers the no-gate→completed path where neither
         // W1 (pre-advance) nor W2 (gate-handled) fires.

@@ -291,7 +291,7 @@ export function createPipelineVerify(
         // same evidence chain (stage_usage / enriched stage_advance / terminal
         // aggregate) as the hook path — requirement 5.11 #10 holds for every
         // exit, so `emitExitEvidence` opts this path into the shared producer.
-        return (await applyVerifyPass(sessionCtx, meta, stageName, stageConfig.nextStage, sharedResult, {
+        const passResult = (await applyVerifyPass(sessionCtx, meta, stageName, stageConfig.nextStage, sharedResult, {
           method: "tool",
           handleTerminal: true,
           returnResult: true,
@@ -300,6 +300,30 @@ export function createPipelineVerify(
           // 227 Phase 5: the completion gate reconciles fix commits through git.
           ...(deps?.execFn ? { execFn: deps.execFn } : {}),
         })) as unknown as Record<string, unknown>;
+        // 238 (W12/DR-2-3/DR-3-5): the `pipeline_verify` tool chain's ④
+        // consumer (entry: "verify-tool") — the tool CANNOT route itself (the
+        // main thread owns stage_advance), so it returns the EXECUTABLE
+        // prompt with the `redirectStage` passed through.
+        if (
+          passResult.success === false
+          && (passResult as { completionGate?: { redirectStage?: string; code?: string } }).completionGate?.redirectStage === "fix"
+        ) {
+          const gateFailure = (passResult as { completionGate: { code?: string } }).completionGate;
+          await safeWriteAuditLog("completion_gate_fix_redirect", {
+            pipelineId: meta.pipelineId,
+            stage: stageName,
+            entry: "verify-tool",
+            code: gateFailure.code ?? "fix_commit_unproven",
+          }, "warn");
+          return {
+            ...passResult,
+            redirectStage: "fix",
+            message:
+              `${String(passResult.message)} The missing evidence is FIX-repairable: on the review stage, call ` +
+              'stage_advance({ reviewConclusion: "fail" }) to route back to fix, supply the evidence (commit ids or a compliant **no-op**), then re-run the completion gate.',
+          };
+        }
+        return passResult;
       }
 
       // SAFETY: applyVerifyFail returns a tool result object with string keys and unknown values,

@@ -309,6 +309,30 @@ export function createPipelineHandoff(
           runtimeCtx: ctx,
         });
         if (!gate.allowed) {
+          // 238 (W12/DR-2-3/DR-3-5): the handoff tool's ④ consumer — route
+          // back to fix (entry: "handoff") via the exported routeConfirmReject.
+          if (gate.failure.redirectStage === "fix" && meta.currentStage === "review") {
+            await safeWriteAuditLog("completion_gate_fix_redirect", {
+              pipelineId: meta.pipelineId,
+              stage: "review",
+              entry: "handoff",
+              code: gate.failure.code,
+            }, "warn");
+            const { routeConfirmReject } = await import("../core/stage-advancer");
+            const freshMeta = (ctx.session.getMeta() as SessionMeta | undefined) ?? meta;
+            const routed = await routeConfirmReject(
+              config,
+              ctx as never,
+              freshMeta,
+              "review",
+              "fix",
+              freshMeta.confirmRejections ?? 0,
+              { reason: `completion gate: ${gate.failure.code}`, auditEvent: "completion_gate_fix_redirect" },
+            );
+            return routed
+              ? { success: true, message: "Routed back to fix to supply the missing evidence." }
+              : { success: false, error: gate.message, message: gate.message };
+          }
           return { success: false, error: gate.message, message: gate.message };
         }
       }

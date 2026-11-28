@@ -51,7 +51,7 @@ import { buildOnStageChangedCallback } from "../commands/pipeline-start";
 // 219 Phase 5 (Seam A): auto-aware stage visits (loop brake).
 import { recordAutoAwareStageVisit, finalizeOnSoftStop, stopAutoDocOnHardFailure } from "./auto-pipeline/stop-policy";
 // 227 Phase 5 (D-11/D-12): the five-evidence completion gate.
-import { enforceCompletionGate } from "./auto-pipeline/completion-gate";
+import { enforceCompletionGate, type CompletionGateFailure } from "./auto-pipeline/completion-gate";
 // 238 (W3): settle-side review-report contract validation (cross-turn backup
 // for the stage_advance tool gate) + its corrective feedback.
 import { validateCodeReviewReport, type CodeReviewViolation } from "./code-review/report-contract";
@@ -64,11 +64,13 @@ import { codeReviewDocFileName, reqBaseFromRequirementDoc } from "../docs-paths"
 import { docsDirsOf } from "../docs-paths";
 import { describeEmptyOrInvalidRuleSet } from "../utils/guard-conflict-report";
 // The fix-stage review-report write whitelist, shared with `stage-advancer`
-// so no fix exit can bypass it.
+// so no fix exit can bypass it. 238: superseded by the shared
+// `checkFixExitEvidence` guard at both exits; the whitelist stays exported
+// for the baseline resolver/tests.
 import {
   checkFixReportWriteWhitelist,
-  FIX_REPORT_EDIT_VIOLATION_MESSAGE,
 } from "./fix-report-write-guard";
+import { checkFixExitEvidence } from "./fix-exit-evidence";
 // 227 Phase 2 (D-8): every design-review entry rides the domain seam.
 import {
   authoriseDesignReviewEntry,
@@ -235,6 +237,13 @@ export interface VerifyPassReturn {
    * owner hand-off marker). The auto chain must not spawn afterwards.
    */
   domainEntry?: "entered" | "deferred";
+  /**
+   * 238 (W12/DR-2-4): the completion gate's FULL failure when the terminal
+   * write was refused. verify-advance does NOT route itself (no static
+   * stage-advancer import — CJS cycle); the CALLER consumes
+   * `failure.redirectStage === "fix"` and routes back to fix.
+   */
+  completionGate?: CompletionGateFailure;
 }
 
 /**
@@ -245,6 +254,8 @@ export interface VerifyPassReturn {
 export interface StageAdvanceOutcome {
   advanced: boolean;
   blockReason?: string;
+  /** 238 (W12/DR-2-4): the completion gate failure passed through for the caller. */
+  completionGate?: CompletionGateFailure;
   /** 216 P3: refusal accounting result (observability only — never a branch). */
   refusalOutcome?: StageExitRefusalOutcome;
 }
@@ -614,6 +625,9 @@ export async function applyVerifyPass(
               message: gate.message,
               verifyResult: verifyResult?.verifyResult ?? null,
               blockReason: "completion_gate_blocked",
+              // 238 (DR-2-4): the failure is passed through — the CALLER
+              // routes back to fix (no static stage-advancer import here).
+              ...(gate.failure.redirectStage ? { completionGate: gate.failure } : {}),
             }
           : undefined;
       }
@@ -737,22 +751,22 @@ export async function applyVerifyPass(
       ...designReviewEntryPatch(drEntry, meta),
     };
 
-    // The fix stage's REVIEW REPORT write-whitelist chain (refused-bound-exit
-    // family, BEFORE any commit): an edit outside the allowed fields refuses
-    // the advance + audits fix_report_edit_violation.
+    // The fix stage's exit-evidence guard (238/W9): the SAME shared guard the
+    // direct `stage_advance` exit runs (DR-1-5) — whitelist + dispositions +
+    // no-op + commit evidence. A violation refuses the advance + audits
+    // fix_exit_invalid + emits the executable feedback (inside the guard).
     if (stageName === "fix") {
-      const whitelistCheck = await checkFixReportWriteWhitelist(ctx.config, meta);
-      if (whitelistCheck !== null) {
-        await safeWriteAuditLog("fix_report_edit_violation", {
-          pipelineId: meta.pipelineId,
-          stage: "fix",
-          detail: whitelistCheck,
-        }, "warn");
+      const exitViolations = await checkFixExitEvidence(ctx.config, meta, {
+        ...(opts.execFn ? { execFn: opts.execFn } : {}),
+        session: ctx.session,
+      });
+      const blocking = exitViolations.filter((v) => v.blocking);
+      if (blocking.length > 0) {
         if (opts.returnResult) {
           return {
             success: false,
             passed: true,
-            message: FIX_REPORT_EDIT_VIOLATION_MESSAGE,
+            message: blocking.map((v) => v.detail).join(" | "),
             verifyResult: verifyResult?.verifyResult ?? null,
             blockReason: "fix_report_edit_violation" as StageExitBlockReason,
           };
@@ -900,6 +914,8 @@ export async function applyVerifyPass(
             message: gate.message,
             verifyResult: verifyResult?.verifyResult ?? null,
             blockReason: "completion_gate_blocked",
+            // 238 (DR-2-4): the failure rides the return value (caller routes).
+            ...(gate.failure.redirectStage ? { completionGate: gate.failure } : {}),
           }
         : undefined;
     }
@@ -1477,7 +1493,13 @@ export async function autoAdvanceAfterVerify(
       );
       return { advanced: false, blockReason: reason, refusalOutcome: outcome };
     }
-    return { advanced: false, blockReason: reason ?? "advance_blocked" };
+    // 238 (DR-2-4): the completion gate failure rides through for the caller
+    // (agent-settled routes back to fix on `redirectStage === "fix"`).
+    return {
+      advanced: false,
+      blockReason: reason ?? "advance_blocked",
+      ...(verdict.completionGate ? { completionGate: verdict.completionGate } : {}),
+    };
   }
 
   // 210 Phase 4 / review issue 3 (Medium): collect the exited stage's evidence

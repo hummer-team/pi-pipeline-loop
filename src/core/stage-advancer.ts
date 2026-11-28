@@ -100,9 +100,10 @@ import {
   type DesignReviewEntryAuth,
 } from "./design-review/entry-automation";
 import { stopAutoDocOnHardFailure } from "./auto-pipeline/stop-policy";
-// 227 Phase 5 (D-11/D-12): the five-evidence completion gate.
-import { enforceCompletionGate } from "./auto-pipeline/completion-gate";
-// 238 (W4): the review-declaration report gate — validate BEFORE any verdict.
+// 238 (W9): the ONE shared fix-exit evidence guard (whitelist + dispositions
+// + no-op + commits) — used by BOTH fix exits.
+import { checkFixExitEvidence } from "./fix-exit-evidence";
+// 238 (W4/W12): the review-declaration report gate + unified feedback emission.
 import {
   validateCodeReviewReport,
   type CodeReviewViolation,
@@ -112,6 +113,8 @@ import {
   buildCodeReviewReportFeedback,
 } from "./code-review/report-feedback";
 import { emitFeedback, type FeedbackEnvelope } from "./feedback/envelope";
+// 227 Phase 5 (D-11/D-12): the five-evidence completion gate.
+import { enforceCompletionGate } from "./auto-pipeline/completion-gate";
 
 /**
  * 227 Phase 3 (D-4): human-readable cause for a rejected forward target.
@@ -701,7 +704,17 @@ async function convergeConfirmStall(
  *
  * @returns true if routing succeeded, false if aborted (e.g. maxLoopCycles freeze)
  */
-async function routeConfirmReject(
+/**
+ * Routes review→fix on a confirmed rejection / declared FAIL / completion-gate
+ * ④ redirect. Counting and overflow semantics per the callers.
+ *
+ * 238 (DR-2-3/DR-3-8): EXPORTED for the ④ `redirectStage === "fix"`
+ * consumers (stage-advancer tool path, decision menu, pipeline_handoff,
+ * pipeline_verify). MUST NOT be statically imported by `verify-advance`
+ * (CJS circular-import hazard) — verify-advance passes the gate `failure`
+ * through its return value and the CALLER routes instead.
+ */
+export async function routeConfirmReject(
   config: PipelineConfig,
   ctx: { session: { getMeta: () => SessionMeta | undefined; updateMeta: (patch: Partial<SessionMeta>) => SessionMeta | undefined }; ui?: { notify: (msg: string) => void; transition?: (ctx: unknown, from: string, to: string) => void }; pi?: { sendUserMessage?: (msg: string, opts?: Record<string, unknown>) => void } },
   meta: SessionMeta,
@@ -821,19 +834,85 @@ async function routeConfirmReject(
     // so a leftover stamp must not leak into the target stage's deferral window.
     confirmGateDeferredAt: undefined,
   };
-  // Review→fix routing captures the review report's PROTECTED-body hash as the
-  // fix stage's write-whitelist baseline; the fix exit refuses edits outside
-  // the allowed fields (fix-report-edit-verifier).
+  // Review→fix routing captures the review report's IDENTITY-BOUND baseline
+  // (238/DR-2-2): the round's OWN report path + protected-body hash — the fix
+  // exit validates against THIS file, never an mtime-latest guess. A missing
+  // round or an unreadable identity report captures NOTHING and feeds back
+  // (`fix_baseline_not_captured`) — no guessing (I8).
   if (fromStage === "review" && toStage === "fix") {
-    const reportPath = await resolveStageDocPath(config, meta, "review");
-    if (reportPath !== null) {
+    const round = meta.reviewRound?.index;
+    if (round === undefined) {
+      await safeWriteAuditLog("fix_baseline_not_captured", {
+        pipelineId: meta.pipelineId,
+        stage: "review",
+        reason: "no review round recorded for this visit",
+      }, "warn");
+      await emitFeedback({
+        envelope: {
+          code: "fix_baseline_not_captured",
+          expected: "a review round recorded for this visit so the fix baseline is identity-bound to the round report",
+          actual: "no review round is recorded for the current visit — the fix baseline was NOT captured",
+          location: "meta.reviewRound",
+          fixTarget: "re-run this round's review (produce the round report) and route to fix again so the baseline is captured",
+          ownerStage: "review",
+        },
+        meta,
+        session: sessionForSpawn,
+      });
+    } else {
+      const reqBase = reqBaseFromRequirementDoc(meta.requirementDoc ?? "");
+      const reviewDir = docsDirsOf(config).reviewDir.replace(/\/+$/, "");
+      const identityRelative = `${reviewDir}/${codeReviewDocFileName(reqBase, round)}`;
+      const identityPath = identityRelative.startsWith("/") ? identityRelative : `${config.projectRoot}/${identityRelative}`;
       try {
-        const content = await fs.readFile(reportPath, "utf-8");
+        const content = await fs.readFile(identityPath, "utf-8");
         rejectPatch.reviewReportHashAtFixStart = protectedFixReportHash(content);
+        rejectPatch.reviewReportPathAtFixStart = identityPath;
       } catch {
-        // report unreadable ⇒ no baseline — the fix-exit check skips (no
-        // baseline) and audits instead of guessing.
+        await safeWriteAuditLog("fix_baseline_not_captured", {
+          pipelineId: meta.pipelineId,
+          stage: "review",
+          reason: "identity report unreadable",
+          expectedPath: identityRelative,
+        }, "warn");
+        await emitFeedback({
+          envelope: {
+            code: "fix_baseline_not_captured",
+            expected: `this round's report at ${identityRelative} to be readable so the fix baseline is identity-bound`,
+            actual: `the round-${round} identity report is unreadable — the fix baseline was NOT captured`,
+            location: identityRelative,
+            fixTarget: `produce the round-${round} report at ${identityRelative}, then route to fix again`,
+            ownerStage: "review",
+          },
+          meta,
+          session: sessionForSpawn,
+        });
       }
+    }
+    // 238 (DR-2-6): inject the blocking open ids INTO the fix dispatch —
+    // three-state semantics: undefined = not captured (warn + feedback),
+    // [] = captured with NO blocking debt, else the ids fix must resolve.
+    const blocking = meta.reviewLedger?.blockingOpenIds ?? meta.reviewLedger?.openIds;
+    if (blocking === undefined) {
+      await safeWriteAuditLog("fix_injected_ids_missing", {
+        pipelineId: meta.pipelineId,
+        stage: "review",
+        reason: "no review ledger snapshot to inject",
+      }, "warn");
+      await emitFeedback({
+        envelope: {
+          code: "fix_injected_ids_missing",
+          expected: "a review ledger snapshot (reviewLedger) to inject the blocking open ids into the fix dispatch",
+          actual: "no review ledger exists — the fix dispatch carries NO injected debt baseline",
+          location: "meta.reviewLedger",
+          fixTarget: "let this round's review complete its ledger evaluation, then route to fix again",
+          ownerStage: "review",
+        },
+        meta,
+        session: sessionForSpawn,
+      });
+    } else {
+      rejectPatch.fixInjectedOpenIds = [...blocking];
     }
   }
   // 210 Phase 4: capture the rejected stage's entry clock BEFORE the commit —
@@ -2567,21 +2646,22 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
       // Record stage visit via shared helper (DRY with handoff, routeConfirmReject, verify-advance)
       const advanceTarget = resolvedTarget ?? "completed";
 
-      // The fix stage's REVIEW REPORT write-whitelist chain runs FIRST: a direct
-      // `stage_advance` exit never passes through `applyVerifyPass`, so the
-      // guard must be shared by both entries. A refusal audits
-      // `fix_report_edit_violation` and advances nothing.
+      // The fix stage's exit-evidence guard runs FIRST and is SHARED with the
+      // verify-pass exit (DR-1-5): a direct `stage_advance` exit never passes
+      // through `applyVerifyPass`, so both entries run the SAME
+      // `checkFixExitEvidence` (whitelist + dispositions + no-op + commits).
+      // A refusal audits `fix_report_edit_violation`/`fix_exit_invalid` and
+      // advances nothing.
       if (currentStage === "fix") {
-        const whitelistCheck = await checkFixReportWriteWhitelist(config, meta);
-        if (whitelistCheck !== null) {
-          await safeWriteAuditLog("fix_report_edit_violation", {
-            pipelineId: meta.pipelineId,
-            stage: "fix",
-            detail: whitelistCheck,
-          }, "warn");
+        const exitViolations = await checkFixExitEvidence(config, meta, {
+          ...(deps?.execFn ? { execFn: deps.execFn } : {}),
+          session: ctx.session,
+        });
+        const blocking = exitViolations.filter((v) => v.blocking);
+        if (blocking.length > 0) {
           return {
             success: false,
-            message: FIX_REPORT_EDIT_VIOLATION_MESSAGE,
+            message: blocking.map((v) => `${v.detail}`).join(" | "),
             currentStage,
           };
         }
@@ -2620,7 +2700,32 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
           ...(deps?.execFn ? { execFn: deps.execFn } : {}),
           runtimeCtx: ctx,
         });
-        if (!gate.allowed) return { success: false, message: gate.message, currentStage };
+        if (!gate.allowed) {
+          // 238 (W12/DR-2-3): ④ `fix_commit_unproven` is REPAIRABLE BY FIX —
+          // route back (review → fix) instead of dead-ending (entry: "tool").
+          if (gate.failure.redirectStage === "fix" && currentStage === "review") {
+            await safeWriteAuditLog("completion_gate_fix_redirect", {
+              pipelineId: meta.pipelineId,
+              stage: currentStage,
+              entry: "tool",
+              code: gate.failure.code,
+            }, "warn");
+            const routed = await routeConfirmReject(config, ctx, meta, "review", "fix", meta.confirmRejections ?? 0, {
+              reason: `completion gate: ${gate.failure.code}`,
+              auditEvent: "completion_gate_fix_redirect",
+            });
+            if (!routed) {
+              return { success: false, message: gate.message, currentStage };
+            }
+            const updatedMeta = ctx.session.getMeta() as SessionMeta;
+            return {
+              success: true,
+              message: "Routed back to fix to supply the missing evidence.",
+              currentStage: updatedMeta.currentStage,
+            };
+          }
+          return { success: false, message: gate.message, currentStage };
+        }
       }
 
       const maxCycles = effectiveMax(meta, config);

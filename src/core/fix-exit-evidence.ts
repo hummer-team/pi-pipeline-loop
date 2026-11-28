@@ -1,0 +1,259 @@
+/**
+ * @module fix-exit-evidence
+ * 238 (W9/W12): the ONE exit-evidence guard shared by BOTH fix exits —
+ * `verify-advance.applyVerifyPass` (hook settle + `pipeline_verify`) and the
+ * `stage_advance` direct exit. A bound fix exit can never bypass the check by
+ * picking a different entry point (DR-1-5).
+ *
+ * Checked in order (plan Phase 4 task 4):
+ *   a) the review-report write WHITELIST (identity-bound baseline, with the
+ *      first protected difference);
+ *   b) the injected-id DISPOSITIONS: `undefined` ⇒ `fix_injected_ids_missing`
+ *      (a REVIEW-side capture defect), `[]` ⇒ pass (`fix_injected_ids_empty`
+ *      marker), otherwise every injected id must carry a legal three-value
+ *      disposition (§5.1; `Disputed` must be escalated to the owner);
+ *   c) the `**no-op**:` declaration legality;
+ *   d) the commit evidence (`readSummaryCommitIds` + `checkCommitProof`) —
+ *      skipped for a compliant no-op.
+ *
+ * Every violation maps to a complete `FeedbackEnvelope` (ownerStage "fix";
+ * `fix_injected_ids_missing` is a REVIEW-side defect) and is emitted BEFORE
+ * the exit is refused — I1 (no hard stop without feedback).
+ */
+
+import * as fs from "node:fs/promises";
+import type { ExecFn, PipelineConfig, SessionMeta } from "../types";
+import type { FeedbackEnvelope } from "./feedback/envelope";
+import { emitFeedback } from "./feedback/envelope";
+import { checkFixReportWriteWhitelist, FIX_REPORT_EDIT_VIOLATION_MESSAGE } from "./fix-report-write-guard";
+import { parseLedgerStrict, type StrictLedgerRecord } from "./code-review/report-contract";
+import { normalizeIssueStatus } from "./design-review/issue-ledger";
+import { codeReviewDocFileName, docsDirsOf, reqBaseFromRequirementDoc } from "../docs-paths";
+import { readSummaryCommitIds } from "./stage-evidence";
+import { checkCommitProof } from "./commit-proof";
+import { safeWriteAuditLog } from "../utils/auditLog";
+
+/** One fix-exit violation: machine code + human detail + the mapped envelope. */
+export interface FixExitViolation {
+  code: string;
+  detail: string;
+  envelope: FeedbackEnvelope;
+  /**
+   * TRUE = the exit must be REFUSED (the report write-whitelist family — the
+   * protected body may not change). Everything else (dispositions / no-op /
+   * commit evidence) is W9/R1-Q6 FEEDBACK: the exit proceeds, the executable
+   * feedback is emitted, and the completion gate ④ stays the hard stop.
+   */
+  blocking: boolean;
+}
+
+/**
+ * The `**no-op**:` declaration of a fix summary (plan task 6): a STANDALONE
+ * line `**no-op**: <reason>` with a reason of at least 10 characters.
+ * `null` = no declaration (the commit evidence decides instead).
+ */
+export function readNoOpDeclaration(summaryContent: string): { reason: string } | null {
+  const m = /^\*\*no-op\*\*:\s*(.+)$/m.exec(summaryContent);
+  if (!m || m[1] === undefined) return null;
+  return { reason: m[1].trim() };
+}
+
+/** Minimum `**no-op**:` reason length (plan task 6). */
+const NO_OP_REASON_MIN = 10;
+
+/**
+ * The shared fix-exit evidence check. Emits one executable feedback per
+ * violation (via `emitFeedback`) and audits `fix_exit_invalid` with the
+ * violation codes — the callers only branch on the returned list.
+ */
+export async function checkFixExitEvidence(
+  config: PipelineConfig,
+  meta: SessionMeta,
+  deps?: {
+    execFn?: ExecFn;
+    /** Session adapter — persists the I1 per-visit feedback marker. */
+    session?: { updateMeta: (patch: Partial<SessionMeta>) => SessionMeta | undefined };
+  },
+): Promise<FixExitViolation[]> {
+  const violations: FixExitViolation[] = [];
+  const BLOCKING_CODES = new Set(["fix_report_edit_violation", "fix_baseline_path_unresolved"]);
+  const push = (code: string, detail: string, ownerStage: FeedbackEnvelope["ownerStage"], fixTarget: string): FixExitViolation => {
+    const violation: FixExitViolation = {
+      code,
+      detail,
+      blocking: BLOCKING_CODES.has(code),
+      envelope: {
+        code,
+        expected: EXPECTED_BY_CODE[code] ?? "the fix exit evidence to hold (commit proof or a compliant no-op declaration)",
+        actual: detail,
+        location: `fix stage visit ${meta.stageStartTime}`,
+        fixTarget,
+        ownerStage,
+      },
+    };
+    violations.push(violation);
+    return violation;
+  };
+
+  // ── a) the review-report write whitelist (identity-bound baseline) ──────
+  const whitelist = await checkFixReportWriteWhitelist(config, meta);
+  if (whitelist !== null) {
+    push(
+      whitelist.startsWith("fix_baseline_path_unresolved") ? "fix_baseline_path_unresolved" : "fix_report_edit_violation",
+      `${FIX_REPORT_EDIT_VIOLATION_MESSAGE} ${whitelist}`,
+      "fix",
+      "restore the review report's protected body (only the status/disposition and evidence lines may change), then exit fix again",
+    );
+  }
+
+  // ── b) the injected-id dispositions (DR-2-6 three-state semantics) ──────
+  // The check applies to LOOP-ERA fix visits only — a visit with round
+  // machinery present (a review round / a captured baseline). A legacy or
+  // foreign fix visit (neither) predates the capture and is not refused for
+  // a field that never existed.
+  const loopEraVisit = meta.reviewRound !== undefined || meta.reviewReportHashAtFixStart !== undefined;
+  const injected = meta.fixInjectedOpenIds;
+  if (loopEraVisit && injected === undefined) {
+    push(
+      "fix_injected_ids_missing",
+      "no blocking open ids were captured at the review→fix routing (meta.fixInjectedOpenIds is absent) — the fix dispatch lost its debt baseline",
+      "review",
+      "re-enter review and route to fix again so the blocking open ids are captured with the dispatch",
+    );
+  } else if (injected !== undefined && injected.length === 0) {
+    await safeWriteAuditLog("fix_injected_ids_empty", {
+      pipelineId: meta.pipelineId,
+      stage: "fix",
+      stageStartTime: String(meta.stageStartTime),
+    });
+  } else if (injected !== undefined) {
+    // Every injected id must be restated with a legal three-value disposition.
+    const reportPath = meta.reviewReportPathAtFixStart
+      ?? `${docsDirsOf(config).reviewDir.replace(/\/+$/, "")}/${codeReviewDocFileName(reqBaseFromRequirementDoc(meta.requirementDoc ?? ""), meta.reviewRound?.index ?? 1)}`;
+    const abs = reportPath.startsWith("/") ? reportPath : `${config.projectRoot}/${reportPath}`;
+    let content: string | null = null;
+    try {
+      content = await fs.readFile(abs, "utf-8");
+    } catch {
+      content = null;
+    }
+    if (content === null) {
+      push(
+        "fix_injected_ids_missing",
+        `the round report carrying the injected dispositions is unreadable (${reportPath})`,
+        "review",
+        `restore the round report at ${reportPath}, then exit fix again`,
+      );
+    } else {
+      const ledger = parseLedgerStrict(content, meta.reviewRound?.index ?? 1);
+      const byId = new Map<string, StrictLedgerRecord>(ledger.records.filter((r) => r.id !== undefined).map((r) => [r.id as string, r]));
+      for (const id of injected) {
+        const record = byId.get(id);
+        if (record === undefined) {
+          push(
+            "fix_disposition_missing",
+            `injected id "${id}" is not restated in the round report ledger with its current disposition`,
+            "fix",
+            `add a ledger row for "${id}" with a legal disposition (fixed / Accepted risk / Disputed) and evidence`,
+          );
+          continue;
+        }
+        const normalized = record.status === undefined ? undefined : normalizeIssueStatus(String(record.status));
+        if (normalized !== "fixed" && normalized !== "accepted-risk" && normalized !== "disputed") {
+          push(
+            "fix_disposition_invalid",
+            `injected id "${id}" still carries a non-disposition status ("${record.status ?? "open"}") — the blocking debt was not resolved`,
+            "fix",
+            `resolve "${id}" (fix it and mark 已修复/fixed with evidence), declare it Accepted risk, or Dispute it — disputes MUST be escalated to the owner`,
+          );
+        } else if (normalized === "disputed") {
+          await safeWriteAuditLog("fix_disputed_escalation_required", {
+            pipelineId: meta.pipelineId,
+            stage: "fix",
+            injectedId: id,
+          }, "warn");
+        }
+      }
+    }
+  }
+
+  // ── c) + d) the no-op declaration and the commit evidence ───────────────
+  const summaryPath = meta.summaries?.fix?.path;
+  let summaryContent: string | null = null;
+  if (summaryPath) {
+    try {
+      summaryContent = await fs.readFile(summaryPath, "utf-8");
+    } catch {
+      summaryContent = null;
+    }
+  }
+  const noOp = summaryContent !== null ? readNoOpDeclaration(summaryContent) : null;
+  if (noOp !== null && noOp.reason.length < NO_OP_REASON_MIN) {
+    push(
+      "fix_no_op_invalid",
+      `the fix summary declares "**no-op**: ${noOp.reason}" but the reason is shorter than ${NO_OP_REASON_MIN} characters — state what was checked and why nothing needed changing`,
+      "fix",
+      "rewrite the **no-op** line with a real reason (≥10 chars) or supply the commit evidence",
+    );
+  } else if (noOp === null) {
+    // d) commit evidence (skipped for a compliant no-op).
+    const ids = await readSummaryCommitIds(summaryPath);
+    if (!ids || ids.length === 0) {
+      push(
+        "fix_commit_unproven",
+        "the fix summary has no readable commit ids and no compliant **no-op** declaration",
+        "fix",
+        "append the real commit ids to the fix summary (or declare **no-op** with a reason), then exit fix again",
+      );
+    } else if (deps?.execFn) {
+      const fromStats = meta.stageStats?.fix?.startedAt;
+      const baseline = fromStats ?? meta.pipelineStartedAt ?? 0;
+      const proof = await checkCommitProof({
+        projectRoot: config.projectRoot,
+        execFn: deps.execFn,
+        stage: "fix",
+        stageStartTime: baseline,
+        stageStartLabel: fromStats !== undefined ? "stageStats.fix.startedAt" : "pipelineStartedAt",
+        commitIds: ids,
+        ...(summaryPath ? { commitDocPath: summaryPath } : {}),
+      });
+      if (proof.error) {
+        push("fix_commit_unproven", `the fix commits could not be reconciled with git: ${proof.error}`, "fix", "commit the fix work and put the REAL commit ids in the fix summary");
+      } else if (proof.violations.length > 0) {
+        push("fix_commit_unproven", proof.violations.map((v) => v.detail).join("; "), "fix", "the declared commits must exist in git and postdate the fix visit; fix the summary or the commits");
+      }
+    }
+  }
+
+  // I1: every violation is emitted BEFORE the exit is refused.
+  for (const violation of violations) {
+    await emitFeedback({ envelope: violation.envelope, meta, ...(deps?.session ? { session: deps.session } : {}) });
+  }
+  if (violations.length > 0) {
+    await safeWriteAuditLog("fix_exit_invalid", {
+      pipelineId: meta.pipelineId,
+      stage: "fix",
+      stageStartTime: String(meta.stageStartTime),
+      codes: violations.map((v) => v.code).join(","),
+    }, "warn");
+  }
+  return violations;
+}
+
+/** The executable `expected` copy per violation code (I6). */
+const EXPECTED_BY_CODE: Record<string, string> = {
+  fix_report_edit_violation:
+    "the review report's protected body byte-stable — only the status/disposition (是否修复/状态) and evidence (证据) lines may change",
+  fix_baseline_path_unresolved:
+    "an identity-bound fix baseline: the round report captured at the review→fix routing must exist for THIS round",
+  fix_injected_ids_missing:
+    "the blocking open ids captured at the review→fix routing to be present (meta.fixInjectedOpenIds)",
+  fix_disposition_missing:
+    "every injected blocking id restated in the round report ledger with its current disposition",
+  fix_disposition_invalid:
+    "every injected blocking id resolved to one of: fixed / Accepted risk / Disputed (disputes escalate to the owner)",
+  fix_no_op_invalid:
+    "a standalone `**no-op**: <reason>` line with a reason of at least 10 characters, or real commit evidence",
+  fix_commit_unproven:
+    "the fix summary to carry readable commit ids that reconcile with git (or a compliant **no-op** declaration)",
+};
