@@ -38,6 +38,49 @@ const BLOCKING_SEVERITIES: ReadonlySet<IssueSeverity> = new Set(["Blocker", "Hig
 /** Statuses that CLOSE an issue; anything else (unknown/legacy) stays open. */
 const CLOSED_STATUSES: ReadonlySet<IssueStatus> = new Set(["fixed", "accepted-risk"]);
 
+/**
+ * 238 (W1/V4): the SINGLE-SOURCE status vocabulary — exact raw spellings
+ * (case-SENSITIVE, only `trim()` applied) mapped to their normalized value.
+ * Fed by review-loop-contract §4/§5.1 and the shipped report template:
+ * `disputed` (§5.1 `Disputed`/`争议`) is a code-review FIX disposition, not a
+ * design-review `IssueStatus` — the design-review seam keeps its legacy
+ * "unknown ⇒ open" behaviour for it (CO-1).
+ *
+ * Explicitly NOT accepted (⇒ `status_unknown` + corrective feedback, never a
+ * silent normalization): `accepted risk` (lowercase + space), `resolved`,
+ * `done`, `N/A`.
+ */
+export const ISSUE_STATUS_VOCABULARY: Readonly<Record<string, "open" | "fixed" | "carry-over" | "accepted-risk" | "disputed">> = {
+  "open": "open",
+  "fixed": "fixed",
+  "Fixed": "fixed",
+  "已修复": "fixed",
+  "carry-over": "carry-over",
+  "accepted-risk": "accepted-risk",
+  "Accepted risk": "accepted-risk",
+  "接受风险": "accepted-risk",
+  "待修复": "open",
+  "Disputed": "disputed",
+  "争议": "disputed",
+};
+
+/** Normalized status union: the design-review `IssueStatus` values plus the §5.1 `disputed` fix disposition. */
+export type NormalizedIssueStatus = IssueStatus | "disputed";
+
+/** Human-readable vocabulary listing for corrective feedback (`expected` field). */
+export const ISSUE_STATUS_VOCABULARY_TEXT = Object.keys(ISSUE_STATUS_VOCABULARY).join(" | ");
+
+/**
+ * 238 (W1/V4): normalize ONE status cell against the shipped vocabulary.
+ * Exact match after `trim()` ONLY — case-sensitive, no hyphen/space
+ * interchangeable, no silent normalization. `undefined` = unknown word (the
+ * caller decides: the code-review validator reports `status_unknown`, the
+ * design-review `parseStatusCell` keeps its legacy open fallback).
+ */
+export function normalizeIssueStatus(raw: string): NormalizedIssueStatus | undefined {
+  return ISSUE_STATUS_VOCABULARY[raw.trim()];
+}
+
 /** Table separator row (`| --- | --- |`). */
 const TABLE_SEPARATOR_RE = /^\s*\|[\s:|-]+\|\s*$/;
 
@@ -136,10 +179,20 @@ function parseSeverityCell(columns: LedgerColumns | null, cells: readonly string
   return undefined;
 }
 
-/** Read a legal status from a cell; absent/unknown ⇒ `open` (normalization). */
+/**
+ * Read a legal status from a cell; absent/unknown ⇒ `open` (normalization).
+ * 238 (Phase 1): delegates to the single-source `normalizeIssueStatus`
+ * vocabulary first, then keeps the LEGACY case-insensitive alias fallback
+ * (CO-1: the design-review loop's "unknown → open" behaviour is unchanged —
+ * notably the lowercase `accepted risk` incident spelling still reads as
+ * open here; the strict code-review validator is the one that rejects it).
+ */
 function parseStatusCell(columns: LedgerColumns | null, cells: readonly string[]): IssueStatus {
   if (columns?.status === undefined) return "open";
-  const value = normalizeCell(cells[columns.status]);
+  const raw = cells[columns.status] ?? "";
+  const normalized = normalizeIssueStatus(raw);
+  if (normalized !== undefined && normalized !== "disputed") return normalized;
+  const value = normalizeCell(raw);
   if (value === "fixed" || value === "已修复") return "fixed";
   if (value === "carry-over" || value === "遗留" || value === "延后") return "carry-over";
   if (value === "accepted-risk" || value === "接受风险") return "accepted-risk";

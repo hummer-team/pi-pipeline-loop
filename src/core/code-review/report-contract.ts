@@ -1,0 +1,501 @@
+/**
+ * @module code-review/report-contract
+ * 238 (W1/W2): the code-review report CONTRACT VALIDATOR — pure functions.
+ *
+ * Validates the CURRENT round's `Code_Review_{reqBase}_Develop_Commit_{N}.md`
+ * against the report contract (structure / status vocabulary / self-
+ * consistency / identity) and returns machine-readable violations. Each
+ * violation carries the four executable elements the FeedbackEnvelope needs
+ * (`expected` / `actual` / `location` + the shared code).
+ *
+ * Boundaries (plan Phase 1): NO I/O, NO verdict decisions, NO meta access.
+ * "Guessing is replaced by validation": nothing here normalizes silently —
+ * an unknown status word is a `status_unknown` VIOLATION, never downgraded;
+ * a missing ID is never mechanically regenerated.
+ *
+ * Consumed by: the stage_advance review-declaration gate (Phase 2), the
+ * settle-side fallback (Phase 3) and the feedback renderer (report-feedback).
+ */
+
+import type { IssueSeverity } from "../../types";
+import {
+  ISSUE_STATUS_VOCABULARY_TEXT,
+  normalizeIssueStatus,
+  isNoIssueSentinel,
+  type NormalizedIssueStatus,
+} from "../design-review/issue-ledger";
+import {
+  extractReportSections,
+  findReportField,
+  stripInertLines,
+} from "../design-review/report-sections";
+
+/**
+ * Field finder tolerant of the shipped review template's LIST rows — the
+ * scope declaration is written `- Scope for this round: …` (leading dash),
+ * which the design-review identity finder (`^\s*\*{0,2}label`) does not
+ * accept. Strips ONE leading list marker per line, then delegates.
+ */
+function findListField(lines: readonly string[], labels: readonly string[]): string | undefined {
+  return findReportField(
+    lines.map((l) => l.replace(/^\s*[-*+]\s+/, "")),
+    labels,
+  );
+}
+
+/** Machine-readable violation codes (V1–V11 + V14; V1/existence is a runtime gate concern). */
+export type CodeReviewViolationCode =
+  | "pipeline_identity_missing"
+  | "verdict_unparsable"
+  | "status_unknown"
+  | "id_missing"
+  | "id_malformed"
+  | "severity_missing"
+  | "evidence_missing"
+  | "issues_empty_without_none"
+  | "scope_missing"
+  | "ledger_missing_injected_id"
+  | "open_blocking_mismatch"
+  | "open_ids_mismatch"
+  | "verdict_blocking_conflict"
+  | "round_identity_mismatch";
+
+/** One contract violation: the four executable elements (code + 3 fields). */
+export interface CodeReviewViolation {
+  code: CodeReviewViolationCode;
+  /** What the contract expects (vocabulary / identity / section). */
+  expected: string;
+  /** What was actually observed in the report. */
+  actual: string;
+  /** Where the defect was observed (section / row). */
+  location: string;
+}
+
+/** One STRICTLY parsed `## Issue Ledger` row. No mechanical id generation. */
+export interface StrictLedgerRecord {
+  /** Declared id (verbatim). Absent ⇒ the row had no usable ID (violated). */
+  id?: string;
+  /** Declared severity. Absent ⇒ missing/illegal (violated). */
+  severity?: IssueSeverity;
+  /** Normalized status; `undefined` ⇒ unknown word (violated, NOT downgraded). */
+  status?: NormalizedIssueStatus;
+  /** Evidence cell (trimmed). */
+  evidence?: string;
+  /** Summary cell (trimmed). */
+  text: string;
+}
+
+/** Heading of the code-review ledger section (bilingual aliases). */
+const LEDGER_HEADING_RE = /^#{1,4}\s*(?:Issue Ledger|问题台账)\s*$/i;
+
+/** Heading of the issues section (the shipped template + design-review aliases). */
+const ISSUES_HEADING_RE = /^#{1,4}\s*(?:Review发现以下问题|Issues|问题列表|问题)\s*$/i;
+
+/** Heading of the summary section. */
+const SUMMARY_HEADING_RE = /^#{1,2}\s*(?:Summary|摘要)\s*$/i;
+
+/** Markdown table machinery. */
+const TABLE_SEPARATOR_RE = /^\s*\|[\s:|-]+\|\s*$/;
+const TABLE_ROW_RE = /^\s*\|(.+)\|\s*$/;
+
+/** Header-name aliases inside the ledger table (evaluated lowercased). */
+const LEDGER_HEADER_ALIASES: Readonly<Record<"id" | "severity" | "status" | "evidence" | "summary", readonly string[]>> = {
+  id: ["id", "编号"],
+  severity: ["severity", "等级", "级别"],
+  status: ["status", "状态", "是否修复"],
+  evidence: ["evidence", "证据"],
+  summary: ["summary", "issue", "问题", "描述", "说明"],
+};
+
+/** A legal code-review issue id: `CR-<round>-<n>` (verbatim, no regeneration). */
+const CODE_REVIEW_ID_RE = /^CR-\d+-\d+$/;
+
+interface LedgerColumns {
+  id?: number;
+  severity?: number;
+  status?: number;
+  evidence?: number;
+  summary?: number;
+}
+
+function detectLedgerColumns(cells: readonly string[]): LedgerColumns | null {
+  const columns: LedgerColumns = {};
+  for (let i = 0; i < cells.length; i += 1) {
+    const name = (cells[i] ?? "").replace(/[`*_]/g, "").trim().toLowerCase();
+    for (const [key, aliases] of Object.entries(LEDGER_HEADER_ALIASES) as Array<
+      [keyof LedgerColumns, readonly string[]]
+    >) {
+      if (columns[key] === undefined && aliases.includes(name)) columns[key] = i;
+    }
+  }
+  return columns.id !== undefined || columns.severity !== undefined ? columns : null;
+}
+
+function parseSeverityCell(cells: readonly string[], columns: LedgerColumns): IssueSeverity | undefined {
+  if (columns.severity === undefined) return undefined;
+  const token = (cells[columns.severity] ?? "").replace(/[`*_]/g, "").trim().toLowerCase();
+  if (token === "blocker" || token === "阻断" || token === "严重") return "Blocker";
+  if (token === "high" || token === "较高" || token === "高") return "High";
+  if (token === "medium" || token === "中") return "Medium";
+  if (token === "low" || token === "低") return "Low";
+  return undefined;
+}
+
+/** The open/debt set for gate-data comparison: not fixed, not accepted-risk, not carry-over. */
+function isDebtStatus(status: NormalizedIssueStatus | undefined): boolean {
+  return status !== "fixed" && status !== "accepted-risk" && status !== "carry-over";
+}
+
+function isBlocking(severity: IssueSeverity | undefined): boolean {
+  return severity === "Blocker" || severity === "High";
+}
+
+/**
+ * STRICT ledger parser (plan Phase 1 task 2): parse the `## Issue Ledger`
+ * section WITHOUT fixing anything — no mechanical ID generation, no unknown-
+ * status downgrade. Every defect becomes a violation with the four elements.
+ *
+ * An absent/empty/unknown value is reported AND the record still carries the
+ * rest (fail-closed, nothing guessed).
+ */
+export function parseLedgerStrict(
+  content: string,
+  _round: number,
+): { records: StrictLedgerRecord[]; violations: CodeReviewViolation[] } {
+  const records: StrictLedgerRecord[] = [];
+  const violations: CodeReviewViolation[] = [];
+  const lines = stripInertLines(content);
+  const ledger = extractReportSections(lines, LEDGER_HEADING_RE)[0];
+
+  if (!ledger) {
+    violations.push({
+      code: "id_missing",
+      expected: "a `## Issue Ledger` section with an ID column restating every issue id",
+      actual: "no Issue Ledger section found",
+      location: "## Issue Ledger",
+    });
+    return { records, violations };
+  }
+
+  let columns: LedgerColumns | null = null;
+  let rowIndex = 0;
+  for (const line of ledger.lines) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    if (TABLE_SEPARATOR_RE.test(trimmed)) continue;
+    const row = trimmed.match(TABLE_ROW_RE);
+    if (!row || row[1] === undefined) continue;
+    const cells = row[1].split("|").map((c) => c.trim());
+    rowIndex += 1;
+    if (columns === null) {
+      const detected = detectLedgerColumns(cells);
+      if (detected !== null) {
+        columns = detected;
+        rowIndex = 0;
+        continue;
+      }
+    }
+    const location = `## Issue Ledger row ${rowIndex}`;
+    // Headerless rows before a header cannot be strictly attributed.
+    if (columns === null) {
+      violations.push({
+        code: "id_missing",
+        expected: "a header row declaring the ID/severity/status/evidence/summary columns",
+        actual: trimmed,
+        location,
+      });
+      continue;
+    }
+    const text = columns.summary !== undefined ? (cells[columns.summary] ?? "").trim() : "";
+    if (text === "" || text.toLowerCase() === "issue") continue;
+    const rawId = columns.id !== undefined ? (cells[columns.id] ?? "").trim() : "";
+    const record: StrictLedgerRecord = { text };
+    if (rawId === "") {
+      violations.push({
+        code: "id_missing",
+        expected: "a non-empty ID cell (CR-<round>-<n>) on every ledger row",
+        actual: "(empty)",
+        location,
+      });
+    } else if (!CODE_REVIEW_ID_RE.test(rawId)) {
+      violations.push({
+        code: "id_malformed",
+        expected: "an id matching `CR-<round>-<n>`",
+        actual: rawId,
+        location,
+      });
+    } else {
+      record.id = rawId;
+    }
+    const severity = parseSeverityCell(cells, columns);
+    if (severity === undefined) {
+      violations.push({
+        code: "severity_missing",
+        expected: "a Severity cell parseable as Blocker | High | Medium | Low",
+        actual: columns.severity !== undefined ? (cells[columns.severity] ?? "").trim() : "(no severity column)",
+        location,
+      });
+    } else {
+      record.severity = severity;
+      if (isBlocking(severity) && columns.evidence !== undefined && (cells[columns.evidence] ?? "").trim() === "") {
+        violations.push({
+          code: "evidence_missing",
+          expected: "Evidence (command / assertion / commit) on every Blocker/High row",
+          actual: "(empty evidence)",
+          location,
+        });
+      }
+    }
+    if (columns.evidence !== undefined) {
+      const evidence = (cells[columns.evidence] ?? "").trim();
+      if (evidence !== "") record.evidence = evidence;
+    }
+    const rawStatus = columns.status !== undefined ? (cells[columns.status] ?? "").trim() : "";
+    if (rawStatus === "") {
+      violations.push({
+        code: "status_unknown",
+        expected: `a Status cell from the shipped vocabulary: ${ISSUE_STATUS_VOCABULARY_TEXT}`,
+        actual: "(empty)",
+        location,
+      });
+    } else {
+      const normalized = normalizeIssueStatus(rawStatus);
+      if (normalized === undefined) {
+        violations.push({
+          code: "status_unknown",
+          expected: `a Status cell from the shipped vocabulary: ${ISSUE_STATUS_VOCABULARY_TEXT}`,
+          actual: rawStatus,
+          location,
+        });
+      } else {
+        record.status = normalized;
+      }
+    }
+    records.push(record);
+  }
+  return { records, violations };
+}
+
+/** Extracts `Open blocking: <n>` / `Open ids: <ids|None>` gate-data lines (verbatim). */
+export interface GateDataLines {
+  openBlocking?: { declared: number; raw: string };
+  openIds?: { ids: string[]; none: boolean; raw: string };
+}
+
+function extractGateDataLines(content: string): GateDataLines {
+  const out: GateDataLines = {};
+  for (const line of content.split("\n")) {
+    const blocking = /^\s*\*{0,2}Open blocking\*{0,2}\s*[:：]\s*(.+?)\s*$/i.exec(line);
+    if (blocking && blocking[1] !== undefined && out.openBlocking === undefined) {
+      out.openBlocking = { declared: Number.parseInt(blocking[1], 10), raw: blocking[1] };
+    }
+    const ids = /^\s*\*{0,2}Open ids\*{0,2}\s*[:：]\s*(.+?)\s*$/i.exec(line);
+    if (ids && ids[1] !== undefined && out.openIds === undefined) {
+      const raw = ids[1];
+      const none = raw.trim().toLowerCase() === "none" || raw.trim() === "无";
+      out.openIds = {
+        ids: none ? [] : raw.split(/[,，;；]/).map((s) => s.trim()).filter((s) => s !== ""),
+        none,
+        raw,
+      };
+    }
+  }
+  return out;
+}
+
+/** Parse the report's verdict line (`结论：通过/不通过`, `Verdict: PASS/FAIL`, …). */
+export function parseReportVerdict(content: string): "pass" | "fail" | undefined {
+  for (const line of content.split("\n")) {
+    const zh = /(?:结论|评审结论)\s*[:：]\s*(不通过|通过)/.exec(line);
+    if (zh && zh[1] !== undefined) return zh[1] === "通过" ? "pass" : "fail";
+    const en = /\b(?:verdict|conclusion)\s*[:：]\s*\**\s*(pass|fail)\b/i.exec(line);
+    if (en && en[1] !== undefined) return en[1].toLowerCase() === "pass" ? "pass" : "fail";
+  }
+  return undefined;
+}
+
+/** Result view of the issue LIST section (emptiness + sentinel detection). */
+function scanIssuesSectionPresence(content: string): { sectionPresent: boolean; issuePresent: boolean; sentinelPresent: boolean } {
+  const lines = stripInertLines(content);
+  const section = extractReportSections(lines, ISSUES_HEADING_RE)[0];
+  if (!section) return { sectionPresent: false, issuePresent: false, sentinelPresent: false };
+  let issuePresent = false;
+  let sentinelPresent = false;
+  let headerSeen = false;
+  for (const line of section.lines) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    // List-form issue block (`### 问题 N`).
+    if (/^#{3,4}\s*问题\s*\d+/.test(trimmed)) {
+      issuePresent = true;
+      continue;
+    }
+    if (TABLE_SEPARATOR_RE.test(trimmed)) continue;
+    const row = trimmed.match(TABLE_ROW_RE);
+    if (row && row[1] !== undefined) {
+      // The header row itself declares no issue; data rows do.
+      if (!headerSeen && detectLedgerColumns(row[1].split("|").map((c) => c.trim())) !== null) {
+        headerSeen = true;
+        continue;
+      }
+      issuePresent = true;
+      continue;
+    }
+    const bullet = trimmed.replace(/^[-*+]\s+/, "");
+    if (isNoIssueSentinel(bullet) || isNoIssueSentinel(trimmed)) sentinelPresent = true;
+  }
+  return { sectionPresent: true, issuePresent, sentinelPresent };
+}
+
+/** Input of {@link validateCodeReviewReport}. */
+export interface ValidateCodeReviewReportInput {
+  content: string;
+  pipelineId: string;
+  round: number;
+  /** Open ids the orchestrator injected from the previous round (contract §4). */
+  injectedOpenIds: readonly string[];
+  /** Round indices found on disk (`Code_Review_*_{N}.md` siblings), when scanned. */
+  siblingRoundIndices?: readonly number[];
+}
+
+/**
+ * Full contract validation of ONE code-review report (pure, no I/O).
+ * The returned violations are the only truth: empty array = contract-valid.
+ */
+export function validateCodeReviewReport(input: ValidateCodeReviewReportInput): CodeReviewViolation[] {
+  const violations: CodeReviewViolation[] = [];
+  const { content, pipelineId, round } = input;
+  const lines = stripInertLines(content);
+
+  // V3 — `**pipeline**` identity row, bound to the CURRENT pipeline.
+  const declaredPipeline = findReportField(lines, ["pipeline"]);
+  if (declaredPipeline === undefined || declaredPipeline.trim() === "") {
+    violations.push({
+      code: "pipeline_identity_missing",
+      expected: `a \`**pipeline**: ${pipelineId}\` identity row bound to the current pipeline`,
+      actual: declaredPipeline === undefined ? "identity row missing" : "(empty)",
+      location: "identity header",
+    });
+  } else if (declaredPipeline.trim() !== pipelineId) {
+    violations.push({
+      code: "pipeline_identity_missing",
+      expected: `**pipeline**: ${pipelineId}`,
+      actual: `**pipeline**: ${declaredPipeline.trim()}`,
+      location: "identity header",
+    });
+  }
+
+  // V10 — `Scope for this round` declared inside the Summary section.
+  const summary = extractReportSections(lines, SUMMARY_HEADING_RE)[0];
+  const scopeValue = summary
+    ? findListField(summary.lines, ["Scope for this round"])
+    : findListField(lines, ["Scope for this round"]);
+  if (scopeValue === undefined || scopeValue.trim() === "") {
+    violations.push({
+      code: "scope_missing",
+      expected: "a `Scope for this round:` row (commit range + file list) in the Summary section",
+      actual: summary ? "Summary section has no Scope row" : "no Summary section",
+      location: "# Summary",
+    });
+  }
+
+  // V9 — an Issues section with no issue AND no `None` sentinel is never "no issues".
+  const issues = scanIssuesSectionPresence(content);
+  if (!issues.issuePresent && !issues.sentinelPresent) {
+    violations.push({
+      code: "issues_empty_without_none",
+      expected: "issue blocks in `## Review发现以下问题`, or the exact whole-item sentinel `None`",
+      actual: issues.sectionPresent ? "the Issues section is empty" : "no Issues section",
+      location: "## Review发现以下问题",
+    });
+  }
+
+  // Ledger: strict parse + injected-id restatement (V4/V5/V11 + contract §4).
+  const ledger = parseLedgerStrict(content, round);
+  violations.push(...ledger.violations);
+  const declaredIds = new Set(ledger.records.map((r) => r.id).filter((id): id is string => id !== undefined));
+  for (const injectedId of input.injectedOpenIds) {
+    if (!declaredIds.has(injectedId)) {
+      violations.push({
+        code: "ledger_missing_injected_id",
+        expected: `the Issue Ledger restates injected id "${injectedId}" with its current status`,
+        actual: `id "${injectedId}" is not restated`,
+        location: "## Issue Ledger",
+      });
+    }
+  }
+
+  // Gate data: `Open blocking: <n>` / `Open ids: <ids|None>` (V7).
+  const debtIds = ledger.records
+    .filter((r) => r.status === undefined || isDebtStatus(r.status))
+    .map((r) => r.id)
+    .filter((id): id is string => id !== undefined);
+  const blockingCount = ledger.records.filter((r) => isBlocking(r.severity) && (r.status === undefined || isDebtStatus(r.status))).length;
+  const gate = extractGateDataLines(content);
+  if (!gate.openBlocking || Number.isNaN(gate.openBlocking.declared)) {
+    violations.push({
+      code: "open_blocking_mismatch",
+      expected: "a trailing `Open blocking: <n>` gate-data line (the Blocker/High open row count)",
+      actual: gate.openBlocking ? gate.openBlocking.raw : "line missing",
+      location: "gate data",
+    });
+  } else if (gate.openBlocking.declared !== blockingCount) {
+    violations.push({
+      code: "open_blocking_mismatch",
+      expected: `Open blocking: ${blockingCount} (from the Issue Ledger)`,
+      actual: `Open blocking: ${gate.openBlocking.raw}`,
+      location: "gate data",
+    });
+  }
+  if (!gate.openIds) {
+    violations.push({
+      code: "open_ids_mismatch",
+      expected: "a trailing `Open ids: <id,...|None>` gate-data line",
+      actual: "line missing",
+      location: "gate data",
+    });
+  } else {
+    const declaredSet = [...gate.openIds.ids].sort();
+    const actualSet = [...debtIds].sort();
+    const same = declaredSet.length === actualSet.length && declaredSet.every((id, i) => id === actualSet[i]);
+    if (!same) {
+      violations.push({
+        code: "open_ids_mismatch",
+        expected: `Open ids: ${actualSet.length > 0 ? actualSet.join(",") : "None"}`,
+        actual: `Open ids: ${gate.openIds.raw}`,
+        location: "gate data",
+      });
+    }
+  }
+
+  // V2 + V8 — the verdict must be parseable and never contradict the blocking set.
+  const verdict = parseReportVerdict(content);
+  if (verdict === undefined) {
+    violations.push({
+      code: "verdict_unparsable",
+      expected: "a parseable verdict line (`结论：通过` / `结论：不通过` / `Verdict: PASS|FAIL`)",
+      actual: "no parseable verdict line",
+      location: "## 结论",
+    });
+  } else if (verdict === "pass" && blockingCount > 0) {
+    violations.push({
+      code: "verdict_blocking_conflict",
+      expected: "a PASS verdict with an empty blocking set (contract §3) — fix the issues or declare 不通过/FAIL",
+      actual: `verdict=pass with ${blockingCount} open Blocker/High issue(s)`,
+      location: "## 结论",
+    });
+  }
+
+  // V14 — the round identity: the on-disk report family must contain THIS round.
+  if (input.siblingRoundIndices !== undefined && input.siblingRoundIndices.length > 0
+    && !input.siblingRoundIndices.includes(round)) {
+    violations.push({
+      code: "round_identity_mismatch",
+      expected: `the on-disk report family to contain round ${round} (Code_Review_*_${round}.md)`,
+      actual: `on-disk rounds: ${[...input.siblingRoundIndices].sort((a, b) => a - b).join(", ")}`,
+      location: "review directory",
+    });
+  }
+
+  return violations;
+}
