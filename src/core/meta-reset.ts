@@ -93,6 +93,24 @@ export function buildNewPeriodResetFields(
   meta: SessionMeta | undefined,
   config: PipelineConfig,
 ): Partial<SessionMeta> {
+  // ── 238 (W7) reset-table semantic groups (new period clears ALL of these) ──
+  // ① Per-stage/turn bookkeeping ……… loopCount, currentStepIndex, verifyAttempts,
+  //                                      verifyFailures, violations, precheckBlocked,
+  //                                      transientRetryCount, dismissCount, confirmRejections
+  // ② Loop-cycle budget re-arm ……… loopCycleCount, loopBudgetExtensionCount,
+  //                                      loopRewindCount, loopBudgetWarned, maxLoopCycles
+  // ③ Escalation / wake one-shots … menuEscalationPending, terminalWake, lastVerifyResult
+  // ④ Terminal + deferral markers … terminated, terminateReason, terminalCompact,
+  //                                      terminalCleanupAt, confirmGateDeferredAt,
+  //                                      confirmGateReask, confirmGateEscalation
+  // ⑤ Stage-chain / spawn residue … stageVisitOrder, stageExitRefusal, pendingSpawns,
+  //                                      spawnedStages, activeSpawns
+  // ⑥ Review-round period facts …… reviewRound, reviewDispatchedAt, reviewPendingFail,
+  //                                      gitInvariantBaseline, gitAllowedWrites
+  // ⑦ Auto-job / continuity facts … autoJob, continuity
+  // ⑧ Design-review session state … designReview, designReviewRecheck, designReviewDecisionReprompt
+  // (the comments below keep the per-field rationale; a resume RESETS ONLY the
+  // freeze-limit counters — see `resume-continuity.ts` RESUME_RESET_FIELDS.)
   return {
     ...buildContinueResetFields(meta, config),
 

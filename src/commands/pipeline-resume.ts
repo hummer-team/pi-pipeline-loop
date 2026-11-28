@@ -160,13 +160,17 @@ export function createPipelineResumeCommand(
 
   return {
     name: "pipeline-resume",
-    description: "Resume a frozen pipeline. Use --force-resume to bypass the decision menu and resume directly.",
+    description: "Resume a frozen pipeline. Use --force-resume to bypass the decision menu and resume directly. Use --human to continue a dead auto job as a human run.",
     execute: async (args: Record<string, unknown>, ctx?: any): Promise<unknown> => {
       // Phase 1 / 175 (R1Q7A): forwardArgs from /pipeline-resume are transparently
       // passed through to the stage subagent spawn prompt.
       const forwardArgs = (args.forwardArgs as string) || "";
       // Phase 0 (182): --force-resume flag bypasses the frozen decision menu
       const forceResume = args.forceResume === true;
+      // 238 (W7/V15): --human is the explicit human-continuation flag — the
+      // command only PARSES and FORWARDS it; the mode DECISION lives in the
+      // shared resume execution unit (resumePipeline).
+      const human = args.human === true;
 
       // Phase 3 / 175 (R2Q6A): stale config check at command entry point.
       const staleNotice = staleConfigNotice(config);
@@ -207,6 +211,7 @@ export function createPipelineResumeCommand(
         ui,
         meta: m,
         forwardArgs,
+        ...(human ? { human: true } : {}),
       });
 
       // Phase 4 (191): design-review recovery on resume.

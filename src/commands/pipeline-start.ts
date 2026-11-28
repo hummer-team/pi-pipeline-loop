@@ -35,6 +35,18 @@ import {
 import { registerSession } from "../utils/session-registry";
 import { spawnClarifySubagent, spawnStageSubagent, watchSubagentLifecycle, resolveAgentMention } from "../utils/subagent-rpc";
 import { buildNewPeriodResetFields } from "../core/meta-reset";
+// 238 (W7): graded resume continuity — the single clock, the round rebase and
+// the resume-mode decision.
+import {
+  readRoundReportMtime,
+  rebaseReviewRoundForResume,
+  resolveResumeMode,
+  RESUME_PRESERVED_FIELDS,
+  RESUME_RESET_FIELDS,
+} from "../core/resume/resume-continuity";
+import { readStateForActiveLock, applyOverlay } from "../core/auto-pipeline/config-overlay";
+import { parseAutoJob } from "../core/auto-pipeline/job-schema";
+import { codeReviewDocFileName, reqBaseFromRequirementDoc } from "../docs-paths";
 // 219 Phase 3 (G1): auto clarify plan (self-answer instruction + args).
 import { buildClarifyAutoPlan, type ClarifyAutoPlan } from "../core/auto-pipeline/clarify-autopilot";
 import { runBlockedClarifyStartup } from "../core/auto-pipeline/clarify-startup";
@@ -481,6 +493,12 @@ export function buildResumeMeta(
   // `usageByStage` / `stageStats` snapshots stay with the period below — a
   // resume CONTINUES the same run.
   resetUsage(meta.pipelineId);
+  // 238 (W7/DR-3-1): the ONE resume clock instance — `stageStartTime` AND the
+  // rebased `reviewRound.stageStartTime` MUST share THIS variable (a second
+  // Date.now() would break the strict identity equality).
+  const resumeClock = Date.now();
+  // 238 (W7/R3-Q1 B): the round report's mtime is the freshness rebase input.
+  const latestRoundReportMtime = readRoundReportMtime(config, meta);
   return {
     // 203_Bug Phase 1: new-period clear list inlined here for unified口径 —
     // the same cyclic counters / residue clears as a fresh start.
@@ -501,13 +519,49 @@ export function buildResumeMeta(
     // must be retained so recovery can resume from where it left off.
     designReview: meta.designReview,
 
+    // ── 238 (W7): GRADED continuation — the stage-continuity state SURVIVES
+    // the resume (RESUME_PRESERVED_FIELDS), only the freeze-limit counters
+    // reset (RESUME_RESET_FIELDS, below). The fix evidence trio stays PAIRED
+    // so a fix-stage resume can still judge the exit (DR-3-2).
+    autoJob: meta.autoJob,
+    continuity: meta.continuity,
+    reviewLedger: meta.reviewLedger,
+    gitInvariantBaseline: meta.gitInvariantBaseline,
+    fixInjectedOpenIds: meta.fixInjectedOpenIds,
+    reviewReportPathAtFixStart: meta.reviewReportPathAtFixStart,
+    reviewReportHashAtFixStart: meta.reviewReportHashAtFixStart,
+
     // Rebuilt fields
     previousStage: resolvePreviousStage(config, meta.currentStage),
+    // Visit chain: a visit FACT, monotonically REBUILT (DR-1-14) — the round
+    // identity travels in `reviewRound`, never in the visit order.
     stageVisitOrder: buildResumeVisitOrder(config, meta.currentStage),
 
     // Lifecycle
     flowState: "running",
-    stageStartTime: Date.now(),
+    stageStartTime: resumeClock,
+
+    // ── 238 (W7/DR-3-1): the ROUND continues — same index, rebased clocks.
+    // `stageStartTime` and the rebase share the ONE `resumeClock` variable;
+    // `enteredAt` moves up to the round report's mtime (R3-Q1 B). A meta with
+    // no round keeps it absent (the resume allocates a fresh round on demand).
+    reviewRound:
+      meta.reviewRound !== undefined
+        ? rebaseReviewRoundForResume(meta.reviewRound, resumeClock, latestRoundReportMtime)
+        : undefined,
+    // The same-turn dispatch marker is a PRE-resume fact — never survives.
+    reviewDispatchedAt: undefined,
+
+    // ── 238 (W7): the freeze-limit counters RESET (the run continues; the
+    // exhausted-loop ban must not survive a deliberate resume).
+    exhaustedLoops: undefined,
+    loopCycleCount: 0,
+    loopBudgetExtensionCount: 0,
+    loopBudgetWarned: false,
+    loopRewindCount: 0,
+    confirmGateDeferredAt: undefined,
+    confirmGateReask: undefined,
+    confirmGateEscalation: undefined,
 
     // 210 review issue 2 (High): keep the ORIGINAL period clock on resume.
     // The spread of buildNewPeriodResetFields rebases `pipelineStartedAt` to
@@ -560,6 +614,13 @@ export interface ResumePipelineOpts {
    * never derives values and never writes twice.
    */
   autoJob?: NonNullable<SessionMeta["autoJob"]>;
+  /**
+   * 238 (W7/V15): an explicit HUMAN resume (`--human`) — the only deliberate
+   * way to continue a dead/absent auto job as a human run. Parsed by the
+   * command entries (`/pipeline-resume --human`, `/pipeline-start --human`)
+   * and forwarded verbatim; the mode DECISION itself lives in the unit.
+   */
+  human?: boolean;
 }
 
 /**
@@ -632,6 +693,63 @@ export async function resumePipeline(
   opts?: ResumePipelineOpts,
 ): Promise<{ success: boolean; message?: string; error?: string; pipelineId?: string; currentStage?: PipelineStage }> {
   const gateSource = opts?.gateSource ?? reason;
+
+  // ── 238 (W7/DR-3-3/V15): the resume MODE decision — in the EXECUTION UNIT,
+  // BEFORE any write, overlay or dispatch. A `refused` verdict performs ZERO
+  // writes and ZERO dispatches: a dead auto job must not silently degrade
+  // into a human run, and a zombie job context (meta.autoJob without a
+  // sidecar) must not be revived by a resume.
+  const resumeMode = resolveResumeMode({
+    meta,
+    jobState: readStateForActiveLock(config.projectRoot),
+    ...(opts?.human === true ? { opts: { human: true } } : {}),
+  });
+  if (resumeMode.kind === "refused") {
+    await safeWriteStageAudit(config, "resume_mode_refused", meta, {
+      gateSource,
+      reason: resumeMode.reason,
+    }, "warn");
+    return {
+      success: false,
+      error:
+        `Resume refused: ${resumeMode.reason} ` +
+        `Fix target: re-run /pipeline-auto for the job; or use --human to resume deliberately as a human run.`,
+    };
+  }
+  // 238 (W7): an AUTO resume restores the job's config overlay from the
+  // sidecar snapshot (the resumed run runs with the JOB's thresholds).
+  if (resumeMode.kind === "auto") {
+    const state = readStateForActiveLock(config.projectRoot);
+    if (state?.overlaySnapshot) {
+      try {
+        const jobPathAbs = path.isAbsolute(state.jobPath) ? state.jobPath : path.join(config.projectRoot, state.jobPath);
+        const parsed = parseAutoJob(fs.readFileSync(jobPathAbs, "utf-8"), state.jobPath);
+        if (parsed.ok) {
+          applyOverlay(config, {} as never, { ...parsed.job, jobHash: state.jobHash, jobId: state.jobId, jobPath: state.jobPath }, {
+            ...state.overlaySnapshot,
+            jobId: state.jobId,
+            jobPath: state.jobPath,
+          });
+          await safeWriteAuditLog("resume_overlay_restored", {
+            pipelineId: meta.pipelineId,
+            stage: meta.currentStage,
+            jobId: state.jobId,
+            entries: String(state.overlaySnapshot.entries.length),
+            gateSource,
+          });
+        }
+      } catch (err) {
+        // The overlay restore is fail-soft: the resume proceeds with the
+        // loaded config; the restore failure is diagnosable from the audit.
+        await safeWriteAuditLog("resume_overlay_restore_failed", {
+          pipelineId: meta.pipelineId,
+          stage: meta.currentStage,
+          jobId: state.jobId,
+          error: String(err),
+        }, "warn");
+      }
+    }
+  }
 
   // (a) Design-review entry authorisation — INSIDE the unit now, so every
   // caller crosses exactly one gate (D5). Skipped when a valid authorization
@@ -708,6 +826,33 @@ export async function resumePipeline(
     };
   }
   syncStageStatusBar(ui, ctx);
+
+  // ── 238 (W7): the graded-continuity audits — WHAT survived, what reset,
+  // and how the round's freshness baseline moved (one line each).
+  await safeWriteAuditLog("resume_continuity", {
+    pipelineId: newMeta.pipelineId,
+    stage: newMeta.currentStage,
+    gateSource,
+    preserved: RESUME_PRESERVED_FIELDS.join(","),
+    mode: resumeMode.kind,
+  });
+  await safeWriteAuditLog("resume_budget_reset", {
+    pipelineId: newMeta.pipelineId,
+    stage: newMeta.currentStage,
+    gateSource,
+    reset: RESUME_RESET_FIELDS.join(","),
+  });
+  if (meta.reviewRound !== undefined) {
+    await safeWriteAuditLog("resume_freshness_rebased", {
+      pipelineId: newMeta.pipelineId,
+      stage: newMeta.currentStage,
+      gateSource,
+      previousEnteredAt: String(meta.reviewRound.enteredAt),
+      previousStageStartTime: String(meta.reviewRound.stageStartTime),
+      reportMtime: String(readRoundReportMtime(config, newMeta) ?? "none"),
+      reportPath: `${docsDirsOf(config).reviewDir.replace(/\/+$/, "")}/${codeReviewDocFileName(reqBaseFromRequirementDoc(newMeta.requirementDoc ?? ""), meta.reviewRound.index)}`,
+    });
+  }
 
   // 227 D-8: a child session cannot authorise — the domain entry is deferred
   // to the owner settle (`designReviewEntryPending` was committed above). The
@@ -2075,6 +2220,7 @@ async function handleAbortedPipeline(
   ui: ReturnType<typeof createPipelineUI>,
   config: PipelineConfig,
   forwardArgs?: string,
+  human?: boolean,
 ): Promise<{ success: boolean; message?: string; error?: string; pipelineId?: string; currentStage?: PipelineStage }> {
   const resumable = RESUMABLE_STAGES.includes(meta.currentStage);
   const sameDoc = !!file && !!meta.requirementDoc && file === meta.requirementDoc;
@@ -2086,6 +2232,8 @@ async function handleAbortedPipeline(
       // 233 Phase 1 (D5): the same-document aborted branch now crosses the
       // shared gate too — one execution unit, no second resume path.
       gateSource: RESUME_GATE_SOURCES.pipelineStartResume,
+      // 238 (W7): the explicit `--human` continuation, forwarded verbatim.
+      ...(human ? { human: true } : {}),
     });
   }
 
@@ -2190,7 +2338,7 @@ export function createPipelineStartCommand(
 
           // Aborted → mode-specific handling (must be checked first, even for awaiting_human stage)
           if (flowState === "aborted") {
-            return handleAbortedWithMode(ctx, meta, file, ui, config, mode, forwardArgs);
+            return handleAbortedWithMode(ctx, meta, file, ui, config, mode, forwardArgs, args.human === true);
           }
 
           // Review round 6 fix: awaiting_human must be checked BEFORE flowState running/blocked.
@@ -2418,6 +2566,7 @@ async function handleAbortedWithMode(
   config: PipelineConfig,
   mode: StartStageMode,
   forwardArgs?: string,
+  human?: boolean,
 ): Promise<unknown> {
   const resumable = RESUMABLE_STAGES.includes(meta.currentStage);
   const sameDoc = !!file && !!meta.requirementDoc && file === meta.requirementDoc;
@@ -2425,7 +2574,7 @@ async function handleAbortedWithMode(
 
   // ── auto mode: existing 142 matrix unchanged ──
   if (mode === "auto") {
-    return handleAbortedPipeline(ctx, meta, file, ui, config, forwardArgs);
+    return handleAbortedPipeline(ctx, meta, file, ui, config, forwardArgs, human);
   }
 
   // ── confirm mode ──
@@ -2434,13 +2583,13 @@ async function handleAbortedWithMode(
       // A3: if ui.confirm is unavailable → fall back to auto behavior + notify
       if (typeof ctx?.ui?.confirm !== "function") {
         ctx?.ui?.notify?.("TUI confirm unavailable — falling back to auto mode");
-        return handleAbortedPipeline(ctx, meta, file, ui, config, forwardArgs);
+        return handleAbortedPipeline(ctx, meta, file, ui, config, forwardArgs, human);
       }
       const confirmed = await ctx.ui.confirm(
         `Resume at "${meta.currentStage}"? [Confirm / Cancel]`,
       );
       if (confirmed) {
-        return resumePipeline(ctx, meta, config, ui, file, "pipeline_start_confirm_resume", forwardArgs, { gateSource: RESUME_GATE_SOURCES.pipelineStartConfirmResume });
+        return resumePipeline(ctx, meta, config, ui, file, "pipeline_start_confirm_resume", forwardArgs, { gateSource: RESUME_GATE_SOURCES.pipelineStartConfirmResume, ...(human ? { human: true } : {}) });
       }
       // Cancelled → no meta change
       return { success: false, error: "Pipeline start cancelled." };

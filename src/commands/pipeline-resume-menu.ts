@@ -136,6 +136,8 @@ export interface ResumeMenuDeps {
   ui: ReturnType<typeof createPipelineUI>;
   meta: SessionMeta;
   forwardArgs?: string;
+  /** 238 (W7/V15): the explicit `--human` continuation, forwarded verbatim. */
+  human?: boolean;
 }
 
 /** The single confirmation label for the destructive branch (Cancel is fixed). */
@@ -555,7 +557,11 @@ export async function runRestoreBranch(deps: ResumeMenuDeps): Promise<ResumeBran
     forwardArgs || undefined,
     // 233 Phase 1: the restore branch is one of the two explicit D5 entries —
     // it passes the call-site constant, never a bare literal.
-    { gateSource: RESUME_GATE_SOURCES.resumeMenuRestore },
+    {
+      gateSource: RESUME_GATE_SOURCES.resumeMenuRestore,
+      // 238 (W7): the explicit `--human` continuation, forwarded verbatim.
+      ...(deps.human ? { human: true } : {}),
+    },
   );
   if (resumed.success === false) {
     return {
