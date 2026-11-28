@@ -662,8 +662,19 @@ export type ReviewProgressLoopKind = "reviewFix" | "designReview";
  */
 export interface ReviewProgressSnapshot {
   loop: ReviewProgressLoopKind;
-  /** Open issue ids of the round (open + carry-over + unknown statuses). */
+  /**
+   * Open issue ids of the round (open + carry-over + unknown statuses).
+   * 238 (W5/DR-1-2): FULL semantics UNCHANGED — this stays the complete
+   * open-debt view (Medium/Low included); the freeze decision reads the
+   * BLOCKING view (`blockingOpenIds`) instead.
+   */
   openIds: readonly string[];
+  /**
+   * 238 (W5/I4/DR-1-2): the BLOCKING-only view of the open set — only ids
+   * whose severity is Blocker/High. Absent on legacy ledgers ⇒ consumers
+   * fall back to `openIds` (design-review ledgers never carry it).
+   */
+  blockingOpenIds?: readonly string[];
   severityCounts: Partial<Record<IssueSeverity, number>>;
   /**
    * Per-issue severity map for the degraded-pass record construction; ids
@@ -1351,6 +1362,15 @@ export interface SessionMeta {
    * the "hard stop without feedback" invariant from this fact.
    */
   lastFeedback?: { code: string; stage: PipelineStage; stageStartTime: number; at: number };
+
+  /**
+   * 238 (W9/DR-2-6): the BLOCKING open ids injected into the CURRENT fix
+   * dispatch, captured at the review→fix routing. Three-state semantics:
+   * `undefined` = never captured (baseline missing — the fix exit reports
+   * `fix_injected_ids_missing`); `[]` = captured and there is NO blocking
+   * debt; non-empty = the ids the fix stage must resolve or re-disposition.
+   */
+  fixInjectedOpenIds?: string[];
 }
 
 // ─── Design Review State Types (Phase 0 / 191) ───────────────────────────────

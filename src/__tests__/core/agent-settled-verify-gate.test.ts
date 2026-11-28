@@ -339,11 +339,31 @@ describe("Phase 2 / 176: contract-unavailable fail-open integration", () => {
     // written, so its mtime is naturally after stageStartTime.
     // 238 (DR-3-7): the settle gate resolves the report by ROUND IDENTITY —
     // seed the same-visit round so the (anchor-less) conclusion path runs.
+    // 238 (W3): the report itself must be CONTRACT-COMPLIANT (only the verdict
+    // ANCHOR is unavailable — that is the fail-open path under test).
     meta.reviewRound = { index: 1, stageStartTime: meta.stageStartTime, enteredAt: meta.stageStartTime, pipelineId: meta.pipelineId };
     const ctx = createMockCtx(meta);
     await writeFile(
       join(reviewDir, "Code_Review_176_Feat_Develop_Commit_1.md"),
-      "# Review\n结论：通过\n",
+      [
+        `**pipeline**: ${meta.pipelineId}`,
+        "",
+        "# Summary",
+        "- Scope for this round: seeded contract-unavailable report",
+        "",
+        "## Review发现以下问题",
+        "None",
+        "",
+        "## Issue Ledger",
+        "| ID | 等级 | 状态 | 证据 | Summary |",
+        "| --- | --- | --- | --- | --- |",
+        "",
+        "## 结论",
+        "- 结论：通过",
+        "",
+        "Open blocking: 0",
+        "Open ids: None",
+      ].join("\n"),
     );
 
     const hook = createAgentSettled(config);
@@ -411,12 +431,31 @@ describe("Phase 2 / 176: contract-unavailable fail-open integration", () => {
     // 225 code-review fix (issue 11): meta-first, report second — the mtime is
     // naturally after the visit clock (the 1e6 ms clock backdating is gone).
     // 238 (DR-3-7): round identity must be seeded for the settle gate to
-    // resolve THIS round's report.
+    // resolve THIS round's report; 238 (W3): the report is contract-compliant
+    // (only the verdict ANCHOR is unavailable — the fail-open path under test).
     meta.reviewRound = { index: 1, stageStartTime: meta.stageStartTime, enteredAt: meta.stageStartTime, pipelineId: meta.pipelineId };
     const ctx = createMockCtx(meta);
     await writeFile(
       join(reviewDir, "Code_Review_176_Feat_Develop_Commit_1.md"),
-      "# Review\n结论：通过\n",
+      [
+        `**pipeline**: ${meta.pipelineId}`,
+        "",
+        "# Summary",
+        "- Scope for this round: seeded contract-unavailable report",
+        "",
+        "## Review发现以下问题",
+        "None",
+        "",
+        "## Issue Ledger",
+        "| ID | 等级 | 状态 | 证据 | Summary |",
+        "| --- | --- | --- | --- | --- |",
+        "",
+        "## 结论",
+        "- 结论：通过",
+        "",
+        "Open blocking: 0",
+        "Open ids: None",
+      ].join("\n"),
     );
 
     const hook = createAgentSettled(config);

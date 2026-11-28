@@ -9,6 +9,7 @@
  * now lives in stage-advancer.ts (maybeHandleConfirmGate and helpers).
  */
 
+import * as fs from "node:fs/promises";
 import type { SessionMeta, PipelineStage, VerifyFailureItem, PipelineConfig, ExecFn } from "../types";
 import { writeAuditLog, writeStageAudit, safeWriteAuditLog } from "../utils/auditLog";
 // 210 Phase 7: per-stage usage drain + `stage_usage` audit fields at exit.
@@ -51,6 +52,16 @@ import { buildOnStageChangedCallback } from "../commands/pipeline-start";
 import { recordAutoAwareStageVisit, finalizeOnSoftStop, stopAutoDocOnHardFailure } from "./auto-pipeline/stop-policy";
 // 227 Phase 5 (D-11/D-12): the five-evidence completion gate.
 import { enforceCompletionGate } from "./auto-pipeline/completion-gate";
+// 238 (W3): settle-side review-report contract validation (cross-turn backup
+// for the stage_advance tool gate) + its corrective feedback.
+import { validateCodeReviewReport, type CodeReviewViolation } from "./code-review/report-contract";
+import {
+  buildCodeReviewReportEnvelope,
+  buildCodeReviewReportFeedback,
+} from "./code-review/report-feedback";
+import { emitFeedback } from "./feedback/envelope";
+import { codeReviewDocFileName, reqBaseFromRequirementDoc } from "../docs-paths";
+import { docsDirsOf } from "../docs-paths";
 import { describeEmptyOrInvalidRuleSet } from "../utils/guard-conflict-report";
 // The fix-stage review-report write whitelist, shared with `stage-advancer`
 // so no fix exit can bypass it.
@@ -340,6 +351,52 @@ function shouldEmitEnvBlockedFeedback(key: string, now: number): boolean {
 }
 
 /**
+ * 238 (W3): the SETTLE-side review-report contract check — the cross-turn
+ * backup for the stage_advance tool gate.
+ *
+ * Validates the CURRENT round's report (round-identity path, no mtime
+ * fallback) whenever the settle runs on the review stage of the SAME visit.
+ * `null` = nothing to check: no round (the exit gate owns the identity
+ * feedback), a different visit, or an absent report (the precheck/exit gate
+ * own the missing-report feedback). Violations ⇒ executable items for the
+ * verify-failure channel.
+ */
+export async function collectReviewReportContractFailures(
+  config: PipelineConfig,
+  meta: SessionMeta,
+): Promise<{ reportDoc: string; violations: CodeReviewViolation[] } | null> {
+  const round = meta.reviewRound?.index;
+  if (round === undefined) return null;
+  if (meta.reviewRound?.stageStartTime !== meta.stageStartTime) return null;
+  const reviewDir = docsDirsOf(config).reviewDir.replace(/\/+$/, "");
+  const reportDoc = `${reviewDir}/${codeReviewDocFileName(reqBaseFromRequirementDoc(meta.requirementDoc ?? ""), round)}`;
+  const abs = reportDoc.startsWith("/") ? reportDoc : `${config.projectRoot}/${reportDoc}`;
+  let content: string | null = null;
+  try {
+    content = await fs.readFile(abs, "utf-8");
+  } catch {
+    return null;
+  }
+  const violations = validateCodeReviewReport({
+    content,
+    pipelineId: meta.pipelineId,
+    round,
+    injectedOpenIds: meta.reviewLedger?.openIds ?? [],
+  });
+  return violations.length > 0 ? { reportDoc, violations } : null;
+}
+
+/** Maps contract violations to `codeReviewReport` verify-failure items. */
+function contractFailuresToItems(violations: readonly CodeReviewViolation[], now: number): VerifyFailureItem[] {
+  return violations.map((v) => ({
+    ruleType: "codeReviewReport",
+    group: "review-report-contract",
+    detail: `[${v.code}] ${v.location}: expected ${v.expected}; actual: ${v.actual}`,
+    timestamp: now,
+  }));
+}
+
+/**
  * 210 review issue 3 (Medium): the SINGLE stage-exit evidence producer shared
  * by BOTH verify exit paths (hook `autoAdvanceAfterVerify` and tool
  * `applyVerifyPass`). It collects the exit evidence from the PRE-advance
@@ -469,6 +526,37 @@ export async function applyVerifyPass(
   verifyResult: VerifyAdvanceResult,
   opts: ApplyVerifyPassOpts,
 ): Promise<VerifyPassReturn | void> {
+  // 238 (W3): the settle-side review-report CONTRACT gate — a structurally
+  // invalid report can NEVER pass the review settle, even when the verify
+  // rules themselves pass. The failure rides the SHARED applyVerifyFail path
+  // (budget + corrective feedback + wake), exactly like a rule failure.
+  if (stageName === "review" && ctx.config) {
+    const contractCheck = await collectReviewReportContractFailures(ctx.config, ctx.session.getMeta() ?? meta);
+    if (contractCheck !== null) {
+      const failResult = verifyResult ?? ({
+        structuredResult: undefined,
+        ruleMissing: [],
+        verifyResult: null,
+        rulesSource: "",
+        rulesParsed: true,
+        selfVerifySkip: false,
+        parseError: undefined,
+      } as unknown as VerifyAdvanceResult);
+      // applyVerifyFail's return shape differs from VerifyPassReturn — map it
+      // so both overloads keep their contracts (fail never advances).
+      const failOutcome = await applyVerifyFail(ctx, ctx.session.getMeta() ?? meta, stageName, failResult, opts.method ?? "rule", opts.ui, ctx.config);
+      if (opts.returnResult) {
+        return {
+          success: false,
+          passed: true,
+          message: failOutcome.message,
+          verifyResult: verifyResult?.verifyResult ?? null,
+          blockReason: "review_report_invalid" as StageExitBlockReason,
+        };
+      }
+      return;
+    }
+  }
   if (nextStage) {
     // 193 Phase 3 (task 6): RECHECK barrier — an upstream rollback cleared
     // the design-review state but left the recheck marker armed; a verify
@@ -920,6 +1008,33 @@ export async function applyVerifyFail(
     });
   }
 
+  // 238 (W3): settle-side review-report CONTRACT check — violations join the
+  // failure set BEFORE the attempt accounting (existing budget), and the
+  // executable feedback is emitted through the unified envelope.
+  let codeReviewFeedback: { message: string } | null = null;
+  if (stageName === "review" && config) {
+    const contractCheck = await collectReviewReportContractFailures(config, meta);
+    if (contractCheck !== null) {
+      verifyFailures.push(...contractFailuresToItems(contractCheck.violations, now));
+      await emitFeedback({
+        envelope: buildCodeReviewReportEnvelope({ reportDoc: contractCheck.reportDoc, violations: contractCheck.violations }),
+        meta,
+        session: ctx.session,
+      });
+      codeReviewFeedback = {
+        message: buildCodeReviewReportFeedback({ reportDoc: contractCheck.reportDoc, violations: contractCheck.violations }),
+      };
+      await safeWriteAuditLog("code_review_report_feedback", {
+        pipelineId: meta.pipelineId,
+        stage: stageName,
+        method,
+        reportDoc: contractCheck.reportDoc,
+        defectCount: String(contractCheck.violations.length),
+        defects: contractCheck.violations.map((v) => v.code).join(",").slice(0, 500),
+      }, "warn");
+    }
+  }
+
   // Phase 9 Task 4: detect empty or parse-failed rule sets
   // When rule set is empty (rulesParsed=false) or parse fails (parseError exists),
   // use the shared function to display actionable "only legal next step" message
@@ -1191,13 +1306,14 @@ export async function applyVerifyFail(
     }, "warn");
   }
 
-  // One corrective text for every consumer below (report wins over update,
-  // update wins over plan).
+  // One corrective text for every consumer below (report wins over codeReview,
+  // codeReview over update, update over plan).
   //
   // 204 invariant (review issue 3), 234 extension: the `??` precedence is
-  // UNCONSTRUCTIBLE as a both-present case, not merely untested. The three
-  // corrective builders are pairwise exclusive by ruleType / stage:
+  // UNCONSTRUCTIBLE as a both-present case, not merely untested. The corrective
+  // builders are pairwise exclusive by ruleType / stage:
   // - report  = ruleType `designReviewReport` on the design-review stage;
+  // - codeReview = ruleType `codeReviewReport` on stage `review` (238/W3);
   // - update  = ruleType `designReviewUpdate` on stage `plan` (234);
   // - plan-doc = ruleTypes `requiredFile|requiredFiles|fileContentPattern` on
   //   stage `plan` — a DISJOINT rule set from update's, so even though update
@@ -1206,11 +1322,12 @@ export async function applyVerifyFail(
   //   contract. Do NOT "fix" the ordering by adding a precedence test — a test
   //   for a both-present case cannot exist.
   const correctiveMessage =
-    reportFeedback?.message ?? updateFeedback?.message ?? planFeedback?.message ?? gitFeedback?.message;
+    reportFeedback?.message ?? codeReviewFeedback?.message ?? updateFeedback?.message ?? planFeedback?.message ?? gitFeedback?.message;
   let failLabel = "verify failed";
   if (planFeedback) failLabel = "plan doc invalid";
   if (updateFeedback) failLabel = "update receipt invalid"; // 234 Phase 1
   if (reportFeedback) failLabel = "report format invalid";
+  if (codeReviewFeedback) failLabel = "review report invalid"; // 238 Phase 3
   if (gitFeedback) failLabel = "commit evidence invalid"; // 225 Phase 1 (T4)
 
   // TUI failure output (gated by output.pipelineStage)

@@ -88,6 +88,15 @@ export interface StrictLedgerRecord {
 /** Heading of the code-review ledger section (bilingual aliases). */
 const LEDGER_HEADING_RE = /^#{1,4}\s*(?:Issue Ledger|问题台账)\s*$/i;
 
+/**
+ * 238 (W5): does the report carry an `## Issue Ledger` section at all?
+ * Consumers branch on this to pick the issue SOURCE: strict ledger records
+ * when present, the legacy list/table findings parse otherwise.
+ */
+export function hasIssueLedgerSection(content: string): boolean {
+  return extractReportSections(stripInertLines(content), LEDGER_HEADING_RE).length > 0;
+}
+
 /** Heading of the issues section (the shipped template + design-review aliases). */
 const ISSUES_HEADING_RE = /^#{1,4}\s*(?:Review发现以下问题|Issues|问题列表|问题)\s*$/i;
 
@@ -158,6 +167,7 @@ function isBlocking(severity: IssueSeverity | undefined): boolean {
  * An absent/empty/unknown value is reported AND the record still carries the
  * rest (fail-closed, nothing guessed).
  */
+/** Extracts the STRICT `## Issue Ledger` records; empty when the section is absent. */
 export function parseLedgerStrict(
   content: string,
   _round: number,
@@ -167,16 +177,13 @@ export function parseLedgerStrict(
   const lines = stripInertLines(content);
   const ledger = extractReportSections(lines, LEDGER_HEADING_RE)[0];
 
+  // A report WITHOUT an `## Issue Ledger` section is not a violation here:
+  // list-form reports declare their issues in `## Review发现以下问题` blocks
+  // (the callers' legacy findings parse owns that shape). Strictness applies
+  // to the ledger TABLE itself — the moment it exists, it must be exact.
   if (!ledger) {
-    violations.push({
-      code: "id_missing",
-      expected: "a `## Issue Ledger` section with an ID column restating every issue id",
-      actual: "no Issue Ledger section found",
-      location: "## Issue Ledger",
-    });
     return { records, violations };
   }
-
   let columns: LedgerColumns | null = null;
   let rowIndex = 0;
   for (const line of ledger.lines) {
@@ -413,7 +420,15 @@ export function validateCodeReviewReport(input: ValidateCodeReviewReportInput): 
   // Ledger: strict parse + injected-id restatement (V4/V5/V11 + contract §4).
   const ledger = parseLedgerStrict(content, round);
   violations.push(...ledger.violations);
+  // Declared ids come from BOTH the ledger table and the list-form `ID:` fields
+  // (a list-form report restates injected ids in its issue blocks).
   const declaredIds = new Set(ledger.records.map((r) => r.id).filter((id): id is string => id !== undefined));
+  for (const line of lines) {
+    const idField = /^\s*[-*]?\s*(?:ID|编号)\s*[:：]\s*(.+)$/i.exec(line);
+    if (idField && idField[1] !== undefined && CODE_REVIEW_ID_RE.test(idField[1].trim())) {
+      declaredIds.add(idField[1].trim());
+    }
+  }
   for (const injectedId of input.injectedOpenIds) {
     if (!declaredIds.has(injectedId)) {
       violations.push({

@@ -21,11 +21,17 @@
 
 import * as fs from "node:fs";
 import type { DesignReviewIssueRecord, IssueSeverity, IssueStatus, SessionMeta, PipelineConfig } from "../../types";
-import { severityCounts, evaluateNoProgress, computeOpenSet, type NoProgressEvaluation } from "../design-review/issue-ledger";
+import { evaluateNoProgress, isBlockingSeverity, type NoProgressEvaluation } from "../design-review/issue-ledger";
+import { parseLedgerStrict, hasIssueLedgerSection, type StrictLedgerRecord } from "../code-review/report-contract";
+import { emitFeedback } from "../feedback/envelope";
 import type { ReviewFixProgressLedger } from "../../types";
 import { auditAutoDiagnostic } from "./diagnostics";
 import { readActiveJobContext } from "./config-overlay";
 import { writeJobState } from "./job-state";
+import { docsDirsOf } from "../../docs-paths";
+import { parseReviewConclusion } from "../../utils/review-conclusion";
+import { loadVerifyContractAnchors } from "../../utils/contract-loader";
+import { safeWriteAuditLog } from "../../utils/auditLog";
 
 /** Parse one severity token (bilingual aliases included). */
 function parseSeverityToken(raw: string): IssueSeverity | undefined {
@@ -235,6 +241,18 @@ export function mirrorSidecarDesignReviewRounds(
  * `meta.reviewLedger`, and freeze ONCE when the open set did not shrink for
  * the granted grace (exhausted).
  *
+ * 238 (W5) contract:
+ * - the ledger only eats COMPLIANT rounds: the report is parsed STRICTLY
+ *   (`parseLedgerStrict`); any contract violation ⇒ NO round fact (no
+ *   `reviewLedger` write, no streak, no freeze) and a `progress` outcome —
+ *   the executable feedback is emitted by the callers' gates;
+ * - `verdict` is REQUIRED (DR-3-6): a PASS round writes the full ledger with
+ *   `streak: 0` and is never freeze-evaluated (I3);
+ * - the freeze comparison runs on the BLOCKING view only (I4): Medium/Low
+ *   debt rides the ledger (`openIds` full) but cannot freeze;
+ * - the exhausted freeze is preceded by an attributable, executable feedback
+ *   (`feedback_emitted` + `meta.lastFeedback`) — I1.
+ *
  * Shuffle contract for callers: `frozen: true` ⇒ IMMEDIATE return —
  * the module already froze (flow state blocked + audit); any routing commit
  * would race the frozen state.
@@ -248,21 +266,105 @@ export async function noteReviewRoundOutcome(input: {
   };
   reportPath: string;
   round: number;
+  /**
+   * The round's parsed verdict (DR-3-6): `pass` never freezes; `fail`
+   * evaluates the blocking debt. PRODUCTION callers MUST resolve and pass it
+   * (via `resolveReviewVerdict`); omitted ⇒ the legacy fail-path evaluation
+   * (kept for legacy replays/tests that predate the verdict plumbing).
+   */
+  verdict?: "pass" | "fail";
 }): Promise<ReviewRoundOutcome> {
   const { config, meta, session } = input;
-  const records = parseReviewFindings(input.reportPath, input.round);
-  const open = computeOpenSet(records);
+
+  // 238 (W5/I2): the ledger only eats COMPLIANT rounds. The issue source is
+  // the strict `## Issue Ledger` when the report carries one (any contract
+  // violation ⇒ NO round fact), and the legacy list/table findings parse
+  // otherwise (legacy report shapes keep working at this seam).
+  let content: string | null = null;
+  try {
+    content = fs.readFileSync(input.reportPath, "utf-8");
+  } catch {
+    content = null;
+  }
+  if (content === null) {
+    await safeWriteAuditLog("review_ledger_skipped_invalid_report", {
+      pipelineId: meta.pipelineId,
+      stage: "review",
+      reportPath: input.reportPath,
+      codes: "unreadable",
+    }, "warn");
+    return { verdict: "progress", streak: 0, frozen: false };
+  }
+  const strict = parseLedgerStrict(content, input.round);
+  if (strict.violations.length > 0) {
+    await safeWriteAuditLog("review_ledger_skipped_invalid_report", {
+      pipelineId: meta.pipelineId,
+      stage: "review",
+      reportPath: input.reportPath,
+      violationCount: String(strict.violations.length),
+      codes: strict.violations.map((v) => v.code).join(","),
+    }, "warn");
+    return { verdict: "progress", streak: 0, frozen: false };
+  }
+  // 238 (W5): the issue SOURCE decides the accounting semantics — a strict
+  // `## Issue Ledger` round is evaluated on the BLOCKING view (I3/I4); a
+  // legacy list/table report keeps the legacy full-openIds accounting
+  // (its snapshots carry NO `blockingOpenIds`, so nothing changes for it).
+  const useStrictSource = hasIssueLedgerSection(content);
+  const records: StrictLedgerRecord[] = useStrictSource
+    ? strict.records
+    : parseReviewFindings(input.reportPath, input.round).map((r) => ({
+        id: r.id,
+        severity: r.severity,
+        status: r.status as StrictLedgerRecord["status"],
+        evidence: r.evidence,
+        text: r.text,
+      }));
+
+  // The two ledger views (238/DR-1-2): openIds FULL, blockingOpenIds derived
+  // (strict-ledger rounds only — see above).
+  const openIds = openIdSet(records);
+  const blockingOpenIds = useStrictSource
+    ? openIdSet(records.filter((r) => isBlockingSeverity(r.severity)))
+    : undefined;
+  const open = openRecords(records);
+  const counts: Partial<Record<IssueSeverity, number>> = {};
+  for (const r of open) {
+    if (r.severity === undefined) continue;
+    counts[r.severity] = (counts[r.severity] ?? 0) + 1;
+  }
   const severityById: Record<string, IssueSeverity> = {};
   for (const r of open) {
-    if (r.severity !== undefined) severityById[r.id] = r.severity;
+    if (r.severity !== undefined && r.id !== undefined) severityById[r.id] = r.severity;
   }
   const next = {
     loop: "reviewFix" as const,
-    openIds: open.map((r) => r.id),
-    severityCounts: severityCounts(open),
+    openIds,
+    blockingOpenIds,
+    severityCounts: counts,
     severityById,
   };
   const prev = meta.reviewLedger;
+
+  // 238 (I3/DR-3-6): a PASS round resets the streak and NEVER freezes — the
+  // full ledger (with the Medium/Low debt) is still written for visibility.
+  if (input.verdict === "pass") {
+    const roundIndexPass = meta.reviewRound?.index ?? input.round;
+    session.updateMeta({
+      reviewLedger: {
+        loop: "reviewFix",
+        roundIndex: roundIndexPass,
+        pipelineId: meta.pipelineId ?? "unknown",
+        openIds: next.openIds,
+        ...(blockingOpenIds !== undefined ? { blockingOpenIds } : {}),
+        severityCounts: counts,
+        severityById,
+        streak: 0,
+      },
+    });
+    return { verdict: "progress", streak: 0, frozen: false };
+  }
+
   const activeCtx = readActiveJobContext(config.projectRoot);
   const docKey = activeCtx !== null ? sidecarDocKey(activeCtx.state) : "default";
   const graceUsed = activeCtx !== null ? (readNoProgressGraceUsed(config.projectRoot, docKey) ?? 0) : 0;
@@ -277,7 +379,8 @@ export async function noteReviewRoundOutcome(input: {
     roundIndex,
     pipelineId: meta.pipelineId ?? "unknown",
     openIds: next.openIds,
-    severityCounts: next.severityCounts,
+    ...(blockingOpenIds !== undefined ? { blockingOpenIds } : {}),
+    severityCounts: counts,
     severityById,
     streak: evaluation.streak,
   };
@@ -287,10 +390,60 @@ export async function noteReviewRoundOutcome(input: {
     bumpNoProgressGraceUsed(config.projectRoot, docKey);
   }
   if (evaluation.verdict === "exhausted") {
+    // 238 (I1/W5): the freeze MUST be preceded by attributable, executable
+    // feedback — the model learns WHICH blocking ids to repair and where.
+    await emitFeedback({
+      envelope: {
+        code: "no_progress_detected",
+        expected:
+          "the round's BLOCKING open set to shrink — fix every Blocker/High issue (or re-disposition it in the ledger with a legal status), then re-enter review",
+        actual:
+          `the blocking open set did not shrink for ${evaluation.streak} consecutive round(s) (streak=${evaluation.streak}, grace=${effectiveGrace}); blocking ids: ${(next.blockingOpenIds ?? next.openIds).join(",") || "none"}`,
+        location: input.reportPath,
+        fixTarget:
+          "route to fix and repair the blocking issues listed above; the ledger status/evidence columns are the only report fields you may rewrite",
+        ownerStage: "fix",
+      },
+      meta,
+      session: input.session,
+    });
     const { freezeAndPrompt } = await import("../flow-state");
     const flowCtx = { session: input.session } as Parameters<typeof freezeAndPrompt>[0];
     await freezeAndPrompt(flowCtx, meta, "no_progress_detected", config);
     return { verdict: evaluation.verdict, streak: evaluation.streak, frozen: true };
   }
   return { verdict: evaluation.verdict, streak: evaluation.streak, frozen: false };
+}
+
+/** Debt view helper: records whose status keeps them in the open set. */
+function openRecords(records: readonly StrictLedgerRecord[]): StrictLedgerRecord[] {
+  return records.filter((r) => r.status === undefined || (r.status !== "fixed" && r.status !== "accepted-risk" && r.status !== "carry-over"));
+}
+
+/** Declared ids of a record view (rows without an id cannot be tracked). */
+function openIdSet(records: readonly StrictLedgerRecord[]): string[] {
+  return openRecords(records)
+    .map((r) => r.id)
+    .filter((id): id is string => id !== undefined);
+}
+
+/**
+ * 238 (DR-3-6): resolve the CURRENT round's review verdict from its report —
+ * reuses `parseReviewConclusion` + the deployed verify.md `runtime: verdict`
+ * anchor (exact-path mode). Unparseable/unavailable ⇒ `"fail"`: the caller
+ * evaluates the fail path (never a freeze-by-PASS on an unreadable report).
+ */
+export async function resolveReviewVerdict(
+  config: PipelineConfig,
+  meta: SessionMeta,
+  reportPath: string,
+): Promise<"pass" | "fail"> {
+  const { anchors } = await loadVerifyContractAnchors(config, "review");
+  const verdict = await parseReviewConclusion(
+    config.projectRoot,
+    anchors,
+    docsDirsOf(config).reviewDir,
+    { expectedPath: reportPath },
+  );
+  return verdict?.verdict === "pass" ? "pass" : "fail";
 }

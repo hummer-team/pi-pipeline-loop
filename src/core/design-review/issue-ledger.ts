@@ -401,6 +401,15 @@ export function computeOpenSet(records: readonly DesignReviewIssueRecord[]): Des
   );
 }
 
+/**
+ * 238 (W5/DR-1-2): the BLOCKING subset of the open set — only records whose
+ * severity is Blocker/High. The freeze decision reads THIS view; the full
+ * open set (`computeOpenSet`) keeps its complete-debt semantics untouched.
+ */
+export function computeBlockingOpenSet(records: readonly DesignReviewIssueRecord[]): DesignReviewIssueRecord[] {
+  return computeOpenSet(records).filter((r) => isBlockingSeverity(r.severity));
+}
+
 /** Evaluation outcome of the cross-round no-progress check (F4). */
 export interface NoProgressEvaluation {
   verdict: "progress" | "no-progress" | "exhausted";
@@ -437,7 +446,18 @@ export function evaluateNoProgress(
   if (prev === undefined || prev.loop !== next.loop) {
     return { verdict: "progress", streak: 0 };
   }
-  if (didDebtShrink(prev.openIds, next.openIds)) {
+  // 238 (I4): only the BLOCKING debt can freeze — a round whose DECLARED
+  // blocking view is empty (Medium/Low debt only) is always progress, streak
+  // reset. Legacy snapshots without `blockingOpenIds` (design-review ledgers
+  // and pre-238 review ledgers) keep the full-openIds comparison verbatim.
+  if (next.blockingOpenIds !== undefined && next.blockingOpenIds.length === 0) {
+    return { verdict: "progress", streak: 0 };
+  }
+  // 238 (W5/I3): the comparison runs on the BLOCKING view; a side without
+  // the field falls back to its full `openIds` (one-shot legacy fallback).
+  const prevDebt = prev.blockingOpenIds ?? prev.openIds;
+  const nextDebt = next.blockingOpenIds ?? next.openIds;
+  if (didDebtShrink(prevDebt, nextDebt)) {
     return { verdict: "progress", streak: 0 };
   }
   const streak = (prev.streak ?? 0) + 1;

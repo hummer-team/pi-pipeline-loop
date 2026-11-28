@@ -26,7 +26,7 @@ import type { PipelineConfig, Tool, SessionMeta, PipelineStage, ExecFn, ConfirmM
 // 225 Phase 3: review executor liveness (shared with the settle-side exit gate).
 import { isReviewExecutorLive } from "./review-exit-gate";
 // review/fix-loop no-progress detection + freeze signaling.
-import { noteReviewRoundOutcome } from "./auto-pipeline/review-no-progress";
+import { noteReviewRoundOutcome, resolveReviewVerdict } from "./auto-pipeline/review-no-progress";
 import { createPipelineUI, syncStageStatusBar } from "./pipeline-ui";
 import { runVerification, precheckRequiredFiles, resolvePlanDocPath, planDocHasConfirmMarker } from "./auto-verifier";
 import { autoAdvanceAfterVerify } from "./verify-advance";
@@ -442,6 +442,10 @@ async function noteReviewRoundOutcomeForStageAdvancer(
   // nothing to evaluate.
   if (reportPath === null) return undefined;
 
+  // 238 (DR-3-6): the verdict is resolved HERE (the round's own report via
+  // the verify.md verdict anchor) and passed in — PASS resets the streak and
+  // never freezes; FAIL evaluates the blocking debt.
+  const verdict = await resolveReviewVerdict(config, meta, reportPath);
   const outcome = await noteReviewRoundOutcome({
     config,
     meta,
@@ -449,6 +453,7 @@ async function noteReviewRoundOutcomeForStageAdvancer(
     session: ctx.session as never,
     reportPath,
     round: roundIndex,
+    verdict,
   });
   if (outcome.frozen) {
     return {
