@@ -333,13 +333,16 @@ describe("Phase 2 / 176: contract-unavailable fail-open integration", () => {
     const reviewDir = join(stageTmp, "docs", "review");
     await mkdir(reviewDir, { recursive: true });
 
-    const meta = makeTestMeta({ currentStage: "review" });
+    const meta = makeTestMeta({ currentStage: "review", requirementDoc: "docs/design/176_Feat.md" });
     // 225 code-review fix (issue 11): production timing honored WITHOUT magic
     // backdating — the meta (visit clock) exists FIRST, then the report is
     // written, so its mtime is naturally after stageStartTime.
+    // 238 (DR-3-7): the settle gate resolves the report by ROUND IDENTITY —
+    // seed the same-visit round so the (anchor-less) conclusion path runs.
+    meta.reviewRound = { index: 1, stageStartTime: meta.stageStartTime, enteredAt: meta.stageStartTime, pipelineId: meta.pipelineId };
     const ctx = createMockCtx(meta);
     await writeFile(
-      join(reviewDir, "code_review_test.md"),
+      join(reviewDir, "Code_Review_176_Feat_Develop_Commit_1.md"),
       "# Review\n结论：通过\n",
     );
 
@@ -404,12 +407,15 @@ describe("Phase 2 / 176: contract-unavailable fail-open integration", () => {
     const reviewDir = join(stageTmp, "docs", "review");
     await mkdir(reviewDir, { recursive: true });
 
-    const meta = makeTestMeta({ currentStage: "review" });
+    const meta = makeTestMeta({ currentStage: "review", requirementDoc: "docs/design/176_Feat.md" });
     // 225 code-review fix (issue 11): meta-first, report second — the mtime is
     // naturally after the visit clock (the 1e6 ms clock backdating is gone).
+    // 238 (DR-3-7): round identity must be seeded for the settle gate to
+    // resolve THIS round's report.
+    meta.reviewRound = { index: 1, stageStartTime: meta.stageStartTime, enteredAt: meta.stageStartTime, pipelineId: meta.pipelineId };
     const ctx = createMockCtx(meta);
     await writeFile(
-      join(reviewDir, "code_review_test.md"),
+      join(reviewDir, "Code_Review_176_Feat_Develop_Commit_1.md"),
       "# Review\n结论：通过\n",
     );
 

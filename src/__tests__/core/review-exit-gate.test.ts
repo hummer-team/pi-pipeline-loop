@@ -9,8 +9,10 @@
  * - liveness: probe_live / reserved window boundary (59s vs 61s) /
  *   `reviewDispatchedAt` same-stageStartTime marker — and the marker MUST NOT
  *   fire across stage visits;
- * - round unknown → legacy fallback (wide-glob latest report decides),
- *   audited `review_round_missing_fallback`;
+ * - 238 (DR-3-7) three-branch contract: round of THIS visit / round of a
+ *   DIFFERENT visit (`round_identity_mismatch`, never the latest fallback) /
+ *   no round at all (`expectedPath: null` + missing, audited
+ *   `review_round_missing_no_fallback`);
  * - contract-unavailable rides through verbatim (fail-open untouched).
  */
 
@@ -20,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { utimesSync } from "node:fs";
 import { evaluateReviewExitGate, isReviewExecutorLive } from "../../core/review-exit-gate";
+import { getDateAuditFileName, initAuditLog } from "../../utils/auditLog";
 import { makeTestConfig, makeTestMeta, makeRealisticManagerRegistry } from "../helpers";
 import type { PipelineConfig, SessionMeta } from "../../types";
 
@@ -74,14 +77,19 @@ const FAIL_REPORT =
   "# Code Review\n\n- 等级：Blocker: crash\n\n## Verdict\n\n**Verdict: FAIL**\n";
 
 describe("review exit gate — four exit states", () => {
-  it("no ledger round + legacy report on disk → audited fallback, conclusion from mtime-latest", async () => {
-    const m = meta();
-    const legacyPath = "docs/review/code_review_old.md";
-    writeReport(legacyPath, PASS_REPORT);
+  it("NO ledger round + reports on disk → no-conclusion/missing, expectedPath null (no legacy fallback)", async () => {
+    await initAuditLog(config);
+    const m = meta({ stageVisitOrder: ["clarify", "plan", "develop", "review"] });
+    writeReport("docs/review/code_review_old.md", PASS_REPORT);
     const gate = await evaluateReviewExitGate(config, m);
-    expect(gate.state).toBe("conclusion");
-    expect(gate.verdict?.verdict).toBe("pass");
-    expect(gate.expectedPath?.endsWith("code_review_old.md")).toBe(true);
+    // 238 (DR-3-7) branch 3: a historical report is never proof for this
+    // visit — the resolution is `null` + missing, and the dropped fallback
+    // is audited.
+    expect(gate.state).toBe("no-conclusion");
+    expect(gate.reason).toBe("missing");
+    expect(gate.expectedPath).toBeNull();
+    const logPath = join(config.projectRoot, ".pi/audit", "pipe-gate", "log", getDateAuditFileName());
+    expect(fs.readFileSync(logPath, "utf-8")).toContain("review_round_missing_no_fallback");
   });
 
   it("round of the CURRENT visit → exact `_N.md`; fresh file → conclusion", async () => {
@@ -232,14 +240,55 @@ describe("review exit gate — liveness evidence", () => {
   });
 });
 
-describe("review exit gate — round-unknown fallback audits", () => {
-  it("legacy latest report decides and the fallback is audited", async () => {
-    const m = meta({ stageVisitOrder: ["clarify", "plan", "develop", "review"] });
-    writeReport("docs/review/code_review_legacy.md", FAIL_REPORT);
+describe("review exit gate — 238 DR-3-7 three-branch round identity", () => {
+  it("branch 1 (sameVisit): the round's own fresh report still concludes", async () => {
+    const m = meta({
+      reviewRound: { index: 2, stageStartTime: 1760000000000, enteredAt: 1760000000010, pipelineId: "pipe-gate" },
+    });
+    writeReport("docs/review/Code_Review_225_Bug_Develop_Commit_2.md", PASS_REPORT);
     const gate = await evaluateReviewExitGate(config, m);
     expect(gate.state).toBe("conclusion");
-    expect(gate.verdict?.verdict).toBe("fail");
-    // Audit existence is exercised by the agent-settled/replay suites with
-    // the audit capture; here we only pin the resolution semantics.
+    expect(gate.verdict?.verdict).toBe("pass");
+  });
+
+  it("branch 2 (round of a DIFFERENT visit): identity path + round_identity_mismatch + audit, never the latest fallback", async () => {
+    await initAuditLog(config);
+    // meta.stageStartTime (1760000000000) ≠ round.stageStartTime — a resume
+    // window / post-routing old visit.
+    const m = meta({
+      stageStartTime: 1760000000000,
+      reviewRound: { index: 2, stageStartTime: 111111, enteredAt: 1760000000010, pipelineId: "pipe-gate" },
+    });
+    // A NEWER legacy-named report exists — the removed mtime fallback must
+    // NOT read it; only the round's own `_2.md` would count.
+    writeReport("docs/review/code_review_newer.md", PASS_REPORT);
+    const gate = await evaluateReviewExitGate(config, m);
+    expect(gate.expectedPath).toBe("docs/review/Code_Review_225_Bug_Develop_Commit_2.md");
+    expect(gate.state).toBe("no-conclusion");
+    expect(gate.reason).toBe("round_identity_mismatch");
+    const logPath = join(config.projectRoot, ".pi/audit", "pipe-gate", "log", getDateAuditFileName());
+    expect(fs.readFileSync(logPath, "utf-8")).toContain("review_round_mismatch_no_fallback");
+  });
+
+  it("branch 2 with a FRESH round report still concludes (resume continues the round)", async () => {
+    const m = meta({
+      stageStartTime: 1760000000000,
+      reviewRound: { index: 2, stageStartTime: 111111, enteredAt: 1760000000010, pipelineId: "pipe-gate" },
+    });
+    writeReport("docs/review/Code_Review_225_Bug_Develop_Commit_2.md", PASS_REPORT);
+    const gate = await evaluateReviewExitGate(config, m);
+    expect(gate.state).toBe("conclusion");
+    expect(gate.verdict?.verdict).toBe("pass");
+  });
+
+  it("branch 3 (no round): expectedPath null + missing + review_round_missing_no_fallback audit", async () => {
+    await initAuditLog(config);
+    const m = meta();
+    const gate = await evaluateReviewExitGate(config, m);
+    expect(gate.state).toBe("no-conclusion");
+    expect(gate.expectedPath).toBeNull();
+    expect(gate.reason).toBe("missing");
+    const logPath = join(config.projectRoot, ".pi/audit", "pipe-gate", "log", getDateAuditFileName());
+    expect(fs.readFileSync(logPath, "utf-8")).toContain("review_round_missing_no_fallback");
   });
 });

@@ -128,6 +128,39 @@ function withSpawnReplies(bus: ReturnType<typeof createSpawnReplyBus>): void {
 
 const FAIL_BODY = "# Code Review\n\n- 等级：Blocker: crash\n\n**Verdict: FAIL**\n";
 
+/**
+ * 238 (Phase 2): a CONTRACT-COMPLIANT round FAIL report — the stage_advance
+ * declaration gate validates the round report's structure before any verdict,
+ * so replays of the declaration form must seed real evidence.
+ */
+function compliantFailReport(round: number): string {
+  return [
+    "**pipeline**: pipe-guard",
+    "",
+    "# Summary",
+    "- Scope for this round: commits abc..def; files src/x.ts",
+    "",
+    "## Review发现以下问题",
+    "### 问题 1",
+    "- ID: CR-" + round + "-1",
+    "- 问题: src/x.ts:45 crash",
+    "- 等级：Blocker",
+    "- 状态：待修复",
+    "- 证据：assertion",
+    "",
+    "## Issue Ledger",
+    "| ID | 等级 | 状态 | 证据 | Summary |",
+    "| --- | --- | --- | --- | --- |",
+    "| CR-" + round + "-1 | Blocker | 待修复 | assertion | crash |",
+    "",
+    "## 结论",
+    "- 结论：不通过",
+    "",
+    "Open blocking: 1",
+    "Open ids: CR-" + round + "-1",
+  ].join("\n");
+}
+
 // ─── Form ① (22:54:57) ────────────────────────────────────────────────────────
 
 describe("form ① — same-turn dispatch + stale report must not route", () => {
@@ -135,13 +168,15 @@ describe("form ① — same-turn dispatch + stale report must not route", () => 
     const env = harnessEnv("review");
     const T = env.T;
 
-    // Legacy stale `_1.md` with round-1 semantics (mtime = T − 19min), plus a
+    // Stale `_1.md` with round-1 semantics (mtime = T − 19min), plus a
     // same-turn dispatch marker. The executor's RPC id is UNCONFIRMED (no
     // registry installed → probe returns "unknown"), which is exactly the
     // dispatch reality `reviewDispatchedAt` exists for: G5's ledger probe
     // cannot classify it, so the phase-3 gate owns the deferral.
+    // 238 (Phase 1/2): the seeded round report is CONTRACT-COMPLIANT — the
+    // settle-side no-progress evaluation and the declaration gate both read it.
     const stale = join(env.projectRoot, "docs", "review", "Code_Review_225_Bug_Develop_Commit_1.md");
-    fs.writeFileSync(stale, FAIL_BODY);
+    fs.writeFileSync(stale, compliantFailReport(1));
     utimesSync(stale, new Date(T - 19 * 60_000), new Date(T - 19 * 60_000));
     env.meta.reviewRound = { index: 1, stageStartTime: T, enteredAt: T, pipelineId: "pipe-guard" };
     env.meta.activeSpawns = { review: { agentName: "review-agent", agentId: "guard-agent-1", startedAt: T } };
@@ -199,6 +234,12 @@ describe("form ② — explicit fail declaration while executor live defers the 
     // Registry: executor LIVE and stays live until its terminal is emitted.
     (globalThis as Record<symbol, unknown>)[MANAGER_KEY] = makeRealisticManagerRegistry({ "guard-agent-1": "running" });
     expect(probeAgentState("guard-agent-1")).toBe("live");
+
+    // 238 (W4): the round report exists BEFORE the declaration — the
+    // declaration gate validates it first. Compliant FAIL report of round 1.
+    const declared = join(env.projectRoot, "docs", "review", "Code_Review_225_Bug_Develop_Commit_1.md");
+    fs.writeFileSync(declared, compliantFailReport(1));
+    utimesSync(declared, new Date(env.T + 1000), new Date(env.T + 1000));
 
     // The review executor declares fail via the REAL stage_advance tool.
     const execCtx = { session: env.session, pi: { sendUserMessage: () => {} }, _ctx: { sessionManager: { getBranch: () => [], getEntries: () => [] } } };

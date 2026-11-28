@@ -202,6 +202,40 @@ describe("200 Bug Phase 5 chain A: routed fix spawn wakes the idle owner once, r
         notify: () => {},
       },
     };
+    // 238 (W4): the review dispatch ALLOCATED round 1 (`ensureReviewRound`),
+    // so the real `stage_advance` declaration validates the round report's
+    // contract first — seed the compliant round-1 FAIL report.
+    const reviewDir = path.join(h.config.projectRoot, "docs", "review");
+    await fs.promises.mkdir(reviewDir, { recursive: true });
+    await fs.promises.writeFile(
+      path.join(reviewDir, "Code_Review_191_Feat_Develop_Commit_1.md"),
+      [
+        `**pipeline**: ${h.meta().pipelineId}`,
+        "",
+        "# Summary",
+        "- Scope for this round: commits abc..def; files src/x.ts",
+        "",
+        "## Review发现以下问题",
+        "### 问题 1",
+        "- ID: CR-1-1",
+        "- 问题: src/x.ts:45 crash",
+        "- 等级：Blocker",
+        "- 状态：待修复",
+        "- 证据：assertion",
+        "",
+        "## Issue Ledger",
+        "| ID | 等级 | 状态 | 证据 | Summary |",
+        "| --- | --- | --- | --- | --- |",
+        "| CR-1-1 | Blocker | 待修复 | assertion | crash |",
+        "",
+        "## 结论",
+        "- 结论：不通过",
+        "",
+        "Open blocking: 1",
+        "Open ids: CR-1-1",
+      ].join("\n"),
+      "utf-8",
+    );
     const routed = await exec(createStageAdvancer(h.config), { reviewConclusion: "fail" }, childCtx);
     expect(routed.success).toBe(true);
 

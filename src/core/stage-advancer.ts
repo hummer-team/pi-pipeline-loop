@@ -102,6 +102,16 @@ import {
 import { stopAutoDocOnHardFailure } from "./auto-pipeline/stop-policy";
 // 227 Phase 5 (D-11/D-12): the five-evidence completion gate.
 import { enforceCompletionGate } from "./auto-pipeline/completion-gate";
+// 238 (W4): the review-declaration report gate — validate BEFORE any verdict.
+import {
+  validateCodeReviewReport,
+  type CodeReviewViolation,
+} from "./code-review/report-contract";
+import {
+  buildCodeReviewReportEnvelope,
+  buildCodeReviewReportFeedback,
+} from "./code-review/report-feedback";
+import { emitFeedback, type FeedbackEnvelope } from "./feedback/envelope";
 
 /**
  * 227 Phase 3 (D-4): human-readable cause for a rejected forward target.
@@ -201,6 +211,12 @@ export function resolveConfirmMaxRejections(config: PipelineConfig, stageConfig:
  * - plan: uses resolvePlanDocPath
  * - review: returns the latest code review report path
  * Returns null if no path can be resolved.
+ *
+ * 238 (DR-2-2 口径标注): the `findLatestReviewReport` fallback here is ONLY
+ * for confirm-marker writes and read-only display. It MUST NEVER be used for
+ * evidence capture, whitelist baselines or ledger evaluation — those paths
+ * resolve the CURRENT round's report by its identity
+ * (`Code_Review_{reqBase}_{round}.md`), never by mtime.
  */
 async function resolveStageDocPath(
   config: PipelineConfig,
@@ -213,28 +229,203 @@ async function resolveStageDocPath(
   if (stage === "review") {
     // Delegate to shared review report finder (DRY with review-conclusion.ts)
     // 222 Phase 1: the resolved review directory drives the scan.
+    // 238 (DR-2-2): confirm-marker/display scope ONLY — never evidence capture,
+    // never a whitelist baseline, never ledger evaluation.
     return findLatestReviewReport(config.projectRoot, docsDirsOf(config).reviewDir);
   }
   return null;
 }
 
 /**
+ * 238 (W4/V14/DR-1-9): the review-declaration REPORT gate.
+ *
+ * Runs at `stage_advance` when the CURRENT call would declare a conclusion or
+ * leave the review stage. Validates the CURRENT round's report
+ * (`Code_Review_{reqBase}_{round}.md`) against the report contract; any
+ * defect yields immediate executable feedback (`emitFeedback`) and a failed
+ * result that produces NO round facts: no `reviewLedger` write, no round
+ * allocation, no streak accounting, no freeze, no advance (I2).
+ *
+ * Identity rules (V14 / DR-3-9):
+ * - `meta.reviewRound?.index === undefined` ⇒ `round_identity_mismatch`
+ *   feedback — a missing round is NEVER mechanically completed (`?? 1` is
+ *   forbidden);
+ * - the expected path is the round-identity path; the on-disk report family
+ *   is scanned for `siblingRoundIndices` so a round mis-identification
+ *   (e.g. round 1 vs `_3.md` on disk) is reported as `round_identity_mismatch`.
+ *
+ * A missing report file yields a `review_report_missing` feedback (expected
+ * path + minimal shape) — feedback, never a freeze.
+ */
+async function gateReviewDeclaration(
+  config: PipelineConfig,
+  ctx: Parameters<NonNullable<Tool["execute"]>>[1] extends infer C ? NonNullable<C> : never,
+  meta: SessionMeta,
+): Promise<{
+  success: false;
+  reviewReportInvalid: boolean;
+  message: string;
+  currentStage: PipelineStage;
+  violations: CodeReviewViolation[];
+} | undefined> {
+  const round = meta.reviewRound?.index;
+  const reqBase = reqBaseFromRequirementDoc(meta.requirementDoc ?? "");
+  const reviewDir = docsDirsOf(config).reviewDir.replace(/\/+$/, "");
+
+  // Scan the on-disk report family for sibling round indices (V14 evidence).
+  const siblingRoundIndices: number[] = [];
+  try {
+    const prefix = `Code_Review_${reqBase}_Develop_Commit_`;
+    for (const entry of await fs.readdir(`${config.projectRoot}/${reviewDir}`)) {
+      const m = new RegExp(`^${prefix}(\\d+)\\.md$`).exec(entry);
+      if (m && m[1] !== undefined) siblingRoundIndices.push(Number(m[1]));
+    }
+  } catch {
+    // Directory absent ⇒ no siblings; the expected-path check below reports.
+  }
+
+  if (round === undefined) {
+    // DR-3-9: a missing round is an identity defect, never `?? 1`. The gate
+    // only asserts when ROUND FACTS exist (a recorded round or on-disk
+    // reports): with neither, there is nothing to validate (legacy plumbing
+    // path — e.g. stage configs without the loop machinery).
+    if (siblingRoundIndices.length === 0) return undefined;
+    const envelope: FeedbackEnvelope = {
+      code: "round_identity_mismatch",
+      expected:
+        "a review round recorded for this visit — produce this round's compliant code-review report first so the round is allocated",
+      actual: "no review round is recorded for the current visit (meta.reviewRound is absent)",
+      location: "meta.reviewRound",
+      fixTarget:
+        "let the review executor write the compliant Code_Review_{reqBase}_{round}.md report for THIS visit, then declare the conclusion again",
+      ownerStage: "review",
+    };
+    await emitFeedback({ envelope, meta, session: ctx.session });
+    await safeWriteStageAudit(config, "review_report_gate_blocked", meta, {
+      reason: "round_identity_mismatch",
+    }, "warn");
+    return {
+      success: false,
+      reviewReportInvalid: true,
+      message:
+        "Review declaration refused: no review round is recorded for this visit. " +
+        "Produce the round's compliant code-review report first (the round is allocated with it), then declare again.",
+      currentStage: meta.currentStage,
+      violations: [],
+    };
+  }
+
+  const expectedRelative = `${reviewDir}/${codeReviewDocFileName(reqBase, round)}`;
+  const expectedPath = expectedRelative.startsWith("/") ? expectedRelative : `${config.projectRoot}/${expectedRelative}`;
+
+  let content: string | null = null;
+  try {
+    content = await fs.readFile(expectedPath, "utf-8");
+  } catch {
+    content = null;
+  }
+
+  if (content === null) {
+    // DR-1-6: the meta round is absent from the on-disk report family — the
+    // ROOT defect is the round identity, not a missing file.
+    if (siblingRoundIndices.length > 0 && !siblingRoundIndices.includes(round)) {
+      const envelope: FeedbackEnvelope = {
+        code: "round_identity_mismatch",
+        expected: `this round's report at ${expectedRelative} (the meta round ${round} must be the one on disk)`,
+        actual: `on-disk rounds: ${siblingRoundIndices.slice().sort((a, b) => a - b).join(", ")} — none matches round ${round}`,
+        location: expectedRelative,
+        fixTarget: `re-align the round identity (the round ledger vs the on-disk Code_Review_{reqBase}_{round}.md family), then write round ${round}'s report at ${expectedRelative}`,
+        ownerStage: "review",
+      };
+      await emitFeedback({ envelope, meta, session: ctx.session });
+      await safeWriteStageAudit(config, "review_report_gate_blocked", meta, {
+        reason: "round_identity_mismatch",
+        expectedPath: expectedRelative,
+      }, "warn");
+      return {
+        success: false,
+        reviewReportInvalid: true,
+        message:
+          `Review declaration refused: round identity mismatch. The recorded round is ${round}, but the on-disk report family is ` +
+          `${siblingRoundIndices.slice().sort((a, b) => a - b).join(", ")}. Produce round ${round}'s report at ${expectedRelative}, then declare again.`,
+        currentStage: meta.currentStage,
+        violations: [],
+      };
+    }
+    const envelope: FeedbackEnvelope = {
+      code: "review_report_missing",
+      expected: `this round's report at ${expectedRelative} (minimal shape: pipeline identity row, Summary with ` +
+        "`Scope for this round`, Issues (or the exact sentinel `None`), `## Issue Ledger`, a parseable verdict line, " +
+        "and the `Open blocking:` / `Open ids:` gate-data lines)",
+      actual: `the expected report file does not exist (on-disk rounds: ${siblingRoundIndices.length > 0 ? siblingRoundIndices.join(", ") : "none"})`,
+      location: expectedRelative,
+      fixTarget: `create the report at ${expectedRelative} for round ${round}, then declare again`,
+      ownerStage: "review",
+    };
+    await emitFeedback({ envelope, meta, session: ctx.session });
+    await safeWriteStageAudit(config, "review_report_gate_blocked", meta, {
+      reason: "review_report_missing",
+      expectedPath: expectedRelative,
+    }, "warn");
+    return {
+      success: false,
+      reviewReportInvalid: true,
+      message:
+        `Review declaration refused: this round's report is missing. Create ${expectedRelative} ` +
+        "(pipeline identity, Summary with `Scope for this round`, Issues or `None`, `## Issue Ledger`, a verdict line, " +
+        "`Open blocking:` / `Open ids:`), then declare again.",
+      currentStage: meta.currentStage,
+      violations: [],
+    };
+  }
+
+  const violations = validateCodeReviewReport({
+    content,
+    pipelineId: meta.pipelineId,
+    round,
+    injectedOpenIds: meta.reviewLedger?.openIds ?? [],
+    ...(siblingRoundIndices.length > 0 ? { siblingRoundIndices } : {}),
+  });
+  if (violations.length === 0) return undefined;
+
+  const reportDoc = expectedRelative;
+  const envelope = buildCodeReviewReportEnvelope({ reportDoc, violations });
+  await emitFeedback({ envelope, meta, session: ctx.session });
+  await safeWriteStageAudit(config, "review_report_gate_blocked", meta, {
+    reason: "review_report_invalid",
+    codes: violations.map((v) => v.code).join(","),
+  }, "warn");
+  return {
+    success: false,
+    reviewReportInvalid: true,
+    message: buildCodeReviewReportFeedback({ reportDoc, violations }),
+    currentStage: meta.currentStage,
+    violations,
+  };
+}
+
+/**
  * the review/fix loop's no-progress gate for
  * the stage-advancer declaration path (wraps `noteReviewRoundOutcome`).
  *
- * Reads the CURRENT round's review report (the per-round `Code_Review_…_N`
- * name from the round ledger; falls back to the mtime-latest report) and
- * evaluates the ledger. Returns a frozen FAILURE result when
- * `no_progress_detected` exhausted the open set — the caller MUST return
- * immediately (no debt write, no routing, no commit). Returns `undefined`
- * (continue) otherwise, regardless of job presence (human mode counts too).
+ * Reads the CURRENT round's report — the per-round `Code_Review_…_{index}`
+ * name from the round ledger ONLY. 238 (W5/DR-1-9): the mtime-latest
+ * `findLatestReviewReport` fallback is DELETED on this evidence path — when
+ * the identity path does not exist this returns `undefined` (continue) and
+ * the declaration gate (`gateReviewDeclaration`) has already emitted the
+ * executable feedback. A report read here is always the round's own file.
+ * Returns a frozen FAILURE result when `no_progress_detected` exhausted the
+ * open set — the caller MUST return immediately (no debt write, no routing,
+ * no commit). Returns `undefined` (continue) otherwise, regardless of job
+ * presence (human mode counts too).
  */
 async function noteReviewRoundOutcomeForStageAdvancer(
   config: PipelineConfig,
   ctx: Parameters<NonNullable<Tool["execute"]>>[1] extends infer C ? NonNullable<C> : never,
   meta: SessionMeta,
 ): Promise<{ success: boolean; message: string; currentStage: PipelineStage } | undefined> {
-  const roundIndex = meta.reviewRound?.index ?? 1;
+  const roundIndex = meta.reviewRound?.index;
+  if (roundIndex === undefined) return undefined;
   let reportPath: string | null = null;
   const reqBase = reqBaseFromRequirementDoc(meta.requirementDoc ?? "");
   if (meta.reviewRound?.stageStartTime === meta.stageStartTime) {
@@ -246,10 +437,9 @@ async function noteReviewRoundOutcomeForStageAdvancer(
       reportPath = null;
     }
   }
-  if (reportPath === null) {
-    const latest = await findLatestReviewReport(config.projectRoot, docsDirsOf(config).reviewDir);
-    if (latest !== null) reportPath = latest;
-  }
+  // 238 (W5): NO latest-report fallback on the evidence path — the gate above
+  // owns the missing/invalid feedback; without the round's own file there is
+  // nothing to evaluate.
   if (reportPath === null) return undefined;
 
   const outcome = await noteReviewRoundOutcome({
@@ -2064,9 +2254,16 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
           reason: legalNext.reason,
           target: argNextStage,
         }, "warn");
+        // 238 (W8/I6): the natural `nextStage:"fix"` spelling from review is
+        // rejected by the successor whitelist — the feedback must NAME the
+        // one legal spelling so the model can act on it.
+        const reviewFixHint =
+          legalNext.reason === "not_successor" && currentStage === "review" && argNextStage === "fix"
+            ? ' Use stage_advance({ reviewConclusion: "fail" }) to route review → fix.'
+            : "";
         return {
           success: false,
-          message: `Invalid nextStage "${argNextStage}": ${describeLegalNextStageFailure(legalNext.reason)} ${describeInvalidNextStage(legalNext.legal)}`,
+          message: `Invalid nextStage "${argNextStage}": ${describeLegalNextStageFailure(legalNext.reason)} ${describeInvalidNextStage(legalNext.legal)}${reviewFixHint}`,
           currentStage,
           ...(legalNext.reason === "same_stage" ? { hint: "stage_advance({ reenter: true })" } : {}),
         };
@@ -2087,6 +2284,20 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
           message: `Fix stage must route back to "review" for re-review. nextStage "${resolvedTarget}" is not allowed from "fix". ${describeInvalidNextStage(buildStageSequence(config, currentStage))}`,
           currentStage,
         };
+      }
+
+      // 238 (W4/I2/V14/DR-1-9): the review-declaration REPORT gate.
+      // ANY stage_advance from review that will DECLARE A CONCLUSION OR LEAVE
+      // (explicit `reviewConclusion`, explicit `nextStage`, or the configured
+      // successor) validates the CURRENT round's report contract FIRST —
+      // decoupled from `argReviewConclusion` (a bare `stage_advance({})` that
+      // advances via the configured successor is gated too). An invalid or
+      // missing report yields immediate executable feedback and produces NO
+      // round facts: no `reviewLedger` write, no round allocation, no streak
+      // accounting, no freeze, no advance (I2).
+      if (currentStage === "review" && (argReviewConclusion !== "" || argNextStage !== "" || resolvedTarget !== null)) {
+        const reportGate = await gateReviewDeclaration(config, ctx, meta);
+        if (reportGate !== undefined) return reportGate;
       }
 
       // (c2) Review conclusion declaration handling (163 Goal 2)

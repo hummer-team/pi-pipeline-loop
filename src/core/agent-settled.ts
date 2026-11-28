@@ -841,9 +841,29 @@ export function createAgentSettled(
               pipelineId: meta.pipelineId,
               stage: "review",
               // state "no-conclusion" always carries a defined reason.
-              reason: gate.reason as "live" | "missing" | "stale",
+              reason: gate.reason as "live" | "missing" | "stale" | "round_identity_mismatch",
               expectedPath: gate.expectedPath ?? "",
             });
+            if (gate.reason === "round_identity_mismatch") {
+              // 238 (DR-3-7): a ledger round from ANOTHER visit is a round-
+              // IDENTITY defect — executable feedback through the verify-
+              // failures channel (Phase 3's `codeReviewReport` group), then
+              // stop this settle: no verify, no routing, no round facts.
+              ctx.session.updateMeta({
+                verifyFailures: [
+                  ...(ctx.session.getMeta()?.verifyFailures ?? []),
+                  {
+                    ruleType: "codeReviewReport",
+                    group: "review-report-contract",
+                    detail:
+                      `round_identity_mismatch: the recorded review round does not belong to this visit ` +
+                      `(expected report ${gate.expectedPath ?? "?"}) — produce THIS round's compliant report at that path, then settle again.`,
+                    timestamp: Date.now(),
+                  },
+                ],
+              });
+              return;
+            }
             if (gate.reason === "missing") {
               // No return: fall through to precheckRequiredFiles below (225
               // Phase 2 T6 narrowed the review requiredFiles to the exact

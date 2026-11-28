@@ -153,16 +153,19 @@ describe("Nit 3 (reaudit): agent-settled auto mode + fail report → route fix v
       ) as any,
     });
 
-    // Write review report with Blocker → parseReviewConclusion returns fail
+    // Write review report with Blocker → parseReviewConclusion returns fail.
+    // 238 (DR-3-7): the settle gate resolves the report by ROUND IDENTITY —
+    // seed the same-visit round and use the identity file name.
     const reviewDir = join(stageTmp, "docs", "review");
     await mkdir(reviewDir, { recursive: true });
     await writeFile(
-      join(reviewDir, "code_review_nit3.md"),
+      join(reviewDir, "Code_Review_238_Bug_Develop_Commit_1.md"),
       "# Review\n\n## 问题 1\n- 等级：Blocker\n- 是否修复：待修复\n\n## 结论\n- 结论：通过\n",
       "utf-8",
     );
 
-    const meta = makeTestMeta({ currentStage: "review", confirmRejections: 2 });
+    const meta = makeTestMeta({ currentStage: "review", confirmRejections: 2, requirementDoc: "docs/design/238_Bug.md" });
+    meta.reviewRound = { index: 1, stageStartTime: meta.stageStartTime, enteredAt: meta.stageStartTime, pipelineId: meta.pipelineId };
     let selectCalled = false;
     const ctx = createMockCtx(meta, {
       selectReturn: undefined,

@@ -956,9 +956,31 @@ export async function seedReviewPassEvidence(
   const reviewDir = path.join(root, docsDirsOf(config).reviewDir);
   await mkdir(reviewDir, { recursive: true });
   const name = codeReviewDocFileName(reqBaseFromRequirementDoc(meta.requirementDoc ?? ""), index);
+  // 238 (Phase 1/2): seeded review evidence must be a CONTRACT-COMPLIANT
+  // report — the stage_advance review-declaration gate validates the round
+  // report's structure (identity / Scope / Issues-or-None / ledger / verdict
+  // / gate-data lines) before any conclusion.
   await writeFile(
     path.join(reviewDir, name),
-    "# Code Review\n\n## Verdict\n\n**Verdict: PASS**\n",
+    [
+      `**pipeline**: ${meta.pipelineId ?? "pipe"}`,
+      "",
+      "# Summary",
+      "- Scope for this round: seeded evidence report",
+      "",
+      "## Issues",
+      "None",
+      "",
+      "## Issue Ledger",
+      "| ID | Severity | Status | Evidence | Summary |",
+      "| --- | --- | --- | --- | --- |",
+      "",
+      "## 结论",
+      "- 结论：通过",
+      "",
+      "Open blocking: 0",
+      "Open ids: None",
+    ].join("\n"),
     "utf-8",
   );
 }

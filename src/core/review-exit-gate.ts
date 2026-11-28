@@ -26,7 +26,7 @@ import {
 } from "../docs-paths";
 import type { PipelineStage, ReviewRoundState, SessionMeta } from "../types";
 import type { PipelineConfig } from "../types";
-import { findLatestReviewReport, parseReviewConclusion, type ReviewVerdict } from "../utils/review-conclusion";
+import { parseReviewConclusion, type ReviewVerdict } from "../utils/review-conclusion";
 import { loadVerifyContractAnchors, type VerifyContractAnchors } from "../utils/contract-loader";
 // 225 code-review fix (issue 6): liveness evidence is the SHARED scan
 // (`scanActiveSpawnEvidence` — the same take agent-settled's settle
@@ -46,11 +46,14 @@ export interface ReviewExitGate {
   /** The exact report path this gate evaluated (null when unresolvable). */
   expectedPath: string | null;
   /**
-   * Why the gate returned a non-conclusion: live / missing / stale.
+   * Why the gate returned a non-conclusion: live / missing / stale, plus the
+   * 238 (DR-3-7) round-identity defect: `round_identity_mismatch` — a ledger
+   * round exists but does NOT belong to the current visit, and no fresh
+   * conclusion could be drawn from that round's own report.
    * 225 code-review fix (issue 12): absent for `state: "conclusion"` — a
    * conclusion has no "why not" and consumers must not branch on a bogus value.
    */
-  reason?: "live" | "missing" | "stale";
+  reason?: "live" | "missing" | "stale" | "round_identity_mismatch";
 }
 
 /**
@@ -71,40 +74,68 @@ export function isReviewExecutorLive(
 }
 
 /**
- * Freshness+round resolution of the current review visit.
- * Returns the exact expected path (or the audited legacy fallback) and the
- * freshness baseline clock the report's mtime must reach.
+ * Freshness+round resolution of the current review visit — the 238 (DR-3-7)
+ * THREE-BRANCH contract, with the mtime-latest fallback REMOVED:
+ *
+ * 1. `sameVisit` (round exists, same pipeline, `round.stageStartTime ===
+ *    meta.stageStartTime`) ⇒ the round's identity path +
+ *    `enteredAt = round.enteredAt` (unchanged);
+ * 2. round exists but NOT the same visit (resume window / old visit after
+ *    routing) ⇒ STILL the round's identity path +
+ *    `enteredAt = round.enteredAt`, reported as
+ *    `identityReason: "round_identity_mismatch"` (audited
+ *    `review_round_mismatch_no_fallback`). NEVER the mtime-latest fallback,
+ *    NEVER judged `missing`;
+ * 3. `reviewRound` absent ⇒ `expectedPath: null` +
+ *    `identityReason: "missing"` (audited
+ *    `review_round_missing_no_fallback`). A historical report is not proof.
  */
 async function resolveExpectedReport(
   config: PipelineConfig,
   meta: SessionMeta,
-): Promise<{ expectedPath: string | null; enteredAt: number }> {
+): Promise<{
+  expectedPath: string | null;
+  enteredAt: number;
+  identityReason?: "round_identity_mismatch" | "missing";
+}> {
   const round: ReviewRoundState | undefined = meta.reviewRound;
-  const sameVisit =
-    !!round && round.pipelineId === meta.pipelineId && round.stageStartTime === meta.stageStartTime;
-  if (sameVisit) {
-    return {
-      expectedPath: `${docsDirsOf(config).reviewDir.replace(/\/+$/, "")}/${codeReviewDocFileName(reqBaseFromRequirementDoc(meta.requirementDoc ?? ""), round!.index)}`,
-      enteredAt: round!.enteredAt,
-    };
+  const reqBase = reqBaseFromRequirementDoc(meta.requirementDoc ?? "");
+  const identityPath = (index: number): string =>
+    `${docsDirsOf(config).reviewDir.replace(/\/+$/, "")}/${codeReviewDocFileName(reqBase, index)}`;
+
+  // Branch 1 — the round belongs to THIS visit.
+  if (round && round.pipelineId === meta.pipelineId && round.stageStartTime === meta.stageStartTime) {
+    return { expectedPath: identityPath(round.index), enteredAt: round.enteredAt };
   }
 
-  // Round unknown → the LEGACY behaviour explicitly kept (F3 trade-off, audited):
-  // event-ledger dispatches / old runs / resume-flattened meta still resolve
-  // "the latest report decides". Never judges-death on a missing round.
-  const latest = await findLatestReviewReport(config.projectRoot, docsDirsOf(config).reviewDir);
-  if (latest) {
-    void safeWriteAuditLog("review_round_missing_fallback", {
+  // Branch 2 — a round exists but is NOT the current visit's round: the
+  // report identity is still that round's file (the visit is CONTINUING the
+  // round after a resume / routing), and the mismatch is reported so the
+  // consumer can feed it back. No latest-report fallback, no `missing`.
+  if (round) {
+    await safeWriteAuditLog("review_round_mismatch_no_fallback", {
       pipelineId: meta.pipelineId,
       stage: "review",
       stageStartTime: String(meta.stageStartTime),
+      roundIndex: String(round.index),
+      roundStageStartTime: String(round.stageStartTime),
     }, "warn");
-    return { expectedPath: path.relative(config.projectRoot, latest), enteredAt: meta.stageStartTime };
+    return {
+      expectedPath: identityPath(round.index),
+      enteredAt: round.enteredAt,
+      identityReason: "round_identity_mismatch",
+    };
   }
-  return {
-    expectedPath: `${docsDirsOf(config).reviewDir.replace(/\/+$/, "")}/Code_Review_${reqBaseFromRequirementDoc(meta.requirementDoc ?? "")}_Develop_Commit_*.md`,
-    enteredAt: meta.stageStartTime,
-  };
+
+  // Branch 3 — no round at all: no report can be an identity match, and the
+  // legacy "latest report decides" fallback is gone (a historical report is
+  // never proof for this visit).
+  await safeWriteAuditLog("review_round_missing_no_fallback", {
+    pipelineId: meta.pipelineId,
+    stage: "review",
+    stageStartTime: String(meta.stageStartTime),
+  }, "warn");
+  return { expectedPath: null, enteredAt: meta.stageStartTime, identityReason: "missing" };
 }
 
 function statFresh(absPath: string, enteredAt: number): Promise<boolean> {
@@ -124,10 +155,12 @@ function statExists(absPath: string): Promise<boolean> {
 /**
  * Evaluates the exit gate for the CURRENT review settle.
  *
- * Report resolution (liveness-independent):
+ * Report resolution (238 DR-3-7 three-branch contract, no latest fallback):
  * 1. ledger round of the current visit → exact `{reqBase}..._{index}.md`;
- * 2. otherwise the audited legacy fallback (mtime-latest report / expected
- *    glob pattern when nothing exists yet).
+ * 2. ledger round of a DIFFERENT visit (resume window / old visit) → the same
+ *    identity path, reported `round_identity_mismatch` when no fresh
+ *    conclusion is drawable from it;
+ * 3. no ledger round → `expectedPath: null` + `missing` (audited).
  *
  * Freshness (`mtime >= enteredAt`): a fresh file is parsed via the exact-path
  * mode; missing → `no-conclusion / missing`; existing-but-older →
@@ -138,7 +171,9 @@ export async function evaluateReviewExitGate(
   config: PipelineConfig,
   meta: SessionMeta,
 ): Promise<ReviewExitGate> {
-  const { expectedPath, enteredAt } = await resolveExpectedReport(config, meta);
+  const resolution = await resolveExpectedReport(config, meta);
+  const expectedPath = resolution.expectedPath;
+  const enteredAt = resolution.enteredAt;
 
   let hasFreshReport = false;
   if (expectedPath) {
@@ -170,6 +205,8 @@ export async function evaluateReviewExitGate(
   return {
     state: "no-conclusion",
     expectedPath,
-    reason: exists ? "stale" : "missing",
+    // 238 (DR-3-7): an identity mismatch outranks the freshness symptom —
+    // the model must fix the ROUND identity, not chase a stale/missing file.
+    reason: resolution.identityReason ?? (exists ? "stale" : "missing"),
   };
 }

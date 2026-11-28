@@ -184,6 +184,36 @@ describe("225 Phase 6 T1 — interleaving replays (integration)", () => {
     expect(env.meta.activeSpawns?.review?.agentId).toBe("replay-agent-1");
     (globalThis as Record<symbol, unknown>)[MANAGER_KEY] = makeRealisticManagerRegistry({ "replay-agent-1": "running" });
 
+    // 238 (W4): the dispatch allocated round 1 (`ensureReviewRound`), so the
+    // declaration gate validates the round report first — seed the compliant
+    // round-1 FAIL report.
+    const declared = join(env.projectRoot, "docs", "review", "Code_Review_225_Bug_Develop_Commit_1.md");
+    fs.writeFileSync(declared, [
+      "**pipeline**: pipe-replay",
+      "",
+      "# Summary",
+      "- Scope for this round: commits abc..def; files src/x.ts",
+      "",
+      "## Review发现以下问题",
+      "### 问题 1",
+      "- ID: CR-1-1",
+      "- 问题: src/x.ts:45 crash",
+      "- 等级：Blocker",
+      "- 状态：待修复",
+      "- 证据：assertion",
+      "",
+      "## Issue Ledger",
+      "| ID | 等级 | 状态 | 证据 | Summary |",
+      "| --- | --- | --- | --- | --- |",
+      "| CR-1-1 | Blocker | 待修复 | assertion | crash |",
+      "",
+      "## 结论",
+      "- 结论：不通过",
+      "",
+      "Open blocking: 1",
+      "Open ids: CR-1-1",
+    ].join("\n"));
+
     // The REVIEW EXECUTOR declares fail through the real tool while live.
     const advancer = createStageAdvancer(env.config);
     const decl = (await advancer.execute(
