@@ -169,13 +169,21 @@ describe("238 Phase 6: graded continuation fields", () => {
     expect(newMeta.reviewRound?.index).toBe(3);
   });
 
-  it("exhaustedLoops / loopCycleCount reset (the freeze-limit counters)", () => {
+  it("exhaustedLoops / loopCycleCount reset (the freeze-limit counters) — and the ledger STREAK resets with them (DR-4-2)", () => {
     const meta = metaWith({
       exhaustedLoops: [{ loop: "reviewFix", reason: "no_progress_detected", at: T }],
       loopCycleCount: 3,
       loopBudgetExtensionCount: 1,
       loopBudgetWarned: true,
       loopRewindCount: 2,
+      reviewLedger: {
+        loop: "reviewFix",
+        roundIndex: 3,
+        pipelineId: "pipe-resume",
+        openIds: ["CR-2-1"],
+        severityCounts: { Blocker: 1 },
+        streak: 2,
+      },
     });
     const newMeta = buildResumeMeta(meta, config);
     expect(newMeta.exhaustedLoops).toBeUndefined();
@@ -183,6 +191,10 @@ describe("238 Phase 6: graded continuation fields", () => {
     expect(newMeta.loopBudgetExtensionCount).toBe(0);
     expect(newMeta.loopBudgetWarned).toBe(false);
     expect(newMeta.loopRewindCount).toBe(0);
+    // DR-4-2: the streak is the ledger-carried freeze-limit counter — the
+    // sidecar's noProgressGraceUsed reset must not be dead code.
+    expect(newMeta.reviewLedger?.streak).toBe(0);
+    expect(newMeta.reviewLedger?.openIds).toEqual(["CR-2-1"]); // the debt view survives
   });
 
   it("stageVisitOrder is still REBUILT (DR-1-14) and the preserved/reset lists are declared", () => {
@@ -192,6 +204,49 @@ describe("238 Phase 6: graded continuation fields", () => {
     expect(RESUME_PRESERVED_FIELDS).toContain("reviewRound");
     expect(RESUME_PRESERVED_FIELDS).toContain("fixInjectedOpenIds");
     expect(RESUME_RESET_FIELDS).toContain("exhaustedLoops");
+  });
+
+  it("the field lists DRIVE the builder (review #4 DR-4-4): EVERY preserved field survives, EVERY reset field clears", () => {
+    const meta = metaWith({
+      autoJob: { jobId: "job-238", jobPath: "docs/jobs/238.yaml", docIndex: 0, totalDocs: 1 },
+      continuity: "resume",
+      reviewLedger: {
+        loop: "reviewFix",
+        roundIndex: 3,
+        pipelineId: "pipe-resume",
+        openIds: ["CR-2-1"],
+        severityCounts: { Blocker: 1 },
+        streak: 2,
+      },
+      designReview: { schemaVersion: 1, planDoc: "/x/p", round: 1, authorizationId: "a", authorizationSource: "menu", phase: "review_running", authorizedAt: T, updatedAt: T } as never,
+      gitInvariantBaseline: {
+        branch: "main", headSha: "h", stashCount: 0, allowedWritesAtBaseline: 0,
+        stage: "review", stageStartTime: T, recordedAt: T,
+      },
+      exhaustedLoops: [{ loop: "reviewFix", reason: "no_progress_detected", at: T }],
+      loopBudgetExtensionCount: 1,
+      loopBudgetWarned: true,
+      loopRewindCount: 1,
+      confirmGateDeferredAt: { stage: "review", at: T },
+      confirmGateReask: {} as never,
+      confirmGateEscalation: { stage: "review", visitOrder: 1, at: T },
+      fixInjectedOpenIds: ["CR-2-1"],
+      reviewReportPathAtFixStart: "/x/report.md",
+      reviewReportHashAtFixStart: "h123",
+    });
+    const newMeta = buildResumeMeta(meta, config);
+    for (const field of RESUME_PRESERVED_FIELDS) {
+      expect(`${field}:present=${newMeta[field] !== undefined}`).toBe(`${field}:present=true`);
+    }
+    for (const field of RESUME_RESET_FIELDS) {
+      const value = newMeta[field];
+      const cleared = value === undefined || value === 0 || value === false;
+      expect(`${field}:cleared=${cleared}`).toBe(`${field}:cleared=true`);
+    }
+    // The ledger's DEBT survives while the streak (a freeze-limit counter)
+    // resets with the resume (the review #4 DR-4-2 finding).
+    expect(newMeta.reviewLedger?.openIds).toEqual(["CR-2-1"]);
+    expect(newMeta.reviewLedger?.streak).toBe(0);
   });
 });
 

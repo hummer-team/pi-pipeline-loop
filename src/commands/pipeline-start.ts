@@ -523,9 +523,14 @@ export function buildResumeMeta(
     // the resume (RESUME_PRESERVED_FIELDS), only the freeze-limit counters
     // reset (RESUME_RESET_FIELDS, below). The fix evidence trio stays PAIRED
     // so a fix-stage resume can still judge the exit (DR-3-2).
+    // The reviewLedger PRESERVES the debt view (openIds restatement baseline)
+    // but its `streak` is a FREEZE-LIMIT counter — it resets with the resume,
+    // otherwise the sidecar's `noProgressGraceUsed` reset would be dead code
+    // (the review #4 finding): a preserved streak ≥ 2 would re-freeze on the
+    // first post-resume flat round no matter the grace reset.
     autoJob: meta.autoJob,
     continuity: meta.continuity,
-    reviewLedger: meta.reviewLedger,
+    reviewLedger: meta.reviewLedger ? { ...meta.reviewLedger, streak: 0 } : undefined,
     gitInvariantBaseline: meta.gitInvariantBaseline,
     fixInjectedOpenIds: meta.fixInjectedOpenIds,
     reviewReportPathAtFixStart: meta.reviewReportPathAtFixStart,
