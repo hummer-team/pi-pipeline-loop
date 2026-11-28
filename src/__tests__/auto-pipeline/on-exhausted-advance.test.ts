@@ -174,7 +174,12 @@ describe("229 Phase 5: target resolution (B3 / 问题 19)", () => {
 
   it("a topology loop-back fails closed (exhaustion_target_loops_back)", () => {
     const j = job();
-    // reviewFix MUST NOT loop back into review
+    // reviewFix MUST NOT loop back into review.
+    // 238 (W6/I7): the shipped `fix.nextStage === "review"` topology no
+    // longer fail-closes the exit — the canonical exit falls through to the
+    // ENTRY stage's configured successor when it is a legal loop exit (here
+    // the makeTestConfig default `review → awaiting_human`); a genuinely
+    // loop-back-shaped exit can no longer be PRODUCED by canonicalLoopExit.
     const loopBack = makeTestConfig({
       stages: {
         ...productConfig.stages,
@@ -182,8 +187,10 @@ describe("229 Phase 5: target resolution (B3 / 问题 19)", () => {
       },
     });
     const t = resolveExhaustionTarget({ loop: "reviewFix", token: "nextStage", config: loopBack, job: j });
-    expect(t.ok).toBe(false);
-    if (!t.ok) expect(t.code).toBe("exhaustion_target_loops_back");
+    expect(t.ok).toBe(true);
+    // The fixture's review.nextStage = "fix" (itself not a loop exit) — the
+    // canonical exit falls through to `completed`.
+    if (t.ok) expect(t.target).toBe("completed");
   });
 
   it("awaiting_human token resolves the parking stage (always ok)", () => {

@@ -9,9 +9,14 @@
  *   routes when the design-review domain is ACTIVE; unknown reasons route
  *   nowhere (they keep their historical freeze-autopilot treatment).
  * - `resolveExhaustionTarget` maps the loop exit (B3): design-review → its
- *   configured `nextStage` (canonical `develop`), review/fix → `fix`'s
- *   configured `nextStage` (canonical `completed`). Fix MUST NOT loop back
- *   into review.
+ *   configured `nextStage` (canonical `develop`), review/fix → the loop's
+ *   ENTRY stage's configured `nextStage` — i.e. `review.nextStage`
+ *   (canonical `completed`). 238 (W6/I7): taking `fix.nextStage` here was
+ *   SELF-CONTRADICTORY — the shipped topology (`fix.nextStage === "review"`,
+ *   fix MUST loop back into review) made the exit resolve to the loop's own
+ *   entry stage and fail-closed on EVERY `advance`, so `onExhausted.reviewFix:
+ *   advance` was unreachable. The exit semantics = the loop ENTRY stage's
+ *   configured successor.
  * - Runtime topology check: the resolved target must not be the loop's own
  *   ENTRY stage; a violation fail-closes with `exhaustion_target_loops_back`
  *   (called with an error audit by the freeze-autopilot).
@@ -90,12 +95,30 @@ export function resolveExhaustionLoop(input: {
  * action the policy then picks (`advance`/`await-human`/`stop`).
  */
 
-/** Canonical canonical loop exit before topological validation (B3). */
+/**
+ * Canonical loop exit before topological validation (B3).
+ * 238 (W6/I7): the review/fix exit must LEAD OUT of the loop and be a legal
+ * LOOP EXIT (`completed` / `awaiting_human` — the consumer guard refuses
+ * everything else). The shipped topology (`fix.nextStage === "review"` — fix
+ * MUST loop back into review) made the old `fix.nextStage` exit resolve ONTO
+ * the loop's entry stage, so `onExhausted.reviewFix: advance` fail-closed on
+ * EVERY attempt (`exhaustion_target_loops_back`). Resolution order:
+ *   1. `fix.nextStage` when it is a legal loop exit;
+ *   2. otherwise the loop ENTRY stage's configured successor
+ *      (`review.nextStage`) when IT is a legal loop exit;
+ *   3. otherwise `completed`.
+ */
 export function canonicalLoopExit(config: PipelineConfig, loop: ExhaustionLoop): ExhaustionTarget {
   if (loop === "designReview") {
     return config.stages["design-review"]?.nextStage ?? "develop";
   }
-  return config.stages["fix"]?.nextStage ?? "completed";
+  const isLoopExit = (t: PipelineStage | null | undefined): t is "completed" | "awaiting_human" =>
+    t === "completed" || t === "awaiting_human";
+  const fixNext = config.stages["fix"]?.nextStage;
+  if (isLoopExit(fixNext)) return fixNext;
+  const reviewNext = config.stages["review"]?.nextStage;
+  if (isLoopExit(reviewNext)) return reviewNext;
+  return "completed";
 }
 
 /** The stage that OPENS this loop (the topological guard's anchor). */
