@@ -16,7 +16,7 @@ import { applyVerifyPass, autoAdvanceAfterVerify } from "../../core/verify-advan
 import { createPipelineHandoff } from "../../tools/pipeline-handoff";
 import { createPipelineUI } from "../../core/pipeline-ui";
 import { initAuditLog, __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
-import { makeTestConfig, makeTestMeta, createMockCtx } from "../helpers";
+import { makeTestConfig, makeTestMeta, createMockCtx, seedReviewPassEvidence } from "../helpers";
 import type { PipelineConfig, SessionMeta } from "../../types";
 
 let seq = 0;
@@ -120,6 +120,10 @@ describe("227 P5: the gate blocks every completed write point", () => {
   it("stage_advance branch", async () => {
     const env = await makeEnv();
     env.config.stages.review = { ...env.config.stages.review, nextStage: "completed" };
+    // 238 (CR-1-1): the review-declaration gate demands round facts BEFORE
+    // the completion gate runs — seed a same-visit round with a compliant
+    // FAIL report (the completion gate's evidence ① still finds no PASS).
+    await seedReviewPassEvidence(env.config, env.meta, { verdict: "fail" });
 
     const result = (await createStageAdvancer(env.config).execute({}, env.ctx as never)) as {
       success?: boolean;

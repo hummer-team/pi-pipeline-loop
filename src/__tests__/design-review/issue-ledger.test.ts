@@ -18,11 +18,13 @@
 import { describe, expect, it } from "bun:test";
 import type { DesignReviewIssueRecord } from "../../types";
 import {
+  computeBlockingOpenSet,
   computeOpenSet,
   evaluateNoProgress,
   hasEvidence,
   isBlocking,
   isBlockingSeverity,
+  isCodeReviewOpenStatus,
   isNoIssueSentinel,
   nextIssueId,
   parseIssueLedgerSection,
@@ -317,5 +319,35 @@ describe("229 Phase 0: evaluateNoProgress (F4)", () => {
       streak: 0,
     });
     expect(evaluateNoProgress(undefined, snap(["a"]), 0)).toEqual({ verdict: "progress", streak: 0 });
+  });
+});
+
+describe("238 CR-1-6/CR-1-8: the code-review open predicate is the SINGLE source", () => {
+  it("isCodeReviewOpenStatus: only `open` (and unknown, fail-closed) is debt — disputed/carry-over/fixed/accepted-risk are not", () => {
+    expect(isCodeReviewOpenStatus("open")).toBe(true);
+    expect(isCodeReviewOpenStatus(undefined)).toBe(true);
+    expect(isCodeReviewOpenStatus("disputed")).toBe(false);
+    expect(isCodeReviewOpenStatus("carry-over")).toBe(false);
+    expect(isCodeReviewOpenStatus("fixed")).toBe(false);
+    expect(isCodeReviewOpenStatus("accepted-risk")).toBe(false);
+  });
+
+  it("computeBlockingOpenSet: Blocker/High ∩ open-status only, and it accepts the strict-ledger record shape", () => {
+    const records = [
+      { id: "a", status: "open" as const, severity: "Blocker" as const },
+      { id: "b", status: "disputed" as const, severity: "Blocker" as const },
+      { id: "c", status: "carry-over" as const, severity: "High" as const },
+      { id: "d", status: "open" as const, severity: "Low" as const },
+      { id: "e", status: undefined, severity: "High" as const },
+    ];
+    expect(computeBlockingOpenSet(records).map((r) => r.id)).toEqual(["a", "e"]);
+  });
+
+  it("the design-review computeOpenSet keeps its legacy full-debt semantics (carry-over stays open, CO-1)", () => {
+    const records = [
+      { id: "a", status: "open" as const, severity: "Blocker" as const },
+      { id: "b", status: "carry-over" as const, severity: "High" as const },
+    ] as unknown as DesignReviewIssueRecord[];
+    expect(computeOpenSet(records).map((r) => r.id)).toEqual(["a", "b"]);
   });
 });

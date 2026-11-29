@@ -158,6 +158,8 @@ describe("238 Phase 6: graded continuation fields", () => {
       fixInjectedOpenIds: ["CR-2-1"],
       reviewReportPathAtFixStart: "/x/report.md",
       reviewReportHashAtFixStart: "h123",
+      // 238 (CR-1-3): the baseline BODY travels with the fix evidence trio.
+      reviewReportBodyAtFixStart: "# report body",
     });
     const newMeta = buildResumeMeta(meta, config);
     expect(newMeta.autoJob?.jobId).toBe("job-238");
@@ -166,6 +168,7 @@ describe("238 Phase 6: graded continuation fields", () => {
     expect(newMeta.fixInjectedOpenIds).toEqual(["CR-2-1"]);
     expect(newMeta.reviewReportPathAtFixStart).toBe("/x/report.md");
     expect(newMeta.reviewReportHashAtFixStart).toBe("h123");
+    expect(newMeta.reviewReportBodyAtFixStart).toBe("# report body");
     expect(newMeta.reviewRound?.index).toBe(3);
   });
 
@@ -233,6 +236,8 @@ describe("238 Phase 6: graded continuation fields", () => {
       fixInjectedOpenIds: ["CR-2-1"],
       reviewReportPathAtFixStart: "/x/report.md",
       reviewReportHashAtFixStart: "h123",
+      // 238 (CR-1-3): the baseline BODY travels with the fix evidence trio.
+      reviewReportBodyAtFixStart: "# report body",
     });
     const newMeta = buildResumeMeta(meta, config);
     for (const field of RESUME_PRESERVED_FIELDS) {

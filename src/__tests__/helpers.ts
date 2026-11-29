@@ -939,6 +939,7 @@ export async function seedCompletionEvidence(
 export async function seedReviewPassEvidence(
   config: PipelineConfig,
   meta: SessionMeta,
+  opts?: { verdict?: "pass" | "fail" },
 ): Promise<void> {
   const root = config.projectRoot;
   const specDir = path.join(root, ".pi", "references", "review_spec");
@@ -959,7 +960,9 @@ export async function seedReviewPassEvidence(
   // 238 (Phase 1/2): seeded review evidence must be a CONTRACT-COMPLIANT
   // report — the stage_advance review-declaration gate validates the round
   // report's structure (identity / Scope / Issues-or-None / ledger / verdict
-  // / gate-data lines) before any conclusion.
+  // / gate-data lines) before any conclusion. `verdict: "fail"` seeds a
+  // compliant FAIL report (e.g. the completion gate must still block on the
+  // missing PASS evidence, 227 P5).
   await writeFile(
     path.join(reviewDir, name),
     [
@@ -976,7 +979,7 @@ export async function seedReviewPassEvidence(
       "| --- | --- | --- | --- | --- |",
       "",
       "## 结论",
-      "- 结论：通过",
+      opts?.verdict === "fail" ? "- 结论：不通过" : "- 结论：通过",
       "",
       "Open blocking: 0",
       "Open ids: None",

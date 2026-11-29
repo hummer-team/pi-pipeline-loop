@@ -535,6 +535,9 @@ export function buildResumeMeta(
     fixInjectedOpenIds: meta.fixInjectedOpenIds,
     reviewReportPathAtFixStart: meta.reviewReportPathAtFixStart,
     reviewReportHashAtFixStart: meta.reviewReportHashAtFixStart,
+    // 238 (CR-1-3): the baseline BODY travels with the trio — the whitelist
+    // refusal names the first protected difference after a resume too.
+    reviewReportBodyAtFixStart: meta.reviewReportBodyAtFixStart,
 
     // Rebuilt fields
     previousStage: resolvePreviousStage(config, meta.currentStage),

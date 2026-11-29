@@ -130,6 +130,47 @@ describe("238 Phase 4: checkFixExitEvidence — the seven cases", () => {
     // the unresolved identity, never silently waves the exit through).
   });
 
+  it("a) a captured baseline BODY names the FIRST protected difference (CR-1-3)", async () => {
+    await initAuditLog(config);
+    const body = roundReportBody();
+    const meta = fixMeta(body, { reviewReportBodyAtFixStart: body });
+    tamper(meta); // rewrites the ledger row's Summary cell — a PROTECTED line
+    const violations = await checkFixExitEvidence(config, meta, {
+      session: { updateMeta: (p) => Object.assign(meta, p) && meta },
+    });
+    const refusal = violations.find((v) => v.code === "fix_report_edit_violation");
+    expect(refusal).toBeDefined();
+    // The violation carries the line-level difference, not the generic hash complaint.
+    expect(refusal!.detail).toContain("protected line CHANGED");
+    expect(refusal!.detail).toContain("crash!! CHANGED");
+  });
+
+  it("b) injected ids present but NO review round ⇒ fix_injected_ids_missing owned by REVIEW, never a `?? 1` read (CR-1-5)", async () => {
+    await initAuditLog(config);
+    // A round-1 report with an OPEN CR-1-1 row exists on disk — the legacy
+    // `?? 1` fallback would read IT and report a fake violation; the guard
+    // must refuse without guessing instead.
+    const reviewDir = path.join(ROOT, "docs", "review");
+    fs.mkdirSync(reviewDir, { recursive: true });
+    const round1 = path.join(reviewDir, "Code_Review_238_Bug_Develop_Commit_1.md");
+    fs.writeFileSync(round1, roundReportBody(), "utf-8");
+    const meta = fixMeta(roundReportBody(), {
+      reviewRound: undefined,
+      reviewReportPathAtFixStart: undefined,
+      reviewReportHashAtFixStart: undefined,
+      fixInjectedOpenIds: ["CR-2-1"],
+    });
+    const violations = await checkFixExitEvidence(config, meta, {
+      session: { updateMeta: (p) => Object.assign(meta, p) && meta },
+    });
+    const missing = violations.find((v) => v.code === "fix_injected_ids_missing");
+    expect(missing).toBeDefined();
+    expect(missing!.envelope.ownerStage).toBe("review");
+    expect(missing!.detail).toContain("no review round is recorded");
+    // No fake violation was derived from the FOREIGN round-1 report.
+    expect(violations.map((v) => v.code)).not.toContain("fix_disposition_invalid");
+  });
+
   it("b) injected ids undefined ⇒ fix_injected_ids_missing owned by REVIEW (DR-2-6)", async () => {
     await initAuditLog(config);
     const meta = fixMeta(roundReportBody(), { fixInjectedOpenIds: undefined });

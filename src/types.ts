@@ -1373,6 +1373,18 @@ export interface SessionMeta {
   reviewReportPathAtFixStart?: string;
 
   /**
+   * 238 (CR-1-3 / plan Phase 4 task 5): the review report's PROTECTED BODY as
+   * it was captured at the review→fix routing — the baseline TEXT
+   * `describeFirstProtectedDifference` needs to name WHAT changed on a
+   * whitelist refusal (a hash cannot be reversed into a line-level
+   * difference). Captured and preserved PAIRED with
+   * `reviewReportHashAtFixStart` / `reviewReportPathAtFixStart` (resume keeps
+   * the trio together, DR-3-2); a fix visit without the body falls back to
+   * the hash-only comparison (legacy baseline).
+   */
+  reviewReportBodyAtFixStart?: string;
+
+  /**
    * 238 (W9/DR-2-6): the BLOCKING open ids injected into the CURRENT fix
    * dispatch, captured at the review→fix routing. Three-state semantics:
    * `undefined` = never captured (baseline missing — the fix exit reports

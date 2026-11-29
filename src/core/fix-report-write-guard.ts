@@ -29,7 +29,7 @@ import * as path from "node:path";
 
 import type { PipelineConfig, SessionMeta } from "../types";
 import { codeReviewDocFileName, docsDirsOf, reqBaseFromRequirementDoc } from "../docs-paths";
-import { verifyFixReportEditsAgainstHash } from "./verifiers/fix-report-edit-verifier";
+import { verifyFixReportEdits, verifyFixReportEditsAgainstHash } from "./verifiers/fix-report-edit-verifier";
 import { safeWriteAuditLog } from "../utils/auditLog";
 
 /**
@@ -139,6 +139,14 @@ export async function checkFixReportWriteWhitelist(
     content = await fs.readFile(resolution.reportPath, "utf-8");
   } catch {
     return "fix_baseline_path_unresolved — the fix baseline report is unreadable";
+  }
+  // 238 (CR-1-3): prefer the captured baseline BODY — the violation then
+  // names the FIRST protected difference (an executable `actual`, I6). The
+  // hash-only comparison stays the legacy fallback for baselines captured
+  // before the body was persisted.
+  if (meta.reviewReportBodyAtFixStart !== undefined) {
+    const verdict = verifyFixReportEdits({ baseline: meta.reviewReportBodyAtFixStart, current: content });
+    return verdict.ok ? null : verdict.violations.join("; ");
   }
   const verdict = verifyFixReportEditsAgainstHash({ baselineHash, current: content });
   return verdict.ok ? null : verdict.violations.join("; ");

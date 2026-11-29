@@ -66,10 +66,8 @@ import { describeEmptyOrInvalidRuleSet } from "../utils/guard-conflict-report";
 // The fix-stage review-report write whitelist, shared with `stage-advancer`
 // so no fix exit can bypass it. 238: superseded by the shared
 // `checkFixExitEvidence` guard at both exits; the whitelist stays exported
-// for the baseline resolver/tests.
-import {
-  checkFixReportWriteWhitelist,
-} from "./fix-report-write-guard";
+// for the baseline resolver/tests. (238 CR-1-9: the direct import here was
+// dead — the shared guard is the only consumer.)
 import { checkFixExitEvidence } from "./fix-exit-evidence";
 // 227 Phase 2 (D-8): every design-review entry rides the domain seam.
 import {

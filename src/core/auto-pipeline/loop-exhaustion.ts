@@ -97,15 +97,19 @@ export function resolveExhaustionLoop(input: {
 
 /**
  * Canonical loop exit before topological validation (B3).
- * 238 (W6/I7): the review/fix exit must LEAD OUT of the loop and be a legal
- * LOOP EXIT (`completed` / `awaiting_human` — the consumer guard refuses
- * everything else). The shipped topology (`fix.nextStage === "review"` — fix
- * MUST loop back into review) made the old `fix.nextStage` exit resolve ONTO
- * the loop's entry stage, so `onExhausted.reviewFix: advance` fail-closed on
- * EVERY attempt (`exhaustion_target_loops_back`). Resolution order:
- *   1. `fix.nextStage` when it is a legal loop exit;
- *   2. otherwise the loop ENTRY stage's configured successor
- *      (`review.nextStage`) when IT is a legal loop exit;
+ * 238 (W6/I7 + CR-1-7): the review/fix exit semantics = the loop ENTRY
+ * stage's configured successor (`review.nextStage`) — the loop ENTRY decides,
+ * never `fix.nextStage` (the old fix-first order let `fix.nextStage=
+ * "completed"` override an entry successor of `awaiting_human`, silently
+ * dropping one human intervention). Resolution order:
+ *   1. `review.nextStage` when it is a legal LOOP EXIT
+ *      (`completed` / `awaiting_human` — the consumer guard refuses
+ *      everything else);
+ *   2. REGISTERED COMPAT BRANCH (plan Phase 5 unit test "the old config
+ *      `fix.nextStage === "completed"` still exits `completed`" + the
+ *      exhaustion-e2e zero-change fixtures): `fix.nextStage` when IT is a
+ *      legal loop exit — covers topologies whose entry successor is not an
+ *      exit (e.g. `review.nextStage === "fix"`, fix → completed);
  *   3. otherwise `completed`.
  */
 export function canonicalLoopExit(config: PipelineConfig, loop: ExhaustionLoop): ExhaustionTarget {
@@ -114,10 +118,10 @@ export function canonicalLoopExit(config: PipelineConfig, loop: ExhaustionLoop):
   }
   const isLoopExit = (t: PipelineStage | null | undefined): t is "completed" | "awaiting_human" =>
     t === "completed" || t === "awaiting_human";
-  const fixNext = config.stages["fix"]?.nextStage;
-  if (isLoopExit(fixNext)) return fixNext;
   const reviewNext = config.stages["review"]?.nextStage;
   if (isLoopExit(reviewNext)) return reviewNext;
+  const fixNext = config.stages["fix"]?.nextStage;
+  if (isLoopExit(fixNext)) return fixNext;
   return "completed";
 }
 
@@ -131,7 +135,10 @@ function loopEntryStage(config: PipelineConfig, loop: ExhaustionLoop): Exhaustio
  * Resolve ONE exhaustion target for the loop from the job/defaults + the
  * explicit token; then run the TOPOLOGY check (B3/R4-Q5 B) — the target must
  * not be the loop's own entry stage, and the review/fix exit must never be
- * `review`.
+ * `review`. 238 (CR-1-7): the guard is REACHABLE again via a CONSTRUCTIBLE
+ * misconfiguration — an entry successor that points straight back at the
+ * entry stage (`review.nextStage === "review"`, a self-loop) fail-closes with
+ * `exhaustion_target_loops_back` instead of silently exiting.
  */
 export function resolveExhaustionTarget(input: {
   loop: ExhaustionLoop;
@@ -148,6 +155,16 @@ export function resolveExhaustionTarget(input: {
     : job.onExhaustedTarget?.reviewFix;
   const raw = explicit ?? "nextStage";
   if (raw === "awaiting_human") return { ok: true, target: "awaiting_human" };
+  // 238 (CR-1-7): a self-loop-shaped ENTRY successor is a topology defect —
+  // canonicalLoopExit's compat fallback would mask it, so it is asserted
+  // BEFORE the canonical resolution.
+  if (input.loop === "reviewFix" && config.stages["review"]?.nextStage === "review") {
+    return {
+      ok: false,
+      code: "exhaustion_target_loops_back",
+      detail: `loop ${input.loop} entry successor "review.nextStage" resolves to the loop's own entry stage ("review") which loops back into the loop itself`,
+    };
+  }
   const target = canonicalLoopExit(config, input.loop);
   if (target === loopEntryStage(config, input.loop) || (input.loop === "reviewFix" && target === "review")) {
     return {

@@ -11,8 +11,10 @@
  * - `blocking > 0` still degrades the `advance` decision to
  *   `awaiting_human` (flow-state's own logic — untouched), and the
  *   degraded record keeps carrying the Medium/Low items;
- * - the OLD-style config (`fix.nextStage === "completed"`) still exits
- *   `completed` (zero-change guarantee for the exhaustion e2e fixtures);
+ * - the OLD-style config (`fix.nextStage === "completed"`) is overridden by
+ *   a legal ENTRY successor (CR-1-7: one MORE human intervention, never one
+ *   fewer); it still exits `completed` when the entry successor is not a
+ *   legal exit (zero-change guarantee for the exhaustion e2e fixtures);
  * - a topology where the exit WOULD loop back (an explicitly
  *   `review.nextStage === "review"`-shaped misconfig) still fail-closes via
  *   the entry-stage topology check;
@@ -83,10 +85,27 @@ describe("238 Phase 5: the review/fix loop exit topology (W6/I7)", () => {
     expect(t.ok && t.target).toBe("completed");
   });
 
-  it("the old-style config (fix.nextStage = completed) still exits completed", () => {
-    expect(canonicalLoopExit(oldStyleConfig(), "reviewFix")).toBe("completed");
+  it("the entry successor WINS: review.nextStage=awaiting_human is not overridden by fix.nextStage=completed (CR-1-7)", () => {
+    // 238 (CR-1-7): the ENTRY stage's configured successor decides — the old
+    // fix-first order silently dropped one human intervention by picking
+    // `fix.nextStage="completed"` over `review.nextStage="awaiting_human"`.
+    expect(canonicalLoopExit(oldStyleConfig(), "reviewFix")).toBe("awaiting_human");
     const t = resolveExhaustionTarget({ loop: "reviewFix", token: "nextStage", config: oldStyleConfig(), job: job() });
-    expect(t.ok && t.target).toBe("completed");
+    expect(t.ok && t.target).toBe("awaiting_human");
+  });
+
+  it("a review.nextStage self-loop misconfiguration still fail-closes (exhaustion_target_loops_back, CR-1-7)", () => {
+    const base = makeTestConfig({ projectRoot: ROOT });
+    const config = makeTestConfig({
+      projectRoot: ROOT,
+      stages: {
+        ...base.stages,
+        review: { ...base.stages.review, nextStage: "review" as never },
+      },
+    } as PipelineConfig);
+    const t = resolveExhaustionTarget({ loop: "reviewFix", token: "nextStage", config, job: job() });
+    expect(t.ok).toBe(false);
+    if (!t.ok) expect(t.code).toBe("exhaustion_target_loops_back");
   });
 
   it("a review.nextStage pointing INTO the loop still yields a legal exit via the entry-successor fallback", () => {

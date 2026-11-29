@@ -292,3 +292,146 @@ describe("238 Phase 1: injected ids and gate data (V6/V7/V8/V9/V2)", () => {
       .toContain("issues_empty_without_none");
   });
 });
+
+describe("238 CR-1-2: the ledger is the debt authority (empty/missing ledger never zeroes debt)", () => {
+  /** The incident shape: issues declared in the list form, `## Issue Ledger` EMPTY (template header only). */
+  const emptyLedgerReport = (): string =>
+    [
+      "**pipeline**: pipe-1",
+      "",
+      "# Summary",
+      "- Scope for this round: commits abc..def",
+      "",
+      "## Review发现以下问题",
+      "### 问题 1",
+      "- ID: CR-1-1",
+      "- 问题: src/x.ts:10 实现与规划不一致",
+      "- 等级：Blocker",
+      "- 状态：待修复",
+      "- 证据：bun test src/x.test.ts 失败",
+      "",
+      "## Issue Ledger",
+      "| ID | 等级 | 状态 | 证据 | Summary |",
+      "| --- | --- | --- | --- | --- |",
+      "",
+      "## 结论",
+      "- 结论：不通过",
+      "",
+      "Open blocking: 0",
+      "Open ids: None",
+    ].join("\n");
+
+  it("an EMPTY ledger table with declared issues → ledger_missing_issue_id with an executable expected", () => {
+    const violations = validateCodeReviewReport({
+      content: emptyLedgerReport(),
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+    });
+    const coverage = violations.filter((v) => v.code === "ledger_missing_issue_id");
+    expect(coverage).toHaveLength(1);
+    expect(coverage[0]!.actual).toContain("CR-1-1");
+    expect(coverage[0]!.expected).toContain("add the row for \"CR-1-1\"");
+    expect(coverage[0]!.expected).toContain("Severity");
+  });
+
+  it("parseLedgerStrict ITSELF reports the uncovered declared issue (the settle seam)", () => {
+    const result = parseLedgerStrict(emptyLedgerReport(), 1);
+    expect(result.violations.map((v) => v.code)).toContain("ledger_missing_issue_id");
+  });
+
+  it("a list-form report WITHOUT any ledger section → ledger_missing_issue_id (contract §4 requires the section)", () => {
+    const content = emptyLedgerReport().replace(
+      /## Issue Ledger[\s\S]*?(?=## 结论)/,
+      "",
+    );
+    const violations = validateCodeReviewReport({
+      content,
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+    });
+    expect(violations.map((v) => v.code)).toContain("ledger_missing_issue_id");
+  });
+
+  it("a block WITHOUT an explicit id is covered by its MECHANICAL CR-<round>-<n> id", () => {
+    const content = emptyLedgerReport().replace("- ID: CR-1-1\n", "");
+    const violations = validateCodeReviewReport({
+      content,
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+    });
+    const coverage = violations.filter((v) => v.code === "ledger_missing_issue_id");
+    expect(coverage).toHaveLength(1);
+    expect(coverage[0]!.actual).toContain("CR-1-1");
+  });
+
+  it("a compliant report whose ledger RESTATES every declared issue stays clean", () => {
+    const content = emptyLedgerReport().replace(
+      "| --- | --- | --- | --- | --- |",
+      "| --- | --- | --- | --- | --- |\n| CR-1-1 | Blocker | 待修复 | bun test src/x.test.ts 失败 | 实现与规划不一致 |",
+    ).replace("Open blocking: 0", "Open blocking: 1").replace("Open ids: None", "Open ids: CR-1-1");
+    expect(validateCodeReviewReport({ content, pipelineId: "pipe-1", round: 1, injectedOpenIds: [] })).toEqual([]);
+  });
+});
+
+describe("238 CR-1-6: the gate data counts rows whose Status is `open` (disputed/carry-over excluded)", () => {
+  const rowFor = (status: string, blocking: number, ids: string): string =>
+    [
+      "**pipeline**: pipe-1",
+      "",
+      "# Summary",
+      "- Scope for this round: commits abc..def",
+      "",
+      "## Review发现以下问题",
+      "### 问题 1",
+      "- ID: CR-1-1",
+      "- 问题: 阻断项",
+      "- 等级：Blocker",
+      `- 状态：${status}`,
+      "- 证据：assertion",
+      "",
+      "## Issue Ledger",
+      "| ID | 等级 | 状态 | 证据 | Summary |",
+      "| --- | --- | --- | --- | --- |",
+      `| CR-1-1 | Blocker | ${status} | assertion | 阻断项 |`,
+      "",
+      "## 结论",
+      "- 结论：不通过",
+      "",
+      `Open blocking: ${String(blocking)}`,
+      `Open ids: ${ids}`,
+    ].join("\n");
+
+  it("a `Disputed` Blocker row + `Open blocking: 0` is contract-VALID (the template's literal shape)", () => {
+    const violations = validateCodeReviewReport({
+      content: rowFor("争议", 0, "None"),
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+    });
+    expect(violations).toEqual([]);
+  });
+
+  it("a `carry-over` Blocker row + `Open blocking: 0` is contract-VALID", () => {
+    const violations = validateCodeReviewReport({
+      content: rowFor("carry-over", 0, "None"),
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+    });
+    expect(violations).toEqual([]);
+  });
+
+  it("an `open` Blocker row with `Open blocking: 0` is still a MISMATCH", () => {
+    const violations = validateCodeReviewReport({
+      content: rowFor("待修复", 0, "None"),
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+    });
+    expect(violations.map((v) => v.code)).toContain("open_blocking_mismatch");
+    expect(violations.map((v) => v.code)).toContain("open_ids_mismatch");
+  });
+});

@@ -30,10 +30,11 @@ import { codeReviewDocFileName, docsDirsOf, reqBaseFromRequirementDoc } from "..
 
 /**
  * Fields a resume PRESERVES verbatim (the stage-continuity state). The fix
- * evidence trio (`fixInjectedOpenIds` / `reviewReportPathAtFixStart` /
- * `reviewReportHashAtFixStart`) must survive PAIRED so a fix-stage resume can
- * still judge the exit (DR-3-2). `reviewRound` is preserved WITH a rebase
- * (see {@link rebaseReviewRoundForResume}).
+ * evidence set (`fixInjectedOpenIds` / `reviewReportPathAtFixStart` /
+ * `reviewReportHashAtFixStart` / `reviewReportBodyAtFixStart`) must survive
+ * PAIRED so a fix-stage resume can still judge the exit (DR-3-2); the body is
+ * the whitelist-refusal difference baseline (238 CR-1-3). `reviewRound` is
+ * preserved WITH a rebase (see {@link rebaseReviewRoundForResume}).
  */
 export const RESUME_PRESERVED_FIELDS: readonly (keyof SessionMeta)[] = [
   "autoJob",
@@ -46,6 +47,7 @@ export const RESUME_PRESERVED_FIELDS: readonly (keyof SessionMeta)[] = [
   "fixInjectedOpenIds",
   "reviewReportPathAtFixStart",
   "reviewReportHashAtFixStart",
+  "reviewReportBodyAtFixStart",
 ];
 
 /**

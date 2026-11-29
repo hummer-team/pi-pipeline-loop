@@ -44,10 +44,6 @@ import { finalizeHumanPipelineCompletion } from "./human-completion";
 import { extractAssistantMessages, extractToolCallRecords, strictCommitMeta, expectedFromCurrent } from "./session-state";
 import { stageMigrationResetCounters } from "./stage-exit/migration-reset";
 import { applyVerifyFail } from "./verify-advance";
-import {
-  checkFixReportWriteWhitelist,
-  FIX_REPORT_EDIT_VIOLATION_MESSAGE,
-} from "./fix-report-write-guard";
 import { protectedFixReportHash } from "./verifiers/fix-report-edit-verifier";
 import { safeWriteAuditLog, safeWriteStageAudit, writeAuditLog, setAuditPipelineContext } from "../utils/auditLog";
 // 194 Phase 3 (C5): caller gate + bound atomic commits
@@ -288,11 +284,12 @@ async function gateReviewDeclaration(
   }
 
   if (round === undefined) {
-    // DR-3-9: a missing round is an identity defect, never `?? 1`. The gate
-    // only asserts when ROUND FACTS exist (a recorded round or on-disk
-    // reports): with neither, there is nothing to validate (legacy plumbing
-    // path — e.g. stage configs without the loop machinery).
-    if (siblingRoundIndices.length === 0) return undefined;
+    // DR-3-9 + 238 CR-1-1: a missing round is an identity defect, never `?? 1`
+    // and NEVER a pass-through: the refusal is UNCONDITIONAL — "no round and
+    // no on-disk reports" is exactly the state where a review declaration
+    // could previously leave the stage with zero validation and zero round
+    // facts. The review executor must produce this round's compliant report
+    // (which allocates the round) before declaring anything.
     const envelope: FeedbackEnvelope = {
       code: "round_identity_mismatch",
       expected:
@@ -868,6 +865,10 @@ export async function routeConfirmReject(
         const content = await fs.readFile(identityPath, "utf-8");
         rejectPatch.reviewReportHashAtFixStart = protectedFixReportHash(content);
         rejectPatch.reviewReportPathAtFixStart = identityPath;
+        // 238 (CR-1-3): the baseline BODY is persisted too — the whitelist
+        // refusal must name the first protected difference (a hash alone
+        // cannot be reversed into one).
+        rejectPatch.reviewReportBodyAtFixStart = content;
       } catch {
         await safeWriteAuditLog("fix_baseline_not_captured", {
           pipelineId: meta.pipelineId,

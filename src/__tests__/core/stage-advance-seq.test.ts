@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createStageAdvancer } from "../../core/stage-advancer";
 import { initAuditLog } from "../../utils/auditLog";
-import { makeTestConfig, makeTestMeta, createMockCtx } from "../helpers";
+import { makeTestConfig, makeTestMeta, createMockCtx, seedReviewPassEvidence } from "../helpers";
 import type { PipelineConfig, SessionMeta } from "../../types";
 
 let seq = 0;
@@ -151,6 +151,9 @@ describe("227 P3: refused forward targets (five classes)", () => {
 describe("227 P3: reviewConclusion early exit is unaffected", () => {
   it("review + fail declaration still routes to fix (no seq check)", async () => {
     const env = await makeEnv({ currentStage: "review", nextStage: "completed" });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(env.config, env.meta);
     const result = (await createStageAdvancer(env.config).execute(
       { reviewConclusion: "fail" },
       env.ctx as never,
@@ -163,6 +166,9 @@ describe("227 P3: reviewConclusion early exit is unaffected", () => {
     // Natural spelling `{ nextStage: "fix", reviewConclusion: "fail" }` — the
     // fail branch ignores `nextStage`, so the whitelist must not judge it.
     const env = await makeEnv({ currentStage: "review", nextStage: "completed" });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(env.config, env.meta);
     const result = (await createStageAdvancer(env.config).execute(
       { nextStage: "fix", reviewConclusion: "fail" },
       env.ctx as never,

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "bun:test";
 import { createStageAdvancer, maybeHandleConfirmGate } from "../../core/stage-advancer";
-import { seedCompletionEvidence, makeTestConfig, makeTestMeta, STAGE_LIST } from "../helpers";
+import { seedCompletionEvidence, makeTestConfig, makeTestMeta, STAGE_LIST, seedReviewPassEvidence } from "../helpers";
 import { writeFile, mkdir, rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -96,7 +96,10 @@ describe("createStageAdvancer", () => {
 
   it("clearStage when resolvedTarget is explicitly 'completed'", async () => {
     const config = makeTestConfig();
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
     const meta = makeTestMeta({ currentStage: "review" });
+    await seedReviewPassEvidence(config, meta);
     // review → completed (explicit, not null)
     config.stages["review"] = { ...config.stages["review"], nextStage: "completed" as any };
 
@@ -150,7 +153,10 @@ describe("createStageAdvancer", () => {
 
   it("nextStage param overrides default target", async () => {
     const config = makeTestConfig();
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
     const meta = makeTestMeta({ currentStage: "review" });
+    await seedReviewPassEvidence(config, meta);
     // 227 Phase 3: the ONLY legal target is the configured nextStage.
     config.stages["review"] = { ...config.stages["review"], nextStage: "fix" };
 
@@ -860,7 +866,10 @@ describe("Phase 1 (163): reviewConclusion declaration auto-route", () => {
     await initAuditLog(makeTestConfig({ projectRoot: stageTmp }));
 
     const config = makeReviewConfig(stageTmp);
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
     const meta = makeTestMeta({ currentStage: "review", confirmRejections: 0 });
+    await seedReviewPassEvidence(config, meta);
     const ctx = createCtxWithFullUI(meta);
 
     const tool = createStageAdvancer(config);
@@ -897,7 +906,10 @@ describe("Phase 1 (163): reviewConclusion declaration auto-route", () => {
 
     const config = makeReviewConfig(stageTmp);
     // review stage has verify.require=false, so it advances normally
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
     const meta = makeTestMeta({ currentStage: "review" });
+    await seedReviewPassEvidence(config, meta);
     const ctx = createCtxWithFullUI(meta);
 
     const tool = createStageAdvancer(config);
@@ -961,6 +973,9 @@ describe("Phase 1 (163): reviewConclusion declaration auto-route", () => {
     };
     // Even with high confirmRejections, reviewConclusion fail does NOT count → no overflow
     const meta = makeTestMeta({ currentStage: "review", confirmRejections: 5 });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
     const ctx = createCtxWithFullUI(meta, "Continue");
 
     const tool = createStageAdvancer(config);
@@ -987,6 +1002,9 @@ describe("Phase 1 (163): reviewConclusion declaration auto-route", () => {
     };
     // High confirmRejections, but reviewConclusion fail doesn't count → no terminate
     const meta = makeTestMeta({ currentStage: "review", confirmRejections: 5 });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
     const ctx = createCtxWithFullUI(meta);
 
     const tool = createStageAdvancer(config);
@@ -1037,6 +1055,9 @@ describe("168 Phase 0: stage_advance tool resets verifyAttempts", () => {
     const config = makeTestConfig({ projectRoot: stageTmp });
     await initAuditLog(config);
     const meta = makeTestMeta({ currentStage: "review", verifyAttempts: 3 });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
     config.stages["review"] = { ...config.stages["review"], nextStage: "completed" };
 
     const ctx = createCtx(meta);
@@ -1105,6 +1126,9 @@ describe("Phase 0 (169) P1: visitOrder + pipeline_completed audit sequence", () 
       stageVisitOrder: ["clarify", "plan", "design-review", "develop", "review"],
       loopCycleCount: 0,
     });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
 
     const ctx = createCtx(meta);
     const tool = createStageAdvancer(config);
@@ -1233,6 +1257,9 @@ describe("Reaudit: routeConfirmReject wake suppression + C2 clear + maxLoopCycle
     const stageTmp = join(tmpdir(), "pi-reaudit-wake-suppress-" + Date.now());
     const config = await setupRejectSpawnTest(stageTmp);
     const meta = makeTestMeta({ currentStage: "review", confirmRejections: 0 });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
 
     const sentMessages: Array<{ msg: string; opts?: Record<string, unknown> }> = [];
     const ctx = {
@@ -1274,6 +1301,9 @@ describe("Reaudit: routeConfirmReject wake suppression + C2 clear + maxLoopCycle
     const stageTmp = join(tmpdir(), "pi-reaudit-c2-clear-" + Date.now());
     const config = await setupRejectSpawnTest(stageTmp);
     const meta = makeTestMeta({ currentStage: "review", confirmRejections: 0 });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
 
     const ctx = {
       session: {
@@ -1304,6 +1334,9 @@ describe("Reaudit: routeConfirmReject wake suppression + C2 clear + maxLoopCycle
     const config = makeTestConfig({ projectRoot: stageTmp });
     config.stages["review"] = { ...config.stages["review"], nextStage: "completed" as PipelineStage | null };
     const meta = makeTestMeta({ currentStage: "review", confirmRejections: 0 });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
 
     const ctx = {
       session: {
@@ -1341,6 +1374,9 @@ describe("Reaudit: routeConfirmReject wake suppression + C2 clear + maxLoopCycle
       stageVisitOrder: ["clarify", "plan", "develop", "review", "fix", "review"],
       loopCycleCount: 1,
     });
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
 
     const ctx = {
       session: {

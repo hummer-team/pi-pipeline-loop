@@ -128,50 +128,64 @@ export async function checkFixExitEvidence(
     });
   } else if (injected !== undefined) {
     // Every injected id must be restated with a legal three-value disposition.
-    const reportPath = meta.reviewReportPathAtFixStart
-      ?? `${docsDirsOf(config).reviewDir.replace(/\/+$/, "")}/${codeReviewDocFileName(reqBaseFromRequirementDoc(meta.requirementDoc ?? ""), meta.reviewRound?.index ?? 1)}`;
-    const abs = reportPath.startsWith("/") ? reportPath : `${config.projectRoot}/${reportPath}`;
-    let content: string | null = null;
-    try {
-      content = await fs.readFile(abs, "utf-8");
-    } catch {
-      content = null;
-    }
-    if (content === null) {
+    // 238 (CR-1-5): the round identity is REQUIRED here — `?? 1` would read a
+    // FOREIGN round's report (DR-3-9 forbids the mechanical completion). No
+    // recorded round ⇒ the dispositions cannot be resolved at all ⇒ the
+    // REVIEW-owned `fix_injected_ids_missing` feedback (never a guess).
+    const round = meta.reviewRound?.index;
+    if (round === undefined) {
       push(
         "fix_injected_ids_missing",
-        `the round report carrying the injected dispositions is unreadable (${reportPath})`,
+        "no review round is recorded for this visit (meta.reviewRound is absent) — the round report carrying the injected dispositions cannot be resolved without guessing the round",
         "review",
-        `restore the round report at ${reportPath}, then exit fix again`,
+        "re-enter review so the round is allocated and its report ledger carries the dispositions, then route to fix again",
       );
     } else {
-      const ledger = parseLedgerStrict(content, meta.reviewRound?.index ?? 1);
-      const byId = new Map<string, StrictLedgerRecord>(ledger.records.filter((r) => r.id !== undefined).map((r) => [r.id as string, r]));
-      for (const id of injected) {
-        const record = byId.get(id);
-        if (record === undefined) {
-          push(
-            "fix_disposition_missing",
-            `injected id "${id}" is not restated in the round report ledger with its current disposition`,
-            "fix",
-            `add a ledger row for "${id}" with a legal disposition (fixed / Accepted risk / Disputed) and evidence`,
-          );
-          continue;
-        }
-        const normalized = record.status === undefined ? undefined : normalizeIssueStatus(String(record.status));
-        if (normalized !== "fixed" && normalized !== "accepted-risk" && normalized !== "disputed") {
-          push(
-            "fix_disposition_invalid",
-            `injected id "${id}" still carries a non-disposition status ("${record.status ?? "open"}") — the blocking debt was not resolved`,
-            "fix",
-            `resolve "${id}" (fix it and mark 已修复/fixed with evidence), declare it Accepted risk, or Dispute it — disputes MUST be escalated to the owner`,
-          );
-        } else if (normalized === "disputed") {
-          await safeWriteAuditLog("fix_disputed_escalation_required", {
-            pipelineId: meta.pipelineId,
-            stage: "fix",
-            injectedId: id,
-          }, "warn");
+      const reportPath = meta.reviewReportPathAtFixStart
+        ?? `${docsDirsOf(config).reviewDir.replace(/\/+$/, "")}/${codeReviewDocFileName(reqBaseFromRequirementDoc(meta.requirementDoc ?? ""), round)}`;
+      const abs = reportPath.startsWith("/") ? reportPath : `${config.projectRoot}/${reportPath}`;
+      let content: string | null = null;
+      try {
+        content = await fs.readFile(abs, "utf-8");
+      } catch {
+        content = null;
+      }
+      if (content === null) {
+        push(
+          "fix_injected_ids_missing",
+          `the round report carrying the injected dispositions is unreadable (${reportPath})`,
+          "review",
+          `restore the round report at ${reportPath}, then exit fix again`,
+        );
+      } else {
+        const ledger = parseLedgerStrict(content, round);
+        const byId = new Map<string, StrictLedgerRecord>(ledger.records.filter((r) => r.id !== undefined).map((r) => [r.id as string, r]));
+        for (const id of injected) {
+          const record = byId.get(id);
+          if (record === undefined) {
+            push(
+              "fix_disposition_missing",
+              `injected id "${id}" is not restated in the round report ledger with its current disposition`,
+              "fix",
+              `add a ledger row for "${id}" with a legal disposition (fixed / Accepted risk / Disputed) and evidence`,
+            );
+            continue;
+          }
+          const normalized = record.status === undefined ? undefined : normalizeIssueStatus(String(record.status));
+          if (normalized !== "fixed" && normalized !== "accepted-risk" && normalized !== "disputed") {
+            push(
+              "fix_disposition_invalid",
+              `injected id "${id}" still carries a non-disposition status ("${record.status ?? "open"}") — the blocking debt was not resolved`,
+              "fix",
+              `resolve "${id}" (fix it and mark 已修复/fixed with evidence), declare it Accepted risk, or Dispute it — disputes MUST be escalated to the owner`,
+            );
+          } else if (normalized === "disputed") {
+            await safeWriteAuditLog("fix_disputed_escalation_required", {
+              pipelineId: meta.pipelineId,
+              stage: "fix",
+              injectedId: id,
+            }, "warn");
+          }
         }
       }
     }

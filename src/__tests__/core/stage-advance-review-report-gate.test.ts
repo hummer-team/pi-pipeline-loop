@@ -215,6 +215,23 @@ describe("238 Phase 2: stage_advance review-report gate", () => {
     expect(meta.currentStage).toBe("review"); // nothing routed
   });
 
+  it("reviewRound missing AND no reports on disk ⇒ STILL refused (CR-1-1: no zero-report bypass)", async () => {
+    await initAuditLog(config);
+    const meta = reviewMeta(); // NO reviewRound, docs/review EMPTY
+    const ctx = createCtx(meta);
+    const tool = createStageAdvancer(config);
+
+    const result = (await tool.execute({ reviewConclusion: "fail" }, ctx as any)) as Record<string, unknown>;
+
+    expect(result.success).toBe(false);
+    expect(result.reviewReportInvalid).toBe(true);
+    expect(String(result.message)).toContain("no review round is recorded");
+    expect(meta.currentStage).toBe("review"); // nothing routed — no silent advance to fix
+    const lines = await auditLines(meta.pipelineId);
+    expect(lines.some((l) => l.includes("review_report_gate_blocked") && l.includes("round_identity_mismatch"))).toBe(true);
+    expect(lines.some((l) => l.includes("feedback_emitted"))).toBe(true);
+  });
+
   it("a contract-compliant report takes the ORIGINAL path", async () => {
     config.stages["review"] = { ...config.stages["review"], nextStage: "completed" as PipelineStage | null };
     let meta = reviewMeta();

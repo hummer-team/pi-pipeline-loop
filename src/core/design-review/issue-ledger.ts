@@ -402,12 +402,36 @@ export function computeOpenSet(records: readonly DesignReviewIssueRecord[]): Des
 }
 
 /**
- * 238 (W5/DR-1-2): the BLOCKING subset of the open set — only records whose
- * severity is Blocker/High. The freeze decision reads THIS view; the full
- * open set (`computeOpenSet`) keeps its complete-debt semantics untouched.
+ * 238 (CR-1-6/CR-1-8): the code-review contract OPEN predicate — the SINGLE
+ * source for the review/fix loop's debt view (the report-contract gate data
+ * AND the no-progress ledger accounting). Only `open` (and an UNKNOWN status,
+ * fail-closed) stays in the open set:
+ * - `fixed` / `accepted-risk` / `carry-over` leave it — the shipped template
+ *   and contract §6 count rows whose `Status` is `open`;
+ * - the §5.1 `disputed` disposition is NOT open debt: a dispute is escalated
+ *   to the owner, never silently blocking.
+ * (The design-review loop keeps `computeOpenSet`'s legacy full-debt
+ * semantics — carry-over stays open there, CO-1.)
  */
-export function computeBlockingOpenSet(records: readonly DesignReviewIssueRecord[]): DesignReviewIssueRecord[] {
-  return computeOpenSet(records).filter((r) => isBlockingSeverity(r.severity));
+export function isCodeReviewOpenStatus(status: NormalizedIssueStatus | undefined): boolean {
+  return status === undefined || status === "open";
+}
+
+/** Minimal record shape the code-review blocking view needs. */
+export interface OpenSetRecordLike {
+  status?: NormalizedIssueStatus;
+  severity?: IssueSeverity;
+}
+
+/**
+ * 238 (W5/DR-1-2 + CR-1-8): the BLOCKING subset of the code-review open set —
+ * only records whose severity is Blocker/High AND whose status keeps them
+ * open (via {@link isCodeReviewOpenStatus}, the single predicate source).
+ * The freeze decision reads THIS view; the design-review loop's full open
+ * set (`computeOpenSet`) keeps its complete-debt semantics untouched.
+ */
+export function computeBlockingOpenSet<T extends OpenSetRecordLike>(records: readonly T[]): T[] {
+  return records.filter((r) => isBlockingSeverity(r.severity) && isCodeReviewOpenStatus(r.status));
 }
 
 /** Evaluation outcome of the cross-round no-progress check (F4). */

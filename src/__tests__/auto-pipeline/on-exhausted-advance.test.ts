@@ -174,23 +174,36 @@ describe("229 Phase 5: target resolution (B3 / 问题 19)", () => {
 
   it("a topology loop-back fails closed (exhaustion_target_loops_back)", () => {
     const j = job();
-    // reviewFix MUST NOT loop back into review.
-    // 238 (W6/I7): the shipped `fix.nextStage === "review"` topology no
-    // longer fail-closes the exit — the canonical exit falls through to the
-    // ENTRY stage's configured successor when it is a legal loop exit (here
-    // the makeTestConfig default `review → awaiting_human`); a genuinely
-    // loop-back-shaped exit can no longer be PRODUCED by canonicalLoopExit.
+    // reviewFix MUST NOT loop back into review. 238 (W6/I7 + CR-1-7): the
+    // canonical exit follows the ENTRY stage's configured successor first
+    // (the legal-exit compat branch covers old `fix.nextStage` topologies),
+    // and a genuinely loop-back-shaped topology FAILS CLOSED again.
     const loopBack = makeTestConfig({
       stages: {
         ...productConfig.stages,
-        fix: { nextStage: "review" } as never,
+        review: { nextStage: "review" } as never,
       },
     });
     const t = resolveExhaustionTarget({ loop: "reviewFix", token: "nextStage", config: loopBack, job: j });
-    expect(t.ok).toBe(true);
-    // The fixture's review.nextStage = "fix" (itself not a loop exit) — the
-    // canonical exit falls through to `completed`.
-    if (t.ok) expect(t.target).toBe("completed");
+    expect(t.ok).toBe(false);
+    // 238 (CR-1-7): the guard is REACHABLE again via a CONSTRUCTIBLE
+    // misconfiguration — the entry successor pointing straight back at the
+    // entry stage (`review.nextStage === "review"`, a self-loop) fail-closes
+    // the exhaustion advance instead of silently exiting.
+    if (!t.ok) expect(t.code).toBe("exhaustion_target_loops_back");
+    // The entry-successor precedence (W6/CR-1-7): a legal entry successor
+    // WINS over the legacy fix.nextStage compat branch — the loop EXIT
+    // follows the entry stage's own configured successor (one more human
+    // intervention, never one fewer).
+    const entrySucceeds = makeTestConfig({
+      stages: {
+        ...productConfig.stages,
+        review: { nextStage: "awaiting_human" } as never,
+        fix: { nextStage: "completed" } as never,
+      },
+    });
+    expect(canonicalLoopExit(entrySucceeds, "reviewFix")).toBe("awaiting_human");
+    expect(resolveExhaustionTarget({ loop: "reviewFix", token: "nextStage", config: entrySucceeds, job: j })).toEqual({ ok: true, target: "awaiting_human" });
   });
 
   it("awaiting_human token resolves the parking stage (always ok)", () => {

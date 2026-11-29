@@ -415,6 +415,9 @@ describe("exhaustion exit E2E: two-round same-id review freeze", () => {
       session: env.ctx.session,
       reportPath: writeReport(1, ["CR-2-1", "CR-2-2"]),
       round: 1,
+      // 238 CR-1-4: the verdict is REQUIRED (DR-3-6) — the legacy omitted
+      // form is gone.
+      verdict: "fail",
     });
     expect(round1).toMatchObject({ verdict: "progress", frozen: false });
     expect(env.meta().reviewLedger?.openIds).toEqual(["CR-2-1", "CR-2-2"]);
@@ -425,6 +428,7 @@ describe("exhaustion exit E2E: two-round same-id review freeze", () => {
       session: env.ctx.session,
       reportPath: writeReport(2, ["CR-2-1", "CR-2-2"]),
       round: 2,
+      verdict: "fail",
     });
 
     expect(round2).toMatchObject({ verdict: "exhausted", frozen: true });

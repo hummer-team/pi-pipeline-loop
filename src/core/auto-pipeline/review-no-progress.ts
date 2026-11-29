@@ -21,7 +21,7 @@
 
 import * as fs from "node:fs";
 import type { DesignReviewIssueRecord, IssueSeverity, IssueStatus, SessionMeta, PipelineConfig } from "../../types";
-import { evaluateNoProgress, isBlockingSeverity, type NoProgressEvaluation } from "../design-review/issue-ledger";
+import { evaluateNoProgress, computeBlockingOpenSet, isCodeReviewOpenStatus, type NoProgressEvaluation } from "../design-review/issue-ledger";
 import { parseLedgerStrict, hasIssueLedgerSection, type StrictLedgerRecord } from "../code-review/report-contract";
 import { emitFeedback } from "../feedback/envelope";
 import type { ReviewFixProgressLedger } from "../../types";
@@ -267,12 +267,14 @@ export async function noteReviewRoundOutcome(input: {
   reportPath: string;
   round: number;
   /**
-   * The round's parsed verdict (DR-3-6): `pass` never freezes; `fail`
-   * evaluates the blocking debt. PRODUCTION callers MUST resolve and pass it
-   * (via `resolveReviewVerdict`); omitted ⇒ the legacy fail-path evaluation
-   * (kept for legacy replays/tests that predate the verdict plumbing).
+   * The round's parsed verdict (DR-3-6, REQUIRED): `pass` never freezes; `fail`
+   * evaluates the blocking debt. PRODUCTION callers resolve and pass it (via
+   * `resolveReviewVerdict`) — an omitted verdict used to fall back to the
+   * legacy fail-path silently, which would let a future caller lose the I3
+   * (PASS never freezes) guarantee (238 CR-1-4), so the parameter is now
+   * mandatory.
    */
-  verdict?: "pass" | "fail";
+  verdict: "pass" | "fail";
 }): Promise<ReviewRoundOutcome> {
   const { config, meta, session } = input;
 
@@ -321,11 +323,12 @@ export async function noteReviewRoundOutcome(input: {
         text: r.text,
       }));
 
-  // The two ledger views (238/DR-1-2): openIds FULL, blockingOpenIds derived
-  // (strict-ledger rounds only — see above).
+  // The two ledger views (238/DR-1-2 + CR-1-8): openIds FULL, blockingOpenIds
+  // derived from the SINGLE predicate source (`computeBlockingOpenSet` in
+  // issue-ledger — strict-ledger rounds only, see above).
   const openIds = openIdSet(records);
   const blockingOpenIds = useStrictSource
-    ? openIdSet(records.filter((r) => isBlockingSeverity(r.severity)))
+    ? openIdSet(computeBlockingOpenSet(records))
     : undefined;
   const open = openRecords(records);
   const counts: Partial<Record<IssueSeverity, number>> = {};
@@ -415,9 +418,9 @@ export async function noteReviewRoundOutcome(input: {
   return { verdict: evaluation.verdict, streak: evaluation.streak, frozen: false };
 }
 
-/** Debt view helper: records whose status keeps them in the open set. */
+/** Debt view helper: records whose status keeps them in the open set (the SINGLE predicate source, 238 CR-1-6/CR-1-8). */
 function openRecords(records: readonly StrictLedgerRecord[]): StrictLedgerRecord[] {
-  return records.filter((r) => r.status === undefined || (r.status !== "fixed" && r.status !== "accepted-risk" && r.status !== "carry-over"));
+  return records.filter((r) => isCodeReviewOpenStatus(r.status));
 }
 
 /** Declared ids of a record view (rows without an id cannot be tracked). */

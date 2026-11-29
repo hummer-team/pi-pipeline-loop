@@ -23,6 +23,7 @@ import {
   createMockCtx,
   auditLogFileFor,
   makeRealisticManagerRegistry,
+  seedReviewPassEvidence,
 } from "../helpers";
 import { initAuditLog } from "../../utils/auditLog";
 import type { PipelineConfig, PipelineStage, SessionMeta } from "../../types";
@@ -106,6 +107,9 @@ describe("issue 7 — reviewPendingFail ownership & invalidation", () => {
   it("fail declared while live, then pass re-declared in the SAME visit → no routing debt", async () => {
     const { projectRoot, config, meta, session } = makeFixture("review");
     await initAuditLog(config);
+    // 238 (CR-1-1): a review declaration carries round facts — seed the
+    // same-visit round + its contract-compliant report.
+    await seedReviewPassEvidence(config, meta);
 
     const MANAGER_KEY = Symbol.for("pi-subagents:manager");
     (globalThis as Record<symbol, unknown>)[MANAGER_KEY] = makeRealisticManagerRegistry({ "debt-agent-1": "running" });

@@ -38,9 +38,10 @@ export interface FixReportEditVerdict {
 
 /**
  * Byte-compare the PROTECTED bodies. `baseline` is the review report content
- * as it was BEFORE the fix dispatch (`reviewReportHashAtFixStart` holds its
- * protected hash — both callers derive it with {@link protectedFixReportHash});
- * `current` is the report as it stands at the fix exit.
+ * as it was BEFORE the fix dispatch (238 CR-1-3: the captured baseline BODY
+ * `meta.reviewReportBodyAtFixStart`; the hash form is the legacy fallback);
+ * `current` is the report as it stands at the fix exit. The violation NAMES
+ * the first protected difference (plan Phase 4 task 5: "violations 携带差异").
  */
 export function verifyFixReportEdits(input: {
   baseline: string;
@@ -52,7 +53,7 @@ export function verifyFixReportEdits(input: {
   return {
     ok: false,
     violations: [
-      "fix_report_edit_violation — the review report's protected body changed: only the status and evidence lines may be edited by the fix stage (fix-report-edit-verifier)",
+      `fix_report_edit_violation — the review report's protected body changed: only the status and evidence lines may be edited by the fix stage (fix-report-edit-verifier); first difference: ${describeFirstProtectedDifference(input.baseline, input.current)}`,
     ],
   };
 }
