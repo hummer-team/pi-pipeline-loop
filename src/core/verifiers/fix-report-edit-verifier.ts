@@ -22,6 +22,8 @@
  * The comparison strips the editable surface from BOTH texts with the SAME
  * function and compares the remainder byte-for-byte (hash of the stripped
  * body), so any protected edit is refused (`fix_report_edit_violation`).
+ * Both texts are CRLF-normalized per line inside the cell-level strip
+ * (238 CR-3-1), so a CRLF report verifies byte-identically to its LF form.
  */
 
 import { createHash } from "node:crypto";
@@ -69,13 +71,29 @@ function replaceEditableCells(line: string, columns: LedgerColumns): string {
  * byte-verbatim. Column detection reuses the strict parser's
  * `detectLedgerColumns`, so the whitelist and the disposition reader agree on
  * which columns are editable.
+ *
+ * 238 (CR-3-1): every line is CRLF-normalized (a single trailing `\r`
+ * stripped) BEFORE any matching in this path. `TABLE_ROW_RAW_RE`'s
+ * `[ \t]*` tail does not tolerate a trailing `\r`, while the strict parser
+ * trims each line before its own row match (`report-contract.ts`
+ * `parseLedgerStrict`) — without the normalization a CRLF report parsed fine
+ * (the debt authority read its ledger) yet every table row here fell through
+ * to verbatim protection, so the ONE legal edit (a `状态`/`证据` cell) was
+ * refused (`fix_report_edit_violation`) while leaving the ledger untouched
+ * was blocked (`fix_disposition_invalid`) — the CR-2-1 mutual-exclusion
+ * deadlock resurrected on that shape. Normalizing per line makes a CRLF
+ * report's stripped body byte-identical to its LF form for whitelist and
+ * disposition purposes; LF content is untouched (the replace is a no-op).
  */
 export function stripEditableLedgerCells(content: string): string {
   const out: string[] = [];
   let inLedger = false;
   let ledgerLevel = 0;
   let columns: LedgerColumns | null = null;
-  for (const line of content.split("\n")) {
+  for (const raw of content.split("\n")) {
+    // CR-3-1: strip the `\r` of a CRLF line ending before row matching and
+    // column detection (see the JSDoc). LF lines pass through unchanged.
+    const line = raw.replace(/\r$/, "");
     if (inLedger) {
       // Close the section at a same-or-higher-level heading (the same
       // boundary semantics `extractReportSections` uses for the strict parse).

@@ -18,6 +18,13 @@
  *   (`fix_report_edit_violation` / `fix_baseline_path_unresolved` /
  *   `fix_disposition_missing` / `fix_disposition_invalid`) are blocking;
  *   `fix_commit_unproven` / `fix_no_op_invalid` are not.
+ *
+ * 238 CR-3-1: CRLF line endings must NOT change any of the above — every
+ * line is normalized (a single trailing `\r` stripped) before the cell-level
+ * matching, so a CRLF report's stripped body is byte-identical to its LF
+ * form. Paired proof below: the four-state fix-exit matrix (disposed ⇒ no
+ * blocking violation, undisposed ⇒ `fix_disposition_invalid`) and the
+ * illegal-edit battery give IDENTICAL results for both line-ending shapes.
  */
 
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
@@ -27,6 +34,7 @@ import { tmpdir } from "node:os";
 import {
   protectedFixReportHash,
   verifyFixReportEdits,
+  verifyFixReportEditsAgainstHash,
 } from "../../core/verifiers/fix-report-edit-verifier";
 import { parseLedgerStrict } from "../../core/code-review/report-contract";
 import { checkFixExitEvidence } from "../../core/fix-exit-evidence";
@@ -292,5 +300,115 @@ describe("238 CR-2-1 ruling 2: BLOCKING attribution of the fix-exit codes", () =
     fs.writeFileSync(summary, "# fix summary\n**no-op**: ok\n", "utf-8");
     const noOp = await violationsFor(meta);
     expect(noOp.find((v) => v.code === "fix_no_op_invalid")!.blocking).toBe(false);
+  });
+});
+
+describe("238 CR-3-1: CRLF reports get the SAME cell-level whitelist as LF", () => {
+  const toCrlf = (s: string): string => s.split("\n").join("\r\n");
+  const LF_REPORT = ledgerReport();
+  const CRLF_REPORT = toCrlf(LF_REPORT);
+  const LEGAL_FLIP_LF = LF_REPORT.replace(ROW_1, ROW_1.replace("| 待修复 |", "| 已修复 |"));
+
+  let ROOT: string;
+  let config: PipelineConfig;
+
+  beforeEach(() => {
+    ROOT = fs.mkdtempSync(path.join(tmpdir(), "fix-cell-crlf-"));
+    config = makeTestConfig({ projectRoot: ROOT });
+  });
+
+  afterEach(() => {
+    fs.rmSync(ROOT, { recursive: true, force: true });
+  });
+
+  /**
+   * Write `currentBody` to the round report and drive `checkFixExitEvidence`
+   * with the PRE-FIX `baselineBody` captured in meta (the modern protocol —
+   * the body is captured BEFORE the fix edits). Returns the BLOCKING codes.
+   */
+  async function blockingFor(baselineBody: string, currentBody: string): Promise<string[]> {
+    const reviewDir = path.join(ROOT, "docs", "review");
+    fs.mkdirSync(reviewDir, { recursive: true });
+    const report = path.join(reviewDir, "Code_Review_238_Bug_Develop_Commit_1.md");
+    fs.writeFileSync(report, currentBody, "utf-8");
+    const meta = makeTestMeta({
+      currentStage: "fix",
+      stageStartTime: 1_760_000_000_000,
+      pipelineId: "pipe-cells",
+      requirementDoc: "docs/design/238_Bug.md",
+      reviewRound: { index: 1, stageStartTime: 1_760_000_000_000, enteredAt: 1_760_000_000_000, pipelineId: "pipe-cells" },
+      reviewReportBodyAtFixStart: baselineBody,
+      reviewReportHashAtFixStart: protectedFixReportHash(baselineBody),
+      reviewReportPathAtFixStart: report,
+      fixInjectedOpenIds: ["CR-1-1"],
+      summaries: {},
+    });
+    const violations = await checkFixExitEvidence(config, meta, {
+      execFn: async () => {
+        throw new Error("no shell");
+      },
+    });
+    return violations.filter((v) => v.blocking).map((v) => v.code);
+  }
+
+  it("a legal 状态 cell flip in a CRLF report is accepted (ok: true, no fix_report_edit_violation)", () => {
+    const verdict = verifyFixReportEdits({ baseline: CRLF_REPORT, current: toCrlf(LEGAL_FLIP_LF) });
+    expect(verdict.ok).toBe(true);
+    expect(verdict.violations).toEqual([]);
+  });
+
+  it("a CRLF report's protected-body hash is byte-identical to its LF form (hash-baseline round-trip too)", () => {
+    expect(protectedFixReportHash(CRLF_REPORT)).toBe(protectedFixReportHash(LF_REPORT));
+    const verdict = verifyFixReportEditsAgainstHash({
+      baselineHash: protectedFixReportHash(CRLF_REPORT),
+      current: toCrlf(LEGAL_FLIP_LF),
+    });
+    expect(verdict.ok).toBe(true);
+  });
+
+  it("an illegal 等级 (severity) cell edit in a CRLF report is still refused and named", () => {
+    const current = toCrlf(LF_REPORT.replace(ROW_1, ROW_1.replace("| Blocker |", "| Medium |")));
+    const verdict = verifyFixReportEdits({ baseline: CRLF_REPORT, current });
+    expect(verdict.ok).toBe(false);
+    const violation = verdict.violations.join(" ");
+    expect(violation).toContain("fix_report_edit_violation");
+    expect(violation).toContain("Medium");
+  });
+
+  it("every other protected surface is still write-protected in the CRLF shape", () => {
+    const row3 = "| CR-1-3 | Low | 待修复 | n/a | 低危项 |";
+    const illegal: Array<[string, string]> = [
+      ["the ID cell", LF_REPORT.replace(ROW_1, ROW_1.replace("| CR-1-1 |", "| CR-1-9 |"))],
+      ["the Summary cell", LF_REPORT.replace(ROW_1, ROW_1.replace("| 实现不全 |", "| rewritten |"))],
+      ["the header row", LF_REPORT.replace("| ID | 等级 | 状态 | 证据 | Summary |", "| ID | 等级 | 状态 | Evidence | Summary |")],
+      ["the separator row", LF_REPORT.replace("| --- | --- | --- | --- | --- |", "| :--- | --- | --- | --- | --- |")],
+      ["an ADDED data row", LF_REPORT.replace(row3, `${row3}\n| CR-1-4 | Low | 待修复 | n/a | 新行 |`)],
+      ["a DELETED data row", LF_REPORT.replace(`${row3}\n`, "")],
+      ["the `Open blocking:` gate-data line", LF_REPORT.replace("Open blocking: 3", "Open blocking: 0")],
+      ["the `Open ids:` gate-data line", LF_REPORT.replace("Open ids: CR-1-1,CR-1-2,CR-1-3", "Open ids: None")],
+      ["an Issues-block `- 状态：` line (non-ledger)", LF_REPORT.replace("- 状态：待修复\n- 证据：bun test src/x.test.ts 失败", "- 状态：已修复\n- 证据：bun test src/x.test.ts 失败")],
+      ["the whole `## Issue Ledger` section deleted", LF_REPORT.replace(/## Issue Ledger[\s\S]*?(?=## 结论)/, "")],
+    ];
+    for (const [name, current] of illegal) {
+      const verdict = verifyFixReportEdits({ baseline: CRLF_REPORT, current: toCrlf(current) });
+      if (verdict.ok) throw new Error(`CR-3-1 CRLF regression: ${name} was NOT refused`);
+      expect(verdict.violations.join(" ")).toContain("fix_report_edit_violation");
+    }
+  });
+
+  it("the four-state fix-exit matrix: CRLF now matches LF exactly", async () => {
+    await initAuditLog(config);
+    // disposed (the ONE legal edit — a 状态 cell flip): no blocking violation
+    const lfDisposed = await blockingFor(LF_REPORT, LEGAL_FLIP_LF);
+    const crlfDisposed = await blockingFor(CRLF_REPORT, toCrlf(LEGAL_FLIP_LF));
+    expect(lfDisposed).toEqual([]);
+    expect(crlfDisposed).toEqual(lfDisposed);
+
+    // undisposed: exactly the disposition debt, never an edit violation
+    const lfUndisposed = await blockingFor(LF_REPORT, LF_REPORT);
+    const crlfUndisposed = await blockingFor(CRLF_REPORT, CRLF_REPORT);
+    expect(lfUndisposed).toEqual(["fix_disposition_invalid"]);
+    expect(crlfUndisposed).toEqual(lfUndisposed);
+    expect(crlfUndisposed).not.toContain("fix_report_edit_violation");
   });
 });
