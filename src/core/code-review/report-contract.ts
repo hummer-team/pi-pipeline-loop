@@ -121,7 +121,13 @@ const LEDGER_HEADER_ALIASES: Readonly<Record<"id" | "severity" | "status" | "evi
 /** A legal code-review issue id: `CR-<round>-<n>` (verbatim, no regeneration). */
 const CODE_REVIEW_ID_RE = /^CR-\d+-\d+$/;
 
-interface LedgerColumns {
+/**
+ * Detected column indexes of the `## Issue Ledger` table (index into the
+ * `|`-split cells of a row). Exported for the fix-stage write whitelist
+ * (238 CR-2-1: the editable surface is defined per COLUMN, so the whitelist
+ * must reuse the SAME column detection as the strict parser).
+ */
+export interface LedgerColumns {
   id?: number;
   severity?: number;
   status?: number;
@@ -129,7 +135,8 @@ interface LedgerColumns {
   summary?: number;
 }
 
-function detectLedgerColumns(cells: readonly string[]): LedgerColumns | null {
+/** Detect the ledger header columns from a row's cells; `null` = not a ledger header. */
+export function detectLedgerColumns(cells: readonly string[]): LedgerColumns | null {
   const columns: LedgerColumns = {};
   for (let i = 0; i < cells.length; i += 1) {
     const name = (cells[i] ?? "").replace(/[`*_]/g, "").trim().toLowerCase();
@@ -293,10 +300,9 @@ export function parseLedgerStrict(
   // 238 (CR-1-2): the ledger is the ONLY debt authority (plan Phase 1 V7) —
   // when the section EXISTS it must cover every issue the Issues section
   // declares, otherwise an empty table silently zeroes the blocking debt and
-  // the round eats a false "no debt" fact.
-  if (ledger) {
-    violations.push(...ledgerCoverageViolations(content, round, records, true));
-  }
+  // the round eats a false "no debt" fact. (`ledger` is non-null here: the
+  // absent-section case already returned above.)
+  violations.push(...ledgerCoverageViolations(content, round, records, true));
   return { records, violations };
 }
 
@@ -390,12 +396,22 @@ function ledgerCoverageViolations(
   return violations;
 }
 
-/** Extracts `Open blocking: <n>` / `Open ids: <ids|None>` gate-data lines (verbatim). */export interface GateDataLines {
+/**
+ * Extracts `Open blocking: <n>` / `Open ids: <ids|None>` gate-data lines
+ * (verbatim). 238 (CR-2-3): the JSDoc stays on its OWN line — never fused
+ * with the declaration.
+ */
+export interface GateDataLines {
   openBlocking?: { declared: number; raw: string };
   openIds?: { ids: string[]; none: boolean; raw: string };
 }
 
-function extractGateDataLines(content: string): GateDataLines {
+/**
+ * Extract the report's DECLARED gate-data lines (raw strings, first occurrence
+ * wins). Exported for the review-declaration gate's V7 archive record
+ * (238 CR-2-2: the declared values are logged next to the ledger-derived ones).
+ */
+export function extractGateDataLines(content: string): GateDataLines {
   const out: GateDataLines = {};
   for (const line of content.split("\n")) {
     const blocking = /^\s*\*{0,2}Open blocking\*{0,2}\s*[:：]\s*(.+?)\s*$/i.exec(line);
@@ -469,6 +485,49 @@ export interface ValidateCodeReviewReportInput {
   injectedOpenIds: readonly string[];
   /** Round indices found on disk (`Code_Review_*_{N}.md` siblings), when scanned. */
   siblingRoundIndices?: readonly number[];
+  /**
+   * 238 (CR-2-2): whether the V7 gate-data comparison runs AT ALL — REQUIRED
+   * (no `?`), so every call site must decide explicitly and a new call site
+   * cannot silently re-validate a round that already left review.
+   *
+   * - `"check"` — evaluate V7 (ledger-derived `Open blocking` / `Open ids`
+   *   vs the report's trailing gate-data lines). The ONLY `"check"` call site
+   *   is the review-declaration gate (plan Phase 2 task 1), which archives the
+   *   result (`review_gate_data_verified` / `review_gate_data_mismatch`).
+   * - `"skip"` — suppress ONLY `open_blocking_mismatch` / `open_ids_mismatch`;
+   *   every other violation code still fires. Used by the settle path and any
+   *   consumer that runs after review closed, so a fixer's LEGAL ledger-cell
+   *   edit cannot stale-lock a report against its own gate data (the
+   *   gate-data lines are write-protected in the fix stage).
+   */
+  gateData: "check" | "skip";
+}
+
+/** The gate data DERIVED from strict ledger records (V7's expected values). */
+export interface DerivedGateData {
+  /** Blocker/High rows whose status is open (or unknown — fail-closed). */
+  openBlocking: number;
+  /** The debt ids (open or unknown status). */
+  openIds: string[];
+}
+
+function deriveGateDataFromRecords(records: readonly StrictLedgerRecord[]): DerivedGateData {
+  const openIds = records
+    .filter((r) => r.status === undefined || isDebtStatus(r.status))
+    .map((r) => r.id)
+    .filter((id): id is string => id !== undefined);
+  const openBlocking = records.filter((r) => isBlocking(r.severity) && (r.status === undefined || isDebtStatus(r.status))).length;
+  return { openBlocking, openIds };
+}
+
+/**
+ * 238 (CR-2-2): the gate data the strict ledger DERIVES for a report — the
+ * V7 expected values. The review-declaration gate logs these next to the
+ * report's declared `Open blocking:` / `Open ids:` raw lines in its
+ * `review_gate_data_verified` / `review_gate_data_mismatch` archive record.
+ */
+export function deriveGateDataFromLedger(content: string, round: number): DerivedGateData {
+  return deriveGateDataFromRecords(parseLedgerStrict(content, round).records);
 }
 
 /**
@@ -553,46 +612,51 @@ export function validateCodeReviewReport(input: ValidateCodeReviewReportInput): 
     }
   }
 
-  // Gate data: `Open blocking: <n>` / `Open ids: <ids|None>` (V7).
-  const debtIds = ledger.records
-    .filter((r) => r.status === undefined || isDebtStatus(r.status))
-    .map((r) => r.id)
-    .filter((id): id is string => id !== undefined);
-  const blockingCount = ledger.records.filter((r) => isBlocking(r.severity) && (r.status === undefined || isDebtStatus(r.status))).length;
-  const gate = extractGateDataLines(content);
-  if (!gate.openBlocking || Number.isNaN(gate.openBlocking.declared)) {
-    violations.push({
-      code: "open_blocking_mismatch",
-      expected: "a trailing `Open blocking: <n>` gate-data line (the Blocker/High open row count)",
-      actual: gate.openBlocking ? gate.openBlocking.raw : "line missing",
-      location: "gate data",
-    });
-  } else if (gate.openBlocking.declared !== blockingCount) {
-    violations.push({
-      code: "open_blocking_mismatch",
-      expected: `Open blocking: ${blockingCount} (from the Issue Ledger)`,
-      actual: `Open blocking: ${gate.openBlocking.raw}`,
-      location: "gate data",
-    });
-  }
-  if (!gate.openIds) {
-    violations.push({
-      code: "open_ids_mismatch",
-      expected: "a trailing `Open ids: <id,...|None>` gate-data line",
-      actual: "line missing",
-      location: "gate data",
-    });
-  } else {
-    const declaredSet = [...gate.openIds.ids].sort();
-    const actualSet = [...debtIds].sort();
-    const same = declaredSet.length === actualSet.length && declaredSet.every((id, i) => id === actualSet[i]);
-    if (!same) {
+  // Gate data: `Open blocking: <n>` / `Open ids: <ids|None>` (V7) — evaluated
+  // ONLY when the caller explicitly asked for it (`gateData: "check"`, 238
+  // CR-2-2). The review-declaration gate is the ONLY "check" call site and it
+  // archives the verdict; settle and every post-review consumer pass "skip"
+  // so a fixer's LEGAL ledger-cell edit (which stales the write-protected
+  // gate-data lines) can never re-condemn the report against its own V7.
+  const derivedGate = deriveGateDataFromRecords(ledger.records);
+  if (input.gateData === "check") {
+    const debtIds = derivedGate.openIds;
+    const blockingCount = derivedGate.openBlocking;
+    const gate = extractGateDataLines(content);
+    if (!gate.openBlocking || Number.isNaN(gate.openBlocking.declared)) {
       violations.push({
-        code: "open_ids_mismatch",
-        expected: `Open ids: ${actualSet.length > 0 ? actualSet.join(",") : "None"}`,
-        actual: `Open ids: ${gate.openIds.raw}`,
+        code: "open_blocking_mismatch",
+        expected: "a trailing `Open blocking: <n>` gate-data line (the Blocker/High open row count)",
+        actual: gate.openBlocking ? gate.openBlocking.raw : "line missing",
         location: "gate data",
       });
+    } else if (gate.openBlocking.declared !== blockingCount) {
+      violations.push({
+        code: "open_blocking_mismatch",
+        expected: `Open blocking: ${blockingCount} (from the Issue Ledger)`,
+        actual: `Open blocking: ${gate.openBlocking.raw}`,
+        location: "gate data",
+      });
+    }
+    if (!gate.openIds) {
+      violations.push({
+        code: "open_ids_mismatch",
+        expected: "a trailing `Open ids: <id,...|None>` gate-data line",
+        actual: "line missing",
+        location: "gate data",
+      });
+    } else {
+      const declaredSet = [...gate.openIds.ids].sort();
+      const actualSet = [...debtIds].sort();
+      const same = declaredSet.length === actualSet.length && declaredSet.every((id, i) => id === actualSet[i]);
+      if (!same) {
+        violations.push({
+          code: "open_ids_mismatch",
+          expected: `Open ids: ${actualSet.length > 0 ? actualSet.join(",") : "None"}`,
+          actual: `Open ids: ${gate.openIds.raw}`,
+          location: "gate data",
+        });
+      }
     }
   }
 
@@ -605,11 +669,11 @@ export function validateCodeReviewReport(input: ValidateCodeReviewReportInput): 
       actual: "no parseable verdict line",
       location: "## 结论",
     });
-  } else if (verdict === "pass" && blockingCount > 0) {
+  } else if (verdict === "pass" && derivedGate.openBlocking > 0) {
     violations.push({
       code: "verdict_blocking_conflict",
       expected: "a PASS verdict with an empty blocking set (contract §3) — fix the issues or declare 不通过/FAIL",
-      actual: `verdict=pass with ${blockingCount} open Blocker/High issue(s)`,
+      actual: `verdict=pass with ${derivedGate.openBlocking} open Blocker/High issue(s)`,
       location: "## 结论",
     });
   }

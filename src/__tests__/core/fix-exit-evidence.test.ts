@@ -299,3 +299,164 @@ describe("238 Phase 4: the identity-bound baseline resolution (W11/DR-2-2)", () 
     expect(verdict).toContain("fix_report_edit_violation");
   });
 });
+
+describe("238 CR-2-1: the whitelist and the disposition check no longer mutually exclude", () => {
+  it("a LEGAL ledger-cell rewrite (状态 → 已修复 + 证据 commit) passes BOTH the whitelist and the disposition check", async () => {
+    await initAuditLog(config);
+    const body = roundReportBody();
+    const meta = fixMeta(body, { reviewReportBodyAtFixStart: body, fixInjectedOpenIds: ["CR-2-1"] });
+    // The fixer's ONLY legal report edit: the 状态/证据 cells of the ledger
+    // data row (round 2's own file on disk).
+    const report = meta.reviewReportPathAtFixStart!;
+    fs.writeFileSync(
+      report,
+      body.replace("| CR-2-1 | Blocker | 待修复 | assertion | crash |", "| CR-2-1 | Blocker | 已修复 | commit aa11 | crash |"),
+      "utf-8",
+    );
+    const violations = await checkFixExitEvidence(config, meta, {
+      session: { updateMeta: (p) => Object.assign(meta, p) && meta },
+    });
+    expect(violations.filter((v) => v.code === "fix_report_edit_violation")).toEqual([]);
+    expect(violations.filter((v) => v.code === "fix_disposition_invalid")).toEqual([]);
+    expect(violations.filter((v) => v.code === "fix_disposition_missing")).toEqual([]);
+  });
+
+  it("an UNDISPOSED debt (待修复) ⇒ fix_disposition_invalid is BLOCKING (ruling 2)", async () => {
+    await initAuditLog(config);
+    const meta = fixMeta(roundReportBody(), { fixInjectedOpenIds: ["CR-2-1"] });
+    const violations = await checkFixExitEvidence(config, meta, {
+      session: { updateMeta: (p) => Object.assign(meta, p) && meta },
+    });
+    const invalid = violations.find((v) => v.code === "fix_disposition_invalid");
+    expect(invalid).toBeDefined();
+    expect(invalid!.blocking).toBe(true);
+    // The feedback names the CELL surface and explicitly FORBIDS a gate-data
+    // sync (CR-2-2) — it must never instruct one.
+    expect(invalid!.envelope.fixTarget).toContain("cells");
+    expect(invalid!.envelope.fixTarget).toContain("never touch the Open blocking:/Open ids: lines");
+    expect(invalid!.envelope.fixTarget.toLowerCase()).not.toContain("sync");
+  });
+});
+
+describe("238 CR-2-1 ruling 2: undisposed debt BLOCKS BOTH fix exits", () => {
+  function exitCtx(meta: SessionMeta) {
+    return {
+      session: {
+        getMeta: () => meta,
+        updateMeta: (p: Partial<SessionMeta>) => {
+          Object.assign(meta, p);
+          return meta;
+        },
+      },
+      ui: { notify: () => {} },
+      config,
+      _ctx: { sessionManager: { getBranch: () => [], getEntries: () => [] } },
+    };
+  }
+
+  it("the stage_advance DIRECT exit does not advance while the injected id is 待修复", async () => {
+    await initAuditLog(config);
+    const meta = fixMeta(roundReportBody(), { fixInjectedOpenIds: ["CR-2-1"] });
+    const ctx = exitCtx(meta);
+    config.stages.fix.nextStage = "review";
+    const tool = createStageAdvancer(config);
+    const result = (await tool.execute({}, ctx as never)) as { success?: boolean; message?: string };
+    expect(result.success).toBe(false);
+    // The refusal message carries the blocking violation's DETAIL.
+    expect(result.message).toContain("still carries a non-disposition status");
+    expect(meta.currentStage).toBe("fix"); // nothing advanced
+  });
+
+  it("the applyVerifyPass (settle/verify) exit does not pass while the injected id is 待修复", async () => {
+    await initAuditLog(config);
+    const meta = fixMeta(roundReportBody(), { fixInjectedOpenIds: ["CR-2-1"] });
+    const ctx = exitCtx(meta);
+    const result = (await applyVerifyPass(
+      ctx as never,
+      meta,
+      "fix",
+      "review",
+      { structuredResult: { failures: [] }, ruleMissing: [], verifyResult: { structured: { passed: true }, overallPassed: true }, rulesParsed: true },
+      { method: "tool", returnResult: true, handleTerminal: false },
+    )) as { success?: boolean; message?: string };
+    expect(result.success).toBe(false);
+    // The shared fix-exit guard marker refuses; the message names the debt.
+    expect(result.message).toContain("still carries a non-disposition status");
+    expect(meta.currentStage).toBe("fix");
+  });
+
+  it("an injected id MISSING from the ledger ⇒ fix_disposition_missing BLOCKS + REVIEW-owned", async () => {
+    await initAuditLog(config);
+    const meta = fixMeta(roundReportBody(), { fixInjectedOpenIds: ["CR-2-9"] });
+    const violations = await checkFixExitEvidence(config, meta, {
+      session: { updateMeta: (p) => Object.assign(meta, p) && meta },
+    });
+    const missing = violations.find((v) => v.code === "fix_disposition_missing");
+    expect(missing).toBeDefined();
+    expect(missing!.blocking).toBe(true);
+    expect(missing!.envelope.ownerStage).toBe("review");
+  });
+});
+
+describe("238 CR-2-1 ruling 1: the disposition legacy seam (list-form baseline)", () => {
+  it("a baseline body WITHOUT a ledger section ⇒ b) skipped + fix_disposition_legacy_seam_skipped, no blocking", async () => {
+    await initAuditLog(config);
+    const legacyBody = [
+      "**pipeline**: pipe-fix-exit",
+      "",
+      "# Summary",
+      "- Scope for this round: commits abc..def",
+      "",
+      "## Review发现以下问题",
+      "### 问题 1",
+      "- ID: CR-2-1",
+      "- 问题: crash",
+      "- 等级：Blocker",
+      "- 状态：待修复",
+      "- 证据：assertion",
+    ].join("\n");
+    const meta = fixMeta(legacyBody, {
+      reviewReportBodyAtFixStart: legacyBody,
+      fixInjectedOpenIds: ["CR-2-1"],
+    });
+    const violations = await checkFixExitEvidence(config, meta, {
+      session: { updateMeta: (p) => Object.assign(meta, p) && meta },
+    });
+    expect(violations.filter((v) => v.code.startsWith("fix_disposition"))).toEqual([]);
+    expect(await auditText()).toContain("fix_disposition_legacy_seam_skipped");
+  });
+
+  it("a hash-ONLY baseline (no body) ⇒ fix_disposition_ledger_presence_unverified and dispositions stay REQUIRED", async () => {
+    await initAuditLog(config);
+    // No reviewReportBodyAtFixStart — the pre-refresh hash-only baseline.
+    const meta = fixMeta(roundReportBody(), {
+      reviewReportBodyAtFixStart: undefined,
+      fixInjectedOpenIds: ["CR-2-1"],
+    });
+    const violations = await checkFixExitEvidence(config, meta, {
+      session: { updateMeta: (p) => Object.assign(meta, p) && meta },
+    });
+    expect(violations.map((v) => v.code)).toContain("fix_disposition_invalid");
+    expect(await auditText()).toContain("fix_disposition_ledger_presence_unverified");
+  });
+});
+
+describe("238 CR-2-2: the fix side never re-checks V7 (no gate-data violations at all)", () => {
+  it("a stale-gate-data report after a LEGAL cell rewrite produces ZERO gate-data codes", async () => {
+    await initAuditLog(config);
+    const body = roundReportBody();
+    const meta = fixMeta(body, { reviewReportBodyAtFixStart: body, fixInjectedOpenIds: ["CR-2-1"] });
+    const report = meta.reviewReportPathAtFixStart!;
+    // Legal cell edit; the write-protected gate-data lines are now stale
+    // (they still say 1 / CR-2-1 while the ledger row is fixed).
+    fs.writeFileSync(
+      report,
+      body.replace("| CR-2-1 | Blocker | 待修复 | assertion | crash |", "| CR-2-1 | Blocker | 已修复 | commit aa11 | crash |"),
+      "utf-8",
+    );
+    const violations = await checkFixExitEvidence(config, meta, {
+      session: { updateMeta: (p) => Object.assign(meta, p) && meta },
+    });
+    expect(violations.filter((v) => v.code === "open_blocking_mismatch" || v.code === "open_ids_mismatch")).toEqual([]);
+  });
+});

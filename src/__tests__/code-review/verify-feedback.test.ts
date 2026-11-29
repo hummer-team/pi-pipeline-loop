@@ -171,3 +171,68 @@ describe("238 Phase 3: settle-side codeReviewReport injection (W3)", () => {
     expect((env.meta.verifyFailures ?? []).some((f) => f.ruleType === "codeReviewReport")).toBe(false);
   });
 });
+
+describe("238 CR-2-2: settle NEVER re-validates V7 (gateData: skip)", () => {
+  /** Compliant EXCEPT the stale write-protected gate-data lines (ledger says 1 open Blocker). */
+  function staleGateReport(pipelineId: string): string {
+    return [
+      `**pipeline**: ${pipelineId}`,
+      "",
+      "# Summary",
+      "- Scope for this round: commits abc..def",
+      "",
+      "## Review发现以下问题",
+      "### 问题 1",
+      "- ID: CR-2-1",
+      "- 问题: 阻断项",
+      "- 等级：Blocker",
+      "- 状态：待修复",
+      "- 证据：assertion",
+      "",
+      "## Issue Ledger",
+      "| ID | 等级 | 状态 | 证据 | Summary |",
+      "| --- | --- | --- | --- | --- |",
+      "| CR-2-1 | Blocker | 待修复 | assertion | 阻断项 |",
+      "",
+      "## 结论",
+      "- 结论：不通过",
+      "",
+      "Open blocking: 0",
+      "Open ids: None",
+    ].join("\n");
+  }
+
+  it("a report whose ONLY defect is stale gate data ⇒ settle emits ZERO codeReviewReport failures", async () => {
+    const env = makeEnv();
+    await initAuditLog(env.config);
+    writeReport(env.projectRoot, staleGateReport(env.meta.pipelineId));
+    const ctx = { session: env.session, ui: { notify: () => {} }, config: env.config };
+
+    // Under `check` this report yields open_blocking_mismatch + open_ids_mismatch
+    // (paired proof: report-contract.test.ts "check vs skip"); the settle path
+    // runs `skip`, so V7 is not re-evaluated here.
+    const result = await applyVerifyFail(ctx, env.meta, "review", VERIFY_RESULT, "tool", undefined, env.config);
+
+    expect(result.success).toBe(false);
+    expect((env.meta.verifyFailures ?? []).some((f) => f.ruleType === "codeReviewReport")).toBe(false);
+  });
+
+  it("...and the settle PASS path ADVANCES it (no stale-gate-data refusal)", async () => {
+    const env = makeEnv();
+    await initAuditLog(env.config);
+    writeReport(env.projectRoot, staleGateReport(env.meta.pipelineId));
+    const ctx = { session: env.session, ui: { notify: () => {} }, config: env.config };
+
+    const result = (await applyVerifyPass(
+      ctx,
+      env.meta,
+      "review",
+      "completed",
+      { ...VERIFY_RESULT, verifyResult: { structured: { passed: true }, overallPassed: true } },
+      { method: "tool", returnResult: true, handleTerminal: false },
+    )) as { success?: boolean; blockReason?: string };
+
+    expect(result.success).toBe(true);
+    expect(env.meta.currentStage).toBe("completed");
+  });
+});

@@ -391,6 +391,12 @@ export async function collectReviewReportContractFailures(
     pipelineId: meta.pipelineId,
     round,
     injectedOpenIds: meta.reviewLedger?.openIds ?? [],
+    // 238 (CR-2-2): settle is NOT the review-declaration moment — V7's single
+    // authoritative evaluation point is the declaration gate ("check" there).
+    // "skip" suppresses ONLY open_blocking_mismatch/open_ids_mismatch, so a
+    // round that already left review is never re-validated against its (now
+    // possibly stale, write-protected) gate-data lines.
+    gateData: "skip",
   });
   return violations.length > 0 ? { reportDoc, violations } : null;
 }

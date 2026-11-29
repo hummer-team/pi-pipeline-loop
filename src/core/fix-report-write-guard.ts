@@ -7,10 +7,12 @@
  * - `stage-advancer` `stage_advance` (a direct owner-driven exit),
  *
  * so a bound fix exit can never bypass the check by picking a different entry
- * point. The fix executor may answer the review report ONLY in its allowed
- * fields: `是否修复` / `状态` / `disposition` and `证据` / `evidence`. Everything
- * else — finding text, severity, ids — must stay byte-stable
- * (see `verifiers/fix-report-edit-verifier`).
+ * point. The fix executor may answer the review report ONLY in its editable
+ * surface (238 CR-2-1 ruling 1): the `状态` / `证据` CELLS of the
+ * `## Issue Ledger` table data rows — or, in a ledger-LESS legacy list-form
+ * report, the `是否修复` / `状态` / `disposition` / `证据` / `evidence` lines.
+ * Everything else — finding text, severity, ids, the gate-data lines — must
+ * stay byte-stable (see `verifiers/fix-report-edit-verifier`).
  *
  * 238 (W11/DR-2-2/I8) baseline identity:
  * - the baseline is IDENTITY-BOUND: `meta.reviewReportPathAtFixStart` (the
@@ -35,10 +37,12 @@ import { safeWriteAuditLog } from "../utils/auditLog";
 /**
  * Refusal copy shared by every fix-exit caller. 238 (task 7): this is a
  * PREFIX now — the concrete violation detail (code / difference) is appended
- * by the caller so the model learns WHAT to repair (I6).
+ * by the caller so the model learns WHAT to repair (I6). 238 (CR-2-1/CR-2-2):
+ * the prefix names the CELL-level surface and never asks the fixer to touch
+ * the write-protected gate-data lines.
  */
 export const FIX_REPORT_EDIT_VIOLATION_MESSAGE =
-  "Fix report write-scope violation: only 是否修复/状态 and 证据 lines may change. Nothing advanced.";
+  "Fix report write-scope violation: only the 状态/证据 cells of the Issue Ledger data rows may change (ledger-less legacy reports: the status/evidence lines). Nothing advanced.";
 
 /** True when the file name's round segment matches the given round. */
 function roundSegmentMatches(reportPath: string, round: number): boolean {

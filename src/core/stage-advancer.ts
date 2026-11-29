@@ -100,8 +100,12 @@ import { stopAutoDocOnHardFailure } from "./auto-pipeline/stop-policy";
 // + no-op + commits) — used by BOTH fix exits.
 import { checkFixExitEvidence } from "./fix-exit-evidence";
 // 238 (W4/W12): the review-declaration report gate + unified feedback emission.
+// 238 (CR-2-2): `deriveGateDataFromLedger`/`extractGateDataLines` feed the
+// one-shot V7 archive record written at the declaration gate.
 import {
   validateCodeReviewReport,
+  deriveGateDataFromLedger,
+  extractGateDataLines,
   type CodeReviewViolation,
 } from "./code-review/report-contract";
 import {
@@ -385,7 +389,28 @@ async function gateReviewDeclaration(
     round,
     injectedOpenIds: meta.reviewLedger?.openIds ?? [],
     ...(siblingRoundIndices.length > 0 ? { siblingRoundIndices } : {}),
+    // 238 (CR-2-2): THIS is the only `gateData: "check"` call site — the
+    // review-declaration gate is V7's single authoritative evaluation point.
+    // Settle and every post-review consumer pass "skip" (a fixer's legal
+    // ledger-cell edit must never re-condemn the report against its own
+    // gate data).
+    gateData: "check",
   });
+  // 238 (CR-2-2): the V7 verdict is ARCHIVED exactly once per declaration —
+  // ledger-derived values next to the report's declared raw lines. After the
+  // round leaves review, V7 is never re-evaluated for this report.
+  const derivedGate = deriveGateDataFromLedger(content, round);
+  const declaredGate = extractGateDataLines(content);
+  const gateOk = !violations.some((v) => v.code === "open_blocking_mismatch" || v.code === "open_ids_mismatch");
+  await safeWriteStageAudit(config, gateOk ? "review_gate_data_verified" : "review_gate_data_mismatch", meta, {
+    round: String(round),
+    stageStartTime: String(meta.stageStartTime),
+    ok: gateOk ? "true" : "false",
+    derivedOpenBlocking: String(derivedGate.openBlocking),
+    derivedOpenIds: derivedGate.openIds.length > 0 ? derivedGate.openIds.join(",") : "None",
+    declaredOpenBlocking: declaredGate.openBlocking?.raw ?? "(missing)",
+    declaredOpenIds: declaredGate.openIds?.raw ?? "(missing)",
+  }, gateOk ? undefined : "warn");
   if (violations.length === 0) return undefined;
 
   const reportDoc = expectedRelative;

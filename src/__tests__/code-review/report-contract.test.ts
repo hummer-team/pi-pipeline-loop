@@ -70,7 +70,7 @@ function validEnPassReport(): string {
   ].join("\n");
 }
 
-const BASE = { content: validZhReport(), pipelineId: "pipe-1", round: 2, injectedOpenIds: ["CR-1-1"] as string[] };
+const BASE = { content: validZhReport(), pipelineId: "pipe-1", round: 2, injectedOpenIds: ["CR-1-1"] as string[], gateData: "check" as const };
 
 describe("238 Phase 1: valid reports produce ZERO violations", () => {
   it("Chinese FAIL report with restated round-1 ledger — zero violations", () => {
@@ -83,6 +83,7 @@ describe("238 Phase 1: valid reports produce ZERO violations", () => {
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     expect(violations).toEqual([]);
   });
@@ -153,6 +154,7 @@ describe("238 Phase 1: ledger vocabulary (V4) — the paired incident case", () 
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     expect(violations.filter((v) => v.code === "status_unknown")).toEqual([]);
     expect(violations).toEqual([]);
@@ -164,6 +166,7 @@ describe("238 Phase 1: ledger vocabulary (V4) — the paired incident case", () 
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     const statusViolations = violations.filter((v) => v.code === "status_unknown");
     expect(statusViolations).toHaveLength(1);
@@ -178,6 +181,7 @@ describe("238 Phase 1: ledger vocabulary (V4) — the paired incident case", () 
         pipelineId: "pipe-1",
         round: 1,
         injectedOpenIds: [],
+        gateData: "check",
       });
       expect(violations.some((v) => v.code === "status_unknown")).toBe(true);
     }
@@ -327,6 +331,7 @@ describe("238 CR-1-2: the ledger is the debt authority (empty/missing ledger nev
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     const coverage = violations.filter((v) => v.code === "ledger_missing_issue_id");
     expect(coverage).toHaveLength(1);
@@ -350,6 +355,7 @@ describe("238 CR-1-2: the ledger is the debt authority (empty/missing ledger nev
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     expect(violations.map((v) => v.code)).toContain("ledger_missing_issue_id");
   });
@@ -361,6 +367,7 @@ describe("238 CR-1-2: the ledger is the debt authority (empty/missing ledger nev
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     const coverage = violations.filter((v) => v.code === "ledger_missing_issue_id");
     expect(coverage).toHaveLength(1);
@@ -372,7 +379,7 @@ describe("238 CR-1-2: the ledger is the debt authority (empty/missing ledger nev
       "| --- | --- | --- | --- | --- |",
       "| --- | --- | --- | --- | --- |\n| CR-1-1 | Blocker | 待修复 | bun test src/x.test.ts 失败 | 实现与规划不一致 |",
     ).replace("Open blocking: 0", "Open blocking: 1").replace("Open ids: None", "Open ids: CR-1-1");
-    expect(validateCodeReviewReport({ content, pipelineId: "pipe-1", round: 1, injectedOpenIds: [] })).toEqual([]);
+    expect(validateCodeReviewReport({ content, pipelineId: "pipe-1", round: 1, injectedOpenIds: [], gateData: "check" })).toEqual([]);
   });
 });
 
@@ -410,6 +417,7 @@ describe("238 CR-1-6: the gate data counts rows whose Status is `open` (disputed
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     expect(violations).toEqual([]);
   });
@@ -420,6 +428,7 @@ describe("238 CR-1-6: the gate data counts rows whose Status is `open` (disputed
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     expect(violations).toEqual([]);
   });
@@ -430,8 +439,97 @@ describe("238 CR-1-6: the gate data counts rows whose Status is `open` (disputed
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     expect(violations.map((v) => v.code)).toContain("open_blocking_mismatch");
     expect(violations.map((v) => v.code)).toContain("open_ids_mismatch");
+  });
+});
+
+describe("238 CR-2-2: the REQUIRED gateData parameter — check vs skip (paired)", () => {
+  /** Compliant ledger + verdict, but the trailing gate-data lines are STALE. */
+  const staleGateReport = (): string =>
+    [
+      "**pipeline**: pipe-1",
+      "",
+      "# Summary",
+      "- Scope for this round: commits abc..def",
+      "",
+      "## Review发现以下问题",
+      "### 问题 1",
+      "- ID: CR-1-1",
+      "- 问题: 阻断项",
+      "- 等级：Blocker",
+      "- 状态：待修复",
+      "- 证据：assertion",
+      "",
+      "## Issue Ledger",
+      "| ID | 等级 | 状态 | 证据 | Summary |",
+      "| --- | --- | --- | --- | --- |",
+      "| CR-1-1 | Blocker | 待修复 | assertion | 阻断项 |",
+      "",
+      "## 结论",
+      "- 结论：不通过",
+      "",
+      "Open blocking: 0",
+      "Open ids: None",
+    ].join("\n");
+
+  it("`check` + ledger/gate-data disagreement ⇒ open_blocking_mismatch AND open_ids_mismatch", () => {
+    const violations = validateCodeReviewReport({
+      content: staleGateReport(),
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+      gateData: "check",
+    });
+    expect(violations.filter((v) => v.code === "open_blocking_mismatch")).toHaveLength(1);
+    expect(violations.filter((v) => v.code === "open_ids_mismatch")).toHaveLength(1);
+  });
+
+  it("`skip` ⇒ ZERO gate-data violations and every OTHER violation byte-identical (skip only turns off V7)", () => {
+    const check = validateCodeReviewReport({
+      content: staleGateReport(),
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+      gateData: "check",
+    });
+    const skip = validateCodeReviewReport({
+      content: staleGateReport(),
+      pipelineId: "pipe-1",
+      round: 1,
+      injectedOpenIds: [],
+      gateData: "skip",
+    });
+    expect(skip.filter((v) => v.code === "open_blocking_mismatch" || v.code === "open_ids_mismatch")).toEqual([]);
+    expect(skip).toEqual([]);
+    // On a report with OTHER defects, skip leaves them byte-identical.
+    const broken = staleGateReport().replace("**pipeline**: pipe-1\n", "").replace("- 结论：不通过", "- 结论：待定");
+    const brokenCheck = validateCodeReviewReport({ ...{ content: broken, pipelineId: "pipe-1", round: 1, injectedOpenIds: [] }, gateData: "check" });
+    const brokenSkip = validateCodeReviewReport({ ...{ content: broken, pipelineId: "pipe-1", round: 1, injectedOpenIds: [] }, gateData: "skip" });
+    const gateCodes = new Set(["open_blocking_mismatch", "open_ids_mismatch"]);
+    expect(brokenSkip).toEqual(brokenCheck.filter((v) => !gateCodes.has(v.code)));
+    expect(brokenCheck.length - brokenSkip.length).toBe(2); // exactly the V7 pair dropped
+  });
+
+  it("a LEGAL ledger-cell rewrite (待修复 → 已修复): parseLedgerStrict still zero violations; check ⇒ mismatch, skip ⇒ none", () => {
+    // The report was CONSISTENT at declaration time (declared 1 / CR-1-1).
+    const consistent = staleGateReport()
+      .replace("Open blocking: 0", "Open blocking: 1")
+      .replace("Open ids: None", "Open ids: CR-1-1");
+    expect(validateCodeReviewReport({ content: consistent, pipelineId: "pipe-1", round: 1, injectedOpenIds: [], gateData: "check" })).toEqual([]);
+    // The fixer legally rewrites the 状态/证据 cells — the write-protected
+    // gate-data lines are now STALE: V7 flags them ONLY at a declaration gate
+    // ("check"); post-review consumers ("skip") never re-condemn the report.
+    const rewritten = consistent
+      .replace("| CR-1-1 | Blocker | 待修复 | assertion | 阻断项 |", "| CR-1-1 | Blocker | 已修复 | commit aa11 | 阻断项 |");
+    // The strict parser (the b) disposition read source) still reads the row cleanly.
+    expect(parseLedgerStrict(rewritten, 1).violations).toEqual([]);
+    const check = validateCodeReviewReport({ content: rewritten, pipelineId: "pipe-1", round: 1, injectedOpenIds: [], gateData: "check" });
+    expect(check.map((v) => v.code)).toContain("open_blocking_mismatch");
+    expect(check.map((v) => v.code)).toContain("open_ids_mismatch");
+    const skip = validateCodeReviewReport({ content: rewritten, pipelineId: "pipe-1", round: 1, injectedOpenIds: [], gateData: "skip" });
+    expect(skip).toEqual([]);
   });
 });

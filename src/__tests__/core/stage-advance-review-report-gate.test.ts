@@ -269,3 +269,49 @@ describe("238 Phase 2: stage_advance review-report gate", () => {
     expect(meta.currentStage).toBe("completed");
   });
 });
+
+describe("238 CR-2-2: V7 is evaluated ONCE at the declaration gate and ARCHIVED", () => {
+  it("a compliant report declared once ⇒ EXACTLY 1 review_gate_data_verified with derived + declared + round", async () => {
+    await initAuditLog(config);
+    const meta = sameVisitRound(reviewMeta());
+    writeReport(1, validFailReport("pipe-test-001"));
+    const ctx = createCtx(meta);
+    const tool = createStageAdvancer(config);
+
+    await tool.execute({ reviewConclusion: "fail" }, ctx as any);
+
+    const lines = await auditLines(meta.pipelineId);
+    const verified = lines.filter((l) => l.includes("review_gate_data_verified"));
+    expect(verified).toHaveLength(1);
+    expect(verified[0]).toContain("round=1");
+    expect(verified[0]).toContain("ok=true");
+    // Ledger-derived values (1 open Blocker, CR-1-1) next to the declared raw lines.
+    expect(verified[0]).toContain("derivedOpenBlocking=1");
+    expect(verified[0]).toContain("derivedOpenIds=CR-1-1");
+    expect(verified[0]).toContain("declaredOpenBlocking=1");
+    expect(verified[0]).toContain("declaredOpenIds=CR-1-1");
+    expect(lines.some((l) => l.includes("review_gate_data_mismatch"))).toBe(false);
+  });
+
+  it("a gate-data MISMATCH ⇒ refused + exactly 1 review_gate_data_mismatch (warn), zero verified", async () => {
+    await initAuditLog(config);
+    const meta = sameVisitRound(reviewMeta());
+    // The ledger derives 1 open Blocker / CR-1-1, but the report claims 0 / None.
+    writeReport(1, validFailReport("pipe-test-001").replace("Open blocking: 1", "Open blocking: 0").replace("Open ids: CR-1-1", "Open ids: None"));
+    const ctx = createCtx(meta);
+    const tool = createStageAdvancer(config);
+
+    const result = (await tool.execute({ reviewConclusion: "fail" }, ctx as any)) as Record<string, unknown>;
+
+    expect(result.success).toBe(false);
+    expect(result.reviewReportInvalid).toBe(true);
+    const lines = await auditLines(meta.pipelineId);
+    const mismatch = lines.filter((l) => l.includes("review_gate_data_mismatch"));
+    expect(mismatch).toHaveLength(1);
+    expect(mismatch[0]).toContain("round=1");
+    expect(mismatch[0]).toContain("ok=false");
+    expect(mismatch[0]).toContain("derivedOpenBlocking=1");
+    expect(mismatch[0]).toContain("declaredOpenBlocking=0");
+    expect(lines.some((l) => l.includes("review_gate_data_verified"))).toBe(false);
+  });
+});

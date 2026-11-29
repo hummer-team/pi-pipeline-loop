@@ -99,6 +99,7 @@ describe("238 Phase 1: buildCodeReviewReportFeedback", () => {
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     expect(legal).toEqual([]);
 
@@ -107,6 +108,7 @@ describe("238 Phase 1: buildCodeReviewReportFeedback", () => {
       pipelineId: "pipe-1",
       round: 1,
       injectedOpenIds: [],
+      gateData: "check",
     });
     expect(illegal.map((v) => v.code)).toContain("status_unknown");
 
