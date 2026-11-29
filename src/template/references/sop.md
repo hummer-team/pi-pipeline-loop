@@ -5,16 +5,27 @@
 
 ## Develop, Fix
 1. **Mandatory**: After finishing each phase:
-    - Run project build commands (defined in AGENTS.md). Build must pass; fix issues before proceeding.
+    - Run ONE compile/type-check task (the project's own). It must pass; fix issues before proceeding.
+    - Run the STAGE-SCOPED test task for the changed files plus their directly related tests — never the full suite per phase (see §Verification Budget).
 2. **Unit Tests**:
     - New features and bug changes must have corresponding unit test coverage.
-    - Run project test commands to verify code and ensure all tests pass before marking completion.
+    - Run the FULL test suite exactly twice: once at develop finish (before the stage exit) and once in the code-review round that will PASS (§Verification Budget).
 3. **Minimum Intervention Principle**: Make local changes focused on the problem. Large-scale refactoring or deletion of unrelated valid code is forbidden.
 4. **Robustness Requirement**: Improve code robustness, ensure no syntax errors, type errors or null pointer exceptions.
 5. **Coding Standards**:
     - Code comments and logs must be written in English.
     - Code follows best practices of the project tech stack with clear comments.
 6. **Naming Convention**: New directories or files must use business-relevant names complying with naming rules. Meaningless names such as `temp`, `test2` are prohibited.
+
+## Verification Budget (test flow)
+
+1. **Stage-scoped is the default.** Run this project's test task against the CHANGED test files plus their DIRECTLY RELATED tests only.
+   - Directly related = (a) the test file(s) covering a changed source file, (b) the changed test file itself, (c) the other test files of the same test directory.
+   - Resolve the concrete command and its target-selection syntax from the PROJECT (its declared build/test configuration), never from this document.
+2. **One compile/type gate per phase.** Run this project's build or type-check task at most once per phase; never both in the same phase. The concrete command is the project's own.
+3. **The full suite runs exactly twice per pipeline.** (a) develop finish, once, before the develop stage exit: the full compile gate plus the full test suite. (b) the code-review round that will PASS (`Open blocking: 0`), once.
+4. **Never** run the full suite in clarify / plan / design-review, in a per-phase develop step, or in a fix round. A fix round runs the scoped tests plus the reproduction command of every treated issue.
+5. **Never** declare the full test task as a `verify.md` `requiredCommands` item outside develop: the plugin re-runs declared commands on every verification of that stage, and the verifier accepts a single simple command only — which recreates the per-round full run.
 
 ## Output Requirements
 1. **Mandatory**: Keep output concise (no irrelevant content). Ensure thorough reasoning.

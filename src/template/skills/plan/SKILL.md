@@ -44,7 +44,7 @@ disable-model-invocation: true
   1. **Summary**: Concise description of the problem to be solved
   2. **Phase {x}**: Each Phase contains objectives, task list and acceptance criteria
   3. **Task List**: Scope of files to modify, new files, new interfaces / data‑structures, refactoring approach and detailed logic implementation
-  4. **Acceptance Criteria**: Validation requirements of `compile` + `unit test` for each Phase
+  4. **Acceptance Criteria**: Validation requirements of ONE compile/type gate + the STAGE-SCOPED test task per Phase (the concrete command comes from the project; the full suite only at develop finish — [sop.md](.pi/references/sop.md) §Verification Budget)
   5. **Unit Tests Core**: Describe key unit‑test objectives for the phase, including new or updated tests
   6. **Commit Specification**: Compliant with git commit convention, example:
     - feat(scope):scope is Core Modifications，e.g: fulfillment,kernel‑picker,rfm

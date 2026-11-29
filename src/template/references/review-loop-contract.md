@@ -189,6 +189,7 @@ carries an explicit output path, it takes precedence.
 - Every plan phase MUST state testable acceptance criteria: at least one exact
   command and its expected result. Acceptance that cannot be executed or
   observed does not satisfy this section.
+- A stage-scoped command — the project's own test task limited to the changed files and their directly related tests — satisfies this section; the full-suite run belongs to the develop finish and the PASS review round (SOP §Verification Budget).
 - "Target code snippet" content in a plan is illustrative only: it MUST NOT be
   treated as a verbatim implementation contract.
 - If a decision required to write the plan is uncertain, the plan MUST NOT be

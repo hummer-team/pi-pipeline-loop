@@ -33,8 +33,9 @@ disable-model-invocation: true
 4. **Incremental Development by Phase** (Phase index starts from 0):
    - Execute each phase sequentially.
    - Report progress to user after finishing each phase (e.g. "Phase 1/5 completed").
-   - Run project build and unit‑test commands (based on actual tech stack) after every phase to confirm success.
+   - Run the STAGE-SCOPED test task (changed test files + directly related tests) plus ONE compile/type gate after every phase — see [sop.md](.pi/references/sop.md) §Verification Budget.
      - Auto‑fix failed tests.
+   - **Before the develop exit (all phases done)**: run the full compile gate and the FULL test suite once, and paste both results into the delivery record.
 5. **Mandatory actions after each phase**:
    - **Commit must be recorded after each phase completes**
    - **Commit code following the commit instructions defined in the plan document**

@@ -378,7 +378,7 @@ stage_executor_develop: |
   **Scheduling**: The plugin auto-spawns `{subagent_type}` on stage entry. Main thread must NOT re-invoke. The plugin owns dispatch. Never call `{subagent_type}` yourself while a plugin spawn is queued or active. A one-shot manual dispatch is authorized ONLY after the plugin reports a `pending_spawn_stalled` event, and only once.
   **Return protocol**: Sub-agent returns `nextStage: <stage>` suggestion; main thread calls stage_advance.
   **Context**: {context_arg}
-  **Checkpoint**: Build + tests must pass before `stage_advance` with `nextStage: review`.
+  **Checkpoint**: stage-scoped tests and ONE compile or type gate pass for every phase; the full compile gate plus the FULL test suite ran ONCE before stage_advance with nextStage: review (Verification Budget, sop.md).
   {active_spawn_note}
   {queued_spawn_note}
 
@@ -398,7 +398,7 @@ stage_executor_fix: |
   **Scheduling**: The plugin auto-spawns `{subagent_type}` on stage entry. Main thread must NOT re-invoke. The plugin owns dispatch. Never call `{subagent_type}` yourself while a plugin spawn is queued or active. A one-shot manual dispatch is authorized ONLY after the plugin reports a `pending_spawn_stalled` event, and only once.
   **Return protocol**: Sub-agent returns `nextStage: <stage>` suggestion; main thread calls stage_advance.
   **Context**: {context_arg}
-  **Checkpoint**: Build + tests must pass before `stage_advance` with `nextStage: review`.
+  **Checkpoint**: scoped tests for the treated issues plus ONE compile or type gate pass before stage_advance; the full suite is not re-run here (Verification Budget, sop.md).
   {active_spawn_note}
   {queued_spawn_note}
 
@@ -447,8 +447,8 @@ stage_deliverable_design-review: |
   - In SMART confirmation mode a FAIL verdict **MUST** additionally carry exactly one `## Plan Revision Decision` section with `**action**: revise-plan` or `**action**: request-human` and a non-placeholder `**reason**` line; PASS reports never include it and `proceed-develop` is never a valid action
 
 stage_deliverable_develop: |
-  - **MUST** run the project build command and confirm it passes (command determined by project tech stack)
-  - **MUST** run the project unit test command and confirm it passes (command determined by project tech stack)
+  - **MUST** run the project build command ONCE at the end of the stage, before the develop stage exit, and confirm it passes (command determined by project tech stack)
+  - **MUST** run the project unit test command ONCE at the end of the stage (never per phase), and confirm it passes (command determined by project tech stack)
   - **MUST** commit changes
   - **MUST** include `**pipeline**: {pipelineId}` in the artifact file header
   - **MUST NOT** directly write to `.pi/audit/`; use `generate_stage_summary(commitIds: [...])` tool to record commit IDs in the stage summary
@@ -464,14 +464,13 @@ stage_deliverable_review: |
   - **MUST** declare `Scope for this round` (commit range and files reviewed); out-of-scope edits are reported as issue type `scope_violation` (severity High, section/line Evidence)
 
 stage_deliverable_fix: |
-  - **MUST** run the project build command and confirm it passes (command determined by project tech stack)
-  - **MUST** run the project unit test command and confirm it passes (command determined by project tech stack)
+  - **MUST** run ONLY the tests related to the treated issues (scoped to those targets, plus each issue's reproduction step) and confirm they pass, together with ONE compile or type-check step; the full suite is not re-run in a fix round (see the SOP verification budget)
   - **MUST** include `**pipeline**: {pipelineId}` in the artifact file header
   - **MUST** fix the identified issues from the review report
-  - **MUST** apply [review-loop-contract.md](.pi/references/review-loop-contract.md) §5.1: record exactly one disposition per treated issue (`Fixed`, `Disputed`, `Accepted risk`) with its Evidence; a `Disputed` item is escalated to the owner
-  - **MUST** leave the review report write-protected outside the disposition/status fields and their evidence
-  - **MUST NOT** directly write to `.pi/audit/`; use `generate_stage_summary(commitIds: [...])` tool to record commit IDs in the stage summary
-  - **MUST** write a human-readable commit record to `{designDir}/` (e.g. `{reqBase}_Develop_Commit.md`)
+  - **MUST** apply review-loop-contract section 5.1: record exactly one disposition per treated issue — Fixed, Disputed or Accepted risk — with its Evidence; a Disputed item is escalated to the owner
+  - **MUST** leave the review report write-protected outside the disposition and status fields and their evidence
+  - **MUST NOT** directly write to the plugin audit directory; record the stage summary through the generate_stage_summary tool instead
+  - **MUST** write a human-readable commit record in the design directory `{designDir}` (named after the requirement base)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Per-stage Verify Execution Prompts (5 keys)

@@ -14,6 +14,7 @@ disable-model-invocation: true
    - `plan doc`: Read and understand the plan
    - `commit id`: Perform review based on dev commit id or fix commit id
 4. Complete review per steps below
+5. **Verification budget**: run the stage-scoped tests of the reviewed commit range every round; when the round's findings leave `Open blocking: 0` (the round that will PASS), run the FULL test suite once before finalizing the report and cite the project's command and result as `Evidence` — [sop.md](.pi/references/sop.md) §Verification Budget.
 
 ### 0. Follow YAGNI Principle for Plan Implementation‑Code Restraint & Reflection
 1. If an implementation already exists in the codebase, reuse existing functions and modules directly.
