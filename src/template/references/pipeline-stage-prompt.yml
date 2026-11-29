@@ -470,7 +470,8 @@ stage_deliverable_fix: |
   - **MUST** apply review-loop-contract section 5.1: record exactly one disposition per treated issue — Fixed, Disputed or Accepted risk — with its Evidence; a Disputed item is escalated to the owner
   - **MUST** leave the review report write-protected outside the disposition and status fields and their evidence
   - **MUST NOT** directly write to the plugin audit directory; record the stage summary through the generate_stage_summary tool instead
-  - **MUST** write a human-readable commit record in the design directory `{designDir}` (named after the requirement base)
+  - **MUST** write a human-readable commit record in the design directory (named after the requirement base)
+  - The design directory is `{designDir}`
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Per-stage Verify Execution Prompts (5 keys)
