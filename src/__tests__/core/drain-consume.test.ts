@@ -15,7 +15,7 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { consumeDrainedStage } from "../../core/drain-consume";
+import { consumeDrainedStage, buildDrainDecisionOpts } from "../../core/drain-consume";
 import { beginDrain } from "../../core/auto-pipeline/drain-policy";
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
 import { __resetMemoryThrottle } from "../../utils/audit-throttle";
@@ -203,7 +203,63 @@ describe("consumeDrainedStage — terminal stage is consumed once", () => {
     // Nothing new was verified/completed by the second pass.
     expect(audits.slice(before).map((a) => a.event)).not.toContain("freeze_drain_completed");
   });
+
+  it("a verify CONFIG ERROR is the neutral third state: no failure evidence", async () => {
+    // A verify contract that cannot even be parsed (missing rule file) ⇒
+    // `skipped: true` from the verifier (NOT a stage failure).
+    const cfg = config();
+    cfg.stages.review = {
+      ...cfg.stages.review,
+      verify: { require: true, verifyFile: ".pi/references/missing_verify.md" },
+    } as typeof cfg.stages.review;
+
+    const m = drainMeta();
+    const { ctx, current } = makeCtx(m);
+
+    await consumeDrainedStage(ctx as never, cfg, m);
+
+    const names = eventNames();
+    // CR-1-4: config error is NOT `drain_stage_verify_failed`.
+    expect(names).toContain("drain_stage_verify_skipped");
+    expect(names).not.toContain("drain_stage_verify_failed");
+    const skipped = audits.find((a) => a.event === "drain_stage_verify_skipped")!;
+    expect(skipped.payload.verdict).toBe("skipped");
+    expect(skipped.payload.verifySource).toBe("rule");
+
+    const after = current();
+    // No stage-failure evidence on the executable-feedback channel.
+    expect(after.verifyFailures ?? []).toHaveLength(0);
+    // The config-class marker (same signal the settle path persists) instead.
+    expect(after.verifyConfigError).toBe(true);
+    expect(after.freezeDrain!.outcome).toBe("verify_skipped");
+    expect(after.currentStage).toBe("review");
+    expect(after.flowState).toBe("blocked");
+  });
 });
+
+describe("drain decision menu — onStageChanged parity (CR-1-1)", () => {
+  it("the menu options ALWAYS carry onStageChanged (a choose_stage decision dispatches)", () => {
+    const { ctx } = makeCtx(drainMeta());
+    // `consumeDrainedStage` uses this builder as its ONLY options source, so the
+    // assertion below is the drain-ending menu contract.
+    const opts = buildDrainDecisionOpts(ctx as never, config());
+
+    expect(opts.source).toBe("settle");
+    expect(typeof opts.onStageChanged).toBe("function");
+  });
+
+  it("a caller-provided onStageChanged is forwarded verbatim", () => {
+    const { ctx } = makeCtx(drainMeta());
+    const forwarded = async (): Promise<void> => {};
+    const opts = buildDrainDecisionOpts(
+      { ...ctx, onStageChanged: forwarded } as never,
+      config(),
+    );
+
+    expect(opts.onStageChanged).toBe(forwarded);
+  });
+});
+
 
 describe("beginDrain + consumeDrainedStage integration", () => {
   it("the autopilot intent is exactly what the consumer completes", async () => {

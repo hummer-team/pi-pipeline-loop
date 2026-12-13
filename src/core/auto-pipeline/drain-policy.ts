@@ -89,7 +89,7 @@ export function beginDrain(
 export function completeDrain(
   session: DrainSession,
   meta: SessionMeta,
-  outcome: "verified" | "verify_failed",
+  outcome: "verified" | "verify_failed" | "verify_skipped",
 ): void {
   const intent = meta.freezeDrain;
   if (!intent || intent.completedAt !== undefined) return;

@@ -114,6 +114,25 @@ describe("consumePendingSpawnsAtSettleEnd — gate matrix", () => {
     expect(ctx.metadataUpdates.length).toBe(0);
   });
 
+  it("output.pipelineStage=true ⇒ the consume is user-visible", async () => {
+    const ctx = createMockCtx(meta({ pendingSpawns: queued() }));
+    await consumePendingSpawnsAtSettleEnd(ctx as never, config);
+
+    expect(ctx.notifications.length).toBeGreaterThan(0);
+  });
+
+  it("output.pipelineStage=false ⇒ the consume still runs but notifies NOTHING (CR-1-2 gate)", async () => {
+    const quiet = { ...config, output: { pipelineStage: false } } as PipelineConfig;
+    const ctx = createMockCtx(meta({ pendingSpawns: queued() }));
+
+    await consumePendingSpawnsAtSettleEnd(ctx as never, quiet);
+
+    // The queue IS consumed…
+    expect(ctx.session.getMeta()!.pendingSpawns?.develop?.attempts).toBe(1);
+    // …but the pre-240 `PipelineUI.notify` gate is honored again.
+    expect(ctx.notifications).toHaveLength(0);
+  });
+
   it("a THROWING consume is fail-open: audited, the settle is not unwound", async () => {
     // A frozen session adapter that explodes on write simulates a persistence
     // failure inside the consumer.

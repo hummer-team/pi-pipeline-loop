@@ -111,7 +111,15 @@ async function resolveSpawnSuppression(
   try {
     const { resolveDispatchSuppression } = await getSpawnDispatchGateModule();
     return resolveDispatchSuppression(meta);
-  } catch {
+  } catch (err) {
+    // Fail-open, never silent (code_spec §3/§4): an unloadable interlock is an
+    // error-level degradation — the gate stops suppressing dispatches, so the
+    // failure must be auditable with the dispatch context.
+    await safeWriteAuditLog("stage_spawn_suppression_unavailable", {
+      pipelineId: meta?.pipelineId ?? "",
+      stage: meta?.currentStage ?? "",
+      error: err instanceof Error ? err.message : String(err),
+    }, "error");
     return { suppressed: false };
   }
 }

@@ -158,6 +158,37 @@ describe("fire-time fallback gradient", () => {
     expect(meta.pendingSpawns!.fix!.stalledAt).toBeDefined();
     expect(fallbackNotified).toHaveLength(1);
   });
+
+  it("deps CLEARED but the owner handle is readable ⇒ reported, never deps_unavailable (CR-1-3)", async () => {
+    const ownerAudits: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    const ownerNotified: string[] = [];
+    const ownerMeta: SessionMeta = {
+      ...meta,
+      pendingSpawns: { fix: { agentName: "fix-agent", requestedAt: 1760000001000, attempts: 0 } },
+    };
+    registerOwnerDelivery({
+      sessionFile: "/sessions/live-owner.jsonl",
+      isChild: false,
+      getMeta: () => ownerMeta,
+      sendFollowUp: () => true,
+      notify: (message) => { ownerNotified.push(message); },
+      audit: (event, payload) => { ownerAudits.push({ event, payload }); },
+    });
+
+    // Arm while deps still carry the tiny window, then drop them entirely: the
+    // registry owner is the only surviving source (Step 2 must still run).
+    armPendingSpawnStall("pipe-owner-scope", "fix", 1760000001000);
+    setPendingSpawnStallDeps(null);
+    await sleep(STALL_WINDOW_MS + 40);
+
+    // Not misattributed: no stale-ctx audit, a REAL report through the handle.
+    expect(readAllAudit(projectRoot)).not.toContain("pending_spawn_stall_stale_ctx");
+    expect(ownerAudits.map((a) => a.event)).toContain("pending_spawn_stalled");
+    expect(ownerAudits[0]!.payload.pipelineId).toBe("pipe-owner-scope");
+    expect(ownerNotified).toHaveLength(1);
+    // No deps write channel ⇒ no authorization stamp is claimed.
+    expect(ownerAudits[0]!.payload.dispatchAuthorization).toBe("unstamped_no_deps_write_channel");
+  });
 });
 
 describe("both sources unreadable ⇒ explicit stale audit (never silent)", () => {

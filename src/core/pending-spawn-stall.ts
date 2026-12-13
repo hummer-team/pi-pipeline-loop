@@ -16,6 +16,7 @@ import { probeAgentState } from "../utils/subagents-introspect";
 import { resolveOwnerDelivery } from "./owner-delivery-registry";
 import { safeWriteAuditLog } from "../utils/auditLog";
 import type { DeliveryOutcome } from "./owner-delivery";
+import { deliverOwnerWake } from "./owner-delivery";
 
 export interface PendingSpawnStallDeps {
   getMeta: () => SessionMeta | undefined;
@@ -90,24 +91,18 @@ export function armPendingSpawnStall(pipelineId: string, stage: PipelineStage, r
 function fire(key: string, stage: PipelineStage, requestedAt: number): void {
   activeWatchdogs.delete(key);
   const current = deps;                              // re-read: deps refresh per hook
-  // Step 3a: no deps installed at all ⇒ no delivery/audit channel exists.
-  if (!current) {
-    void safeWriteAuditLog("pending_spawn_stall_stale_ctx", {
-      stage,
-      requestedAt: String(requestedAt),
-      pipelineId: "",
-      reason: "deps_unavailable",
-    }, "error");
-    return;
-  }
 
   // Step 1: deps meta — a stale (e.g. exited child) session may throw here.
+  // `deps === null` is an UNREADABLE source, never an early return: Step 2 still
+  // resolves the live owner session from the registry (CR-1-3).
   let depsMeta: SessionMeta | undefined;
   let depsGetMetaError: string | undefined;
-  try {
-    depsMeta = current.getMeta();
-  } catch (err) {
-    depsGetMetaError = err instanceof Error ? err.message : String(err);
+  if (current) {
+    try {
+      depsMeta = current.getMeta();
+    } catch (err) {
+      depsGetMetaError = err instanceof Error ? err.message : String(err);
+    }
   }
 
   // Step 2: resolve the LIVE owner session; a readable owner meta is the truth.
@@ -124,12 +119,19 @@ function fire(key: string, stage: PipelineStage, requestedAt: number): void {
   const meta = ownerMeta ?? depsMeta;
 
   // Step 3b: neither source is readable ⇒ explicit, attributable audit.
+  // `deps_unavailable` means deps are null AND the registry has no handle —
+  // never "deps are null" alone (a live owner handle is still usable).
   if (!meta) {
+    const reason = resolution.via !== "none"
+      ? "owner_meta_stale"
+      : current === null
+        ? "deps_unavailable"
+        : "owner_unresolved";
     void safeWriteAuditLog("pending_spawn_stall_stale_ctx", {
       stage,
       requestedAt: String(requestedAt),
       pipelineId: "",
-      reason: resolution.via === "none" ? "owner_unresolved" : "owner_meta_stale",
+      reason,
       via: resolution.via,
       ...(depsGetMetaError ? { depsError: depsGetMetaError } : {}),
       ...(ownerMetaError ? { ownerError: ownerMetaError } : {}),
@@ -142,18 +144,43 @@ function fire(key: string, stage: PipelineStage, requestedAt: number): void {
   const liveAgentId = meta.activeSpawns?.[stage]?.agentId;
   if (liveAgentId && probeAgentState(liveAgentId) === "live") return; // progress, not a stall
 
+  // Reporting channels survive with EITHER source: the deps (owner-scoped
+  // install) first, the resolved owner handle second, the process audit log last.
+  const reportAudit = current
+    ? (event: string, payload: Record<string, unknown>): void => { current.audit(event, payload); }
+    : (event: string, payload: Record<string, unknown>): void => {
+        if (resolution.handle) {
+          resolution.handle.audit(event, payload);
+          return;
+        }
+        // Last resort: no deps, no handle — flatten to the audit-log value type.
+        const flat: Record<string, string> = {};
+        for (const [field, value] of Object.entries(payload)) {
+          if (value !== undefined) flat[field] = String(value);
+        }
+        void safeWriteAuditLog(event, flat, "error");
+      };
+  const reportDelivery = current
+    ? (summary: string): DeliveryOutcome => current.deliver(summary, meta)
+    : (summary: string): DeliveryOutcome => deliverOwnerWake(summary, meta, () => false);
+
   // 218 Q23-A: stamp the authorization lifecycle ONTO THE ENTRY before the
   // audit line, so the 3f manual-dispatch gate can release exactly one spawn
   // for this queued target. `requestedAt` stays untouched (same dedup key).
+  // Only the deps carry a meta WRITE channel: with just an owner handle the
+  // stall is still reported, but no stamp is claimed.
   const stalledAt = Date.now();
-  current.updateMeta({
-    pendingSpawns: {
-      ...(meta.pendingSpawns ?? {}),
-      [stage]: { ...entry, stalledAt, dispatchAuthorizedAt: stalledAt },
-    },
-  });
+  const stamped = current !== null;
+  if (current) {
+    current.updateMeta({
+      pendingSpawns: {
+        ...(meta.pendingSpawns ?? {}),
+        [stage]: { ...entry, stalledAt, dispatchAuthorizedAt: stalledAt },
+      },
+    });
+  }
 
-  current.audit("pending_spawn_stalled", {
+  reportAudit("pending_spawn_stalled", {
     pipelineId: meta.pipelineId, stage, agentName: entry.agentName,
     requestedAt: String(entry.requestedAt), ageMs: String(Date.now() - entry.requestedAt),
     attempts: String(entry.attempts),
@@ -161,15 +188,16 @@ function fire(key: string, stage: PipelineStage, requestedAt: number): void {
     // 218 review #7: the field is persisted together with `stalledAt` and read
     // by the 3f manual gate — surface it so replay can confirm the
     // authorization actually landed (it previously had no read point at all).
-    dispatchAuthorizedAt: String(stalledAt),
+    ...(stamped
+      ? { dispatchAuthorizedAt: String(stalledAt) }
+      : { dispatchAuthorization: "unstamped_no_deps_write_channel" }),
   });
-  current.deliver(
+  reportDelivery(
     `The ${stage} stage spawn request has been queued for ${Math.round((Date.now() - entry.requestedAt) / 1000)}s without being consumed. Run /pipeline-resume if no dialog appears.`,
-    meta,
   );
-  const owner = resolveOwnerDelivery(meta).handle;
+  const owner = resolution.handle;
   const message = `${stage} stage is queued but no executor was started. Run /pipeline-resume.`;
-  try { owner ? owner.notify(message) : current.fallbackNotify(stage, message); } catch { /* fail-open */ }
+  try { owner ? owner.notify(message) : current?.fallbackNotify(stage, message); } catch { /* fail-open */ }
   // 217 fix (review round 2, issue 1): record ONLY after a confirmed report —
   // early returns above (consumed / replaced / live) leave no record, so a
   // legitimate re-arm for the same key stays possible.

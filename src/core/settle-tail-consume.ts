@@ -27,8 +27,9 @@ import type { RuntimeCtx } from "./runtime-ctx";
 import { detectSessionRole } from "./session-role";
 import { isDormant } from "./dormancy";
 import { resolveDispatchSuppression } from "./spawn-dispatch-gate";
+import { createPipelineUI } from "./pipeline-ui";
 import { consumePendingSpawns } from "../utils/subagent-rpc";
-import { writeAuditLog } from "../utils/auditLog";
+import { safeWriteAuditLog, writeAuditLog } from "../utils/auditLog";
 
 /**
  * Consumes the owner pending-spawn queue at the END of a settle.
@@ -51,14 +52,26 @@ export async function consumePendingSpawnsAtSettleEnd(
   if (isDormant(meta) || resolveDispatchSuppression(meta).suppressed) return;
   if (!meta.pendingSpawns || Object.keys(meta.pendingSpawns).length === 0) return;
 
+  // Notification parity (CR-1-2): the pre-240 consume notified through the
+  // `output.pipelineStage`-gated `PipelineUI` instance, so a project with the
+  // stage output DISABLED never saw dispatch chatter. Route it through the same
+  // gate instead of calling `ctx.ui.notify` directly.
+  const pipelineUi = createPipelineUI(config);
+
   try {
     await consumePendingSpawns(ctx.pi, config, meta, {
       ui: {
         notify: (msg: string) => {
           try {
-            ctx.ui.notify(msg);
-          } catch {
-            // Fail-open: a UI error must never block the queue drain.
+            pipelineUi.notify(ctx, msg);
+          } catch (err) {
+            // Fail-open: a UI error must never block the queue drain — but it
+            // must leave an error-level trace (code_spec §3/§4).
+            void safeWriteAuditLog("pending_spawn_consume_notify_error", {
+              pipelineId: meta.pipelineId,
+              stage: meta.currentStage,
+              error: err instanceof Error ? err.message : String(err),
+            }, "error");
           }
         },
       },

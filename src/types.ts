@@ -461,8 +461,12 @@ export interface DrainIntent {
   requestedAt: number;
   /** Set once the drain consumed the stage (tombstone). */
   completedAt?: number;
-  /** The verification outcome the drain consumed. */
-  outcome?: "verified" | "verify_failed";
+  /**
+   * The verification outcome the drain consumed. `verify_skipped` is the
+   * CONFIG-ERROR third state (rule file unusable): the stage was never
+   * verified, so it is NOT stage-failure evidence.
+   */
+  outcome?: "verified" | "verify_failed" | "verify_skipped";
 }
 
 /**
