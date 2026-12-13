@@ -333,537 +333,379 @@ clarify → plan → design-review → develop → review ⇄ fix → review (lo
 
 ## 3. 配置参考
 
-> 本部分把五个配置面的键写全：`pipeline_loop.json`、auto job YAML、`verify.md` 规则、阶段提示词 yml、clarify 协议锚点。每个键给出取值域、默认值和「什么时候需要改它」。
+> 本部分把五个配置面的键写全：`pipeline_loop.json`、auto job YAML（第 4 部分）、`verify.md` 规则、阶段提示词 yml、clarify 协议锚点。每个键给出取值域、默认值和「什么时候需要改它」。键表统一一行一键。
 
 ### 3.1 pipeline_loop.json 顶层与 stages
 
-初始化后项目根目录会生成 `pipeline_loop.json` 模板。它描述阶段拓扑、写域、保护链与运行时行为。
+初始化后项目根目录会生成 `pipeline_loop.json` 模板。它描述阶段拓扑、写域、保护链与运行期行为；**改完不需要重启进程**，`/reload` 即可生效。
 
 #### 3.1.1 顶层键表
 
+| 键 | 取值域 | 默认值 | 说明 / 什么时候需要改它 |
+| --- | --- | --- | --- |
+| `stages` | 对象（阶段名 → 阶段配置） | 发货模板已含 8 个阶段 | 只有列出的阶段参与流水线；子键见 3.1.2 |
+| `projectRoot` | 路径 | 进程 `cwd` | 插件解析所有相对路径的基准；一般不用改 |
+| `auditDir` | 项目相对路径 | `".pi/audit"` | 审计日志与阶段摘要目录。子结构：`{pipelineId}/log/` 存审计日志、`system/log/` 存无归属事件、`{pipelineId}/step-{n}/loop-{n}/` 存 diff 归档。要接外部日志采集时改它 |
+| `domainDir` | 路径（支持 `~` 与绝对路径） | `".pi/domains"` | 业务域定义目录。查找链：项目级 `domainDir` → `~/.pi/domains` → 跳过（无域上下文）。用域规则约束阶段行为时配置 |
+| `piWorkDir` | 非空相对路径（禁 `..`） | `".pi"` | 插件资产目录。所有以 `.pi/` 开头的配置值在解析期重写到此目录；**例外**：配置锚点 `.pi/pipeline_loop.json` 永不受影响。非法值告警并回落 `".pi"`。**改后必须重跑 `/pipeline-init` 并重启 pi** |
+| `maxLoops` | 正整数 | `3` | 单阶段「测试失败重试」上限。弱模型或大改造时适当放大 |
+| `maxLoopCycles` | 正整数 | `5` | 返工轮次上限（review↔fix 一次往返耗 1）：只有返工回退与回环入口边计数，前进边与首访不计数。与 `maxLoops`（单阶段重试）、`maxVerifyAttempts`（验证重试）三者互不影响 |
+| `maxVerifyAttempts` | 正整数 | `3` | 同一阶段验证失败次数上限，达到即冻结。auto job 的 `verify.maxAttempts` 可覆盖它（见 4.1） |
+| `verify` | 对象 | 全键未设置 | **全局 verify 默认值**：目前只有 `requireCommitProof`（提交证据对账）、`requireCommitContract`（提交契约）、`requireGitInvariants`（分支/stash 不变量）在这一层被消费；阶段级 `stages.{stage}.verify` 优先。想全局收紧时用它，单阶段例外时用阶段级键 |
+| `spawnWaitTimeoutMs` | 正整数（ms） | `120000` | 同名子代理仍存活时的等待上限：既管确认门在子代理 live 时的后置等待，也管 design-review 修订操作「执行者是否已退出」的判定界。**同一工程里修订实测常在 200 秒以上**，若你的修订很慢，把它调到实测时长的 1.5–2 倍（如 `300000`），并显式写进配置而不是依赖默认值；太小的代价是多一次「暂停等人工」 |
+| `output.pipelineStage` | boolean | `true` | 是否在 TUI 状态栏显示阶段转换。状态栏形如 `[ {pipelineId} • {stage} -> {nextStage} ]`（下一阶段置灰；`completed` 无箭头；无流水线时显示 `Pipeline → {stage}`） |
+| `llmExtract` | boolean | `false`（发货模板为 `true`） | 生成 `verify.md` 时是否用 LLM 提取交付项。开启后会结合技术栈检测生成贴合项目的命令，建议保持 `true` |
+| `protect` | 对象 | 见 3.2 | 文件保护、git 写策略、危险命令与越界写策略。**详见 3.2** |
+| `startStageMode` | `"auto"` \| `"confirm"` \| `"ask"` | `"auto"` | `/pipeline-start` 的启动交互，见下表 |
+| `audit.promptSnapshot` | `"full"` \| `"plugin"` \| `"off"` | `"full"` | 提示词快照审计：`full` 记完整系统提示词、`plugin` 只记插件注入段、`off` 不记。排障或比对注入内容时用 |
+| `audit.autoDecisions` | boolean | `true` | **只**控制 `pipeline_auto_decision` 一个事件（每个自动决策一条，量最大）；生命周期与安全类审计恒写 |
+| `init.conflictCheck` | `"model"` \| `"off"` | `"model"` | `/pipeline-init 2` 是否做 SKILL 与插件注入段的模型冲突检测。CI 里想省一次模型调用时设 `off` |
+| `maxConfirmRejections` | 正整数 | `5` | 每个阶段的确认门拒绝次数上限（阶段级 `confirm.maxRejections` 可覆盖） |
+| `confirmOverflow` | `"ask"` \| `"terminate"` | `"ask"` | 拒绝次数超限后的行为：`ask` 弹 Continue/Terminate，`terminate` 直接中止 |
+| `compact` | 对象 | `{ enabled: true, tokenThreshold: 100000 }` | **终态上下文压缩**：流水线到达 `completed` 后触发一次上下文压缩（把本轮上下文压成摘要，方便接着开下一轮）。它不是 pi 自身的自动压缩机制 |
+| `compact.enabled` | boolean | `true` | 是否在终态做这次压缩；长任务连续跑很多轮时建议保持开启 |
+| `compact.tokenThreshold` | 正整数（token） | `100000` | 上下文小于该值时跳过压缩（省一次开销） |
+| `compact.customInstructions` | 字符串 | 内置压缩指令 | 覆盖压缩时给模型的指令（要保留哪些上下文指针）。团队有自己的交接约定时改它 |
+| `docs` | 对象 | 见 3.4 | 文档目录布局，**详见 3.4.1 / 3.4.2** |
+| `archive` | 对象 | 见 3.4 | 归档扫描范围与落点，**详见 3.4.3** |
+| `decisionPolicy` | 对象 | 块缺省（不生效） | **210 决策 provider 链**：无人应答时按时间自动决策。与 auto job 的 `freezePolicy` **不是一回事**：`decisionPolicy` 是「规则对象」（含决策与目标阶段），`freezePolicy` 是「动作字符串」。两者可以共存，auto 任务的 `freezePolicy` 永不写入本块 |
+| `decisionPolicy.enabled` | boolean | 块存在即 `true`（显式 `false` 关闭） | 关掉这条链就让菜单等人，不做自动决策 |
+| `decisionPolicy.decisionWaitTimeoutMs` | 正整数（ms） | `600000` | 人工槽位的等待时长；超时后按规则自动决策 |
+| `decisionPolicy.byReason` | 对象（冻结原因 → 规则） | 空 | 全局「原因 → 决策」表；规则形如 `{ decision, targetStage?, budgetValue? }`（`decision` 为 `resume` / `abort` / `choose_stage` / `set_budget` 等；`choose_stage` 必须给 `targetStage`，`set_budget` 必须给正整数 `budgetValue`）。想让某类冻结自动恢复时用它 |
+| `decisionPolicy.stages` | 对象（阶段名 → `{ byReason }`） | 空 | 阶段级覆盖，优先于全局 `byReason` |
+| `watchdog` | 对象 | 缺省（不启用） | 阶段看门狗：墙钟超时或长时间无进展时按看门狗规则处理。**必须显式写 `enabled: true` 才生效**（仅出现块不等于开启） |
+| `watchdog.enabled` | boolean | `false` | 看门狗总开关；必须显式为 `true` |
+| `watchdog.stageTimeoutMs` | 正整数（ms） | `5400000`（90 分钟） | 单阶段墙钟上限（从 `stageStartTime` 起算） |
+| `watchdog.stageIdleTimeoutMs` | 正整数（ms） | `900000`（15 分钟） | 无进展上限：只有白名单内的进展事件才会续期空闲时钟 |
+| `designReview.decisionAutoReprompt` | `"once"` \| `"off"` | `"once"` | design-review 等待人工决策时，owner 首轮 settle 是否自动重提示一次确认门。想完全靠人工点菜单时设 `off` |
 
+**`startStageMode` 三模式**：
 
-初始化后，项目根目录会生成 `pipeline_loop.json` 模板。根据项目需求调整配置：
+| 模式 | 行为 | 适用 |
+| --- | --- | --- |
+| `"auto"`（默认） | 零交互：全新 → clarify；中止后按「恢复 / 新建」矩阵自动选 | CI、自动化 |
+| `"confirm"` | 中止且可恢复时弹一次「Resume at {stage}?」确认 | 防误操作 |
+| `"ask"` | 弹四选菜单：Resume stage / New pipeline / Spec stage / Cancel | 想跳级启动 |
 
-```json
-{
-  "llmExtract": true,
-  "output": { "pipelineStage": true },
-  "stages": {
-    "clarify":    { "agentPath": ".pi/agents/feat-design-plan-agent.md",
-                    "skillPath": "design/SKILL.md", "nextStage": "plan",
-                    "verify": { "require": true, "completionMarker": ["## 模型确认", "## Model Confirmation"] } },
-    "plan":       { "agentPath": ".pi/agents/feat-design-plan-agent.md",
-                    "skillPath": "plan/SKILL.md", "nextStage": "develop",
-                    "verify": { "require": true } },
-    "design-review": { "agentPath": ".pi/agents/design-review-agent.md",
-                    "skillPath": "design-review/SKILL.md", "nextStage": "develop",
-                    "verify": { "require": true },
-                    "allowedWritePaths": ["docs/"] },
-    "develop":    { "agentPath": ".pi/agents/develop-agent.md",
-                    "skillPath": "develop/SKILL.md", "nextStage": "review",
-                    "verify": { "require": true, "selfVerifySkip": true } },
-    "review":     { "agentPath": ".pi/agents/code-review-agent.md",
-                    "skillPath": "review/SKILL.md", "nextStage": "completed" },
-    "fix":        { "agentPath": ".pi/agents/code-review-withfix-agent.md",
-                    "skillPath": "fix/SKILL.md", "nextStage": "completed",
-                    "verify": { "require": true, "selfVerifySkip": true } },
-    "awaiting_human": { "nextStage": null },
-    "completed":  { "nextStage": null }
-  }
-}
-```
+`ask` 的 **Spec stage** 可从任意可恢复阶段启动（`awaiting_human` / `completed` 除外），并自动重建前序阶段链；起步校验只覆盖起始阶段及其后续可达阶段，所以跳级启动不会被前面阶段的 `verify.md` 缺失拦住。全新启动或指定阶段启动成功后，插件自动 @ 该阶段执行者进入工作；无 pi SDK 或无 `agentPath` 时只提示，不阻断启动。
 
-**关键字段说明**：
-
-- `stages.{stage}.agentPath`：**必配**，agent 定义文件路径（相对于 projectRoot）。`/pipeline-start` 启动时校验所有 active stage 均已配置，缺失则阻止启动
-- `stages.{stage}.require`：设为 `false` 则该阶段使用默认空配置（相当于从流水线中移除）
-- `stages.{stage}.nextStage`：下一阶段名称，`null` 为终端
-- `stages.{stage}.verify.require`：是否启用 hook 自动验证（agent_settled 后执行）
-- `stages.{stage}.verify.completionMarker`：交互式阶段完成标记（**字符串或别名数组**）。配置后 agent_settled 在 hook 验证前预检其中一个标记是否已落盘到需求文档；未落盘则跳过验证、不推进、不计 verifyAttempts（防冻结）。数组首项是注入提示用的 **primary**；**空数组等价于未配置**（不预检），job 配置的 `modelConfirm` 别名只追加接受别名/primary，**不会**单独开启预检
-- `stages.{stage}.verify.selfVerifySkip`：当模型已在本 stage 工具调用中成功执行过相同 requiredCommand 时跳过重执行（仅 audit），write/edit 文件变更后失效；默认 false（develop/fix 建议开启）
-- `llmExtract`：是否启用 LLM 辅助提取交付项（推荐 true，结合技术栈检测生成项目相关命令）
-- `maxLoops`：单阶段最大测试失败重试次数（默认 3）
-- `maxLoopCycles`：返工轮次上限（默认 5）。计数按 `classifyVisitEdge` 判据：返工回退/回环入口边计数，前进边与首访不计数，review↔fix 一次往返恰耗 1。执行器连续失败预算另列（`DEFAULT_EXECUTOR_FAILURE_BUDGET`，与返工预算解耦，勿混淆）。区别于 `maxLoops`（单阶段测试失败重试）与 `maxVerifyAttempts`（verify 重试上限）
-- `output.pipelineStage`：是否在 TUI 状态栏显示阶段转换（默认 true）。状态栏格式：`[ {pipelineId} • {stage} -> {nextStage} ]`（nextStage 置灰；completed 无箭头；无 meta 时回退 `Pipeline → {stage}`）
-- `protect`：文件保护配置（详见 3.2 节）
-  - `gitignore`：是否解析 `.gitignore` 动态保护（默认 true）
-  - `gitignoreModify`：**235 新增** gitignore 是否参与**修改保护**（`"protect"`（默认）| `"allow"`）。`"allow"` 时 gitignored 路径对 `write`/`edit`/`bash` 三条链可写可删；**`git add`/`commit` 拦截不受影响**（该链永不读取此键）。与 `allow` 的区别：`allow` 是**按路径**豁免，`gitignoreModify` 是**整层**开关
-  - `paths`：追加硬编码保护路径（与内置 `.pi/`、`AGENTS.md`、`.git/` 合并）
-  - `allow`：仅放开 gitignore 动态保护的**编辑**权限（git add/commit 仍拦截）
-  - `gitModify`：全局 git 写操作策略（`"allow"` | `"block"`）。控制 git 原生写子命令（add/commit/merge 等）在各阶段是否允许。三级解析链：`stages.{stage}.protect.gitModify > protect.gitModify > 内置矩阵默认`。内置矩阵：clarify/plan/review/completed/awaiting_human = `"block"`；develop/fix = `"allow"`。危险子命令（filter-branch、reset --hard、push --force 等）恒拒，不受此配置影响
-  - `stages.{stage}.protect.gitModify`：阶段级覆盖（仅 `gitModify` 子字段生效，其他 ProtectConfig 子字段在阶段级无效）
-  - `whitelistMiss`：**218 新增**越界写三态处置（`"ask"`（默认）| `"deny"` | `"allow"`；字符串简写或 `{ mode, stages }` 对象形式，四级解析链详见 3.3.1）
-- `guard`：Stage 级策略工具拦截配置（Phase 2 / 170，默认关），配置在 `stages.{stage}.guard` 下（非顶层）
-  - `blockedTools`：可选，字符串数组。当 `stages.{stage}.guard.blockedTools` 包含当前工具名时，直接 block（不计入 violations）。默认空数组 `[]`（不拦截任何工具）
-  - 典型用法：`"blockedTools": ["ask_user_question"]` 在 clarify 阶段硬拦交互式工具，强制模型通过需求文档收集答复
-
-
-**`startStageMode`：启动模式**
-
-`pipeline_loop.json` 顶层配置 `startStageMode` 控制 `/pipeline-start` 的启动行为：
-
-| 模式             | 行为                                                            | 适用场景     |
-| ---------------- | --------------------------------------------------------------- | ------------ |
-| `"auto"`（默认） | 零交互。fresh→clarify；aborted→resume/new 矩阵（与 142 一致）   | CI/自动化    |
-| `"confirm"`      | aborted+可 resume 时弹出一次确认「Resume at {stage}?」          | 轻量防误操作 |
-| `"ask"`          | TUI 四选菜单：Resume stage / New pipeline / Spec stage / Cancel | 灵活跳级启动 |
-
-```json
-{
-  "startStageMode": "auto",
-  "stages": { ... }
-}
-```
-
-- **Spec stage**（ask 模式）：支持从任意 active stage 启动（排除 awaiting_human/completed），自动重建 `previousStage` 和 `stageVisitOrder` 阶段链。
-- **自动注入**：fresh/spec→clarify 成功后，通过 `pi.sendUserMessage("@<agent名> ${file} ${effectiveArgs}")` 自动进入澄清流程。降级路径：无 pi SDK / 无 agentPath 时 notify 提示，不阻断启动。
-- **checkVerifyFiles 起始感知**：仅校验起始 stage 及后续可达 stage 的 verify.md，spec 跳级不会因前置 stage 的 verify.md 缺失而被拦截。
-
-**`spawnWaitTimeoutMs` 的调参口径**
-
-`spawnWaitTimeoutMs` 现在**同时**是两个界（同一个键，两个消费者）：
-
-- **G5/G7 的确认门等待界**：确认弹窗在子代理仍 live 时的后置等待上限；
-- **235 的操作终态闸门界**：`resolveOperationLiveness` 对 `executor_run` / `dispatch_state` / `probe_unknown` 三种依据统一施加的逃逸界。
-
-**默认值与现场事实**：默认 `120000`（`src/constants.ts:125` 的 `DEFAULT_SPAWN_WAIT_TIMEOUT_MS`）。但现场同型 update 实测约 **239s**（需求 `docs/design/235_Bug.md:248` 的时间线：15:19:24 派发 → 15:23:23 子代理完成）。因此一个"慢但合法"的 update 会先越过 120s 界：
-
-1. 触发**一次** `design_review_operation_liveness_escape`（含 `basis` / `elapsedMs` / `timeoutMs`，按 `operationId + basis + anchor` 节流，同一 operation 只逃逸一次）；
-2. 闸门降级后照常消费 → 仍读不到 plan 字节 → `paused(no-change)`；
-3. **自愈口**（§3.4.2 第二个豁口）随即打开写域，下一次 settle 重新验证同一 operation 并正常收敛。
-
-结论：**不会死锁**，代价是多一次暂停。要消掉这次多余暂停，就得把界抬到现场时长之上。
-
-**建议**：把 `spawnWaitTimeoutMs` 设为该工程 update **观察时长的 1.5–2 倍**，并在 `pipeline_loop.json` 里**显式写明**（不要依赖默认值）。以 239s 为例 ⇒ `300000`–`500000`：
-
-```jsonc
-{
-  "spawnWaitTimeoutMs": 300000   // 120s 默认 < 现场 239s 的 update；取 1.25–2× 观察值
-}
-```
-
-**注意 `probe_live` 通道的上限是该值的 2 倍**（`2 × spawnWaitTimeoutMs`）：`probe_live` 每次都重采**新鲜**证据，因此拿到更宽的界，但**仍然有界**——`probeAgentState` 没有 TTL，陈旧的注册记录不得成为永久 defer 理由。抬高本键会同比抬高这条通道的上限，但不会取消它。
+**`spawnWaitTimeoutMs` 再说明一点**：基于「活体探针」的那条等待通道上限是该值的 2 倍（探针每次重采新鲜证据，所以界更宽，但仍然有界）；抬高本键会同比抬高这条上限，不会取消它。
 
 #### 3.1.2 stages.* 键表
 
-**`verify.mode`：验证触发模式**
+| 键 | 取值域 | 默认值 | 说明 / 什么时候需要改它 |
+| --- | --- | --- | --- |
+| `stages.{stage}.require` | boolean | `true` | `false` = 该阶段使用默认空配置（等价于把阶段从流水线里拿掉） |
+| `stages.{stage}.requireDomain` | boolean | `false` | 该阶段是否要求业务域上下文；`true` 时缺域会阻止推进 |
+| `stages.{stage}.agentPath` | 项目相对路径 | 无（**必配**） | agent 定义文件。`/pipeline-start` 会校验所有启用阶段都配了它，缺一个就阻止启动 |
+| `stages.{stage}.skillPath` | 相对 `.pi/skills/` 的路径 | `{stage}/SKILL.md` | 决定 `/pipeline-init 1` 读哪个 SKILL.md 提取交付项 |
+| `stages.{stage}.nextStage` | 阶段名 \| `null` | 按阶段 | 下一阶段；`null` 为终态。质量环必须是 `develop → review`、`fix → review`、`review → completed` |
+| `stages.{stage}.allowedWritePaths` | glob/前缀数组 | 按阶段类型（见 3.3.1） | 本阶段写白名单；显式值**整体替换**默认值 |
+| `stages.{stage}.allowedReadOnlyPaths` | glob/前缀数组 | `["src/", "scripts/"]`（只读四阶段）、`["docs/design/*_Plan.md"]`（develop/fix） | 本阶段只读集，优先于写白名单，**详见 3.3.2** |
+| `stages.{stage}.verify.require` | boolean | `true` | 是否做 hook 自动验证（settle 后执行） |
+| `stages.{stage}.verify.verifyFile` | 文件名 | `verify.md` | 验证规则文件名（位于 `.pi/references/{stage}_spec/`） |
+| `stages.{stage}.verify.mode` | `"hook"` \| `"tool"` | `"hook"` | 验证触发方式，见下表 |
+| `stages.{stage}.verify.selfVerifySkip` | boolean | `false` | 模型自己跑过同一条命令就跳过重跑，见下 |
+| `stages.{stage}.verify.completionMarker` | 字符串 \| 字符串数组 | 未设置（不预检） | 交互阶段的完成标记预检，见下 |
+| `stages.{stage}.verify.requireCommitProof` | boolean | `false` | 要求交付记录里的提交 id 能被 git 对账（完成闸要用）。develop/fix 想更严时开 |
+| `stages.{stage}.verify.requireCommitContract` | boolean | `true`（对「提交契约阶段」） | 提交契约开关：开着时插件保证该阶段的 git 提交能力并校验提交不变量；显式 `false` 会冻结流水线并提示原因（`commit_contract_capability_disabled`）。非 boolean 值告警并丢弃 |
+| `stages.{stage}.verify.requireGitInvariants` | boolean | 契约阶段默认开 | 分支/stash 不变量断言：阶段中途切分支或 stash 会被判失败并给出纠偏命令。优先级：阶段级 > 全局级 > 契约默认 |
+| `stages.{stage}.confirm.mode` | `"auto"` \| `"manual"` \| `"smart"` | `"auto"` | 确认门模式（行为见 2.1） |
+| `stages.{stage}.confirm.maxRejections` | 正整数 | 继承 `maxConfirmRejections`（5） | 该阶段确认门拒绝上限 |
+| `stages.{stage}.guard.blockedTools` | 字符串数组 | `[]` | 该阶段直接拦掉的工具名；拦截**不计**违规、不触发熔断。典型用法：clarify 阶段填 `["ask_user_question"]`，强制模型把问题写进需求文档而不是弹交互 |
+| `stages.{stage}.guard.suppressDuplicateSpawn` | boolean | `true` | 同名执行者已在跑时抑制重复派发（clarify / plan 常用；其它阶段默认已开） |
+| `stages.{stage}.protect.gitModify` | `"allow"` \| `"block"` \| `"ask"` | 继承全局 `protect.gitModify` | 该阶段的 git 写策略覆盖（只有这个子键在阶段级有效） |
+| `stages.{stage}.protect.whitelistMiss` | `"ask"` \| `"deny"` \| `"allow"` | 继承全局 `protect.whitelistMiss` | 该阶段的越界写处置覆盖（四级解析的第一级，见 3.2） |
 
-插件支持两种验证触发模式：
+**`verify.mode` 两种触发方式**：
 
-| 模式           | 触发时机                                                  | 适用阶段                    |
-| -------------- | --------------------------------------------------------- | --------------------------- |
-| `hook`（默认） | Agent 进入 idle 状态时，`agent_settled` hook 自动执行验证 | clarify, plan, develop, fix |
-| `tool`         | Agent 调用 `stage_advance` 工具时，工具内部执行验证门     | 任意（需配置）              |
+| 模式 | 触发时机 | 适用 |
+| --- | --- | --- |
+| `hook`（默认） | 执行者进入 idle，插件自动验证 | clarify / plan / design-review / develop / review / fix 全部推荐 |
+| `tool` | 模型调用 `stage_advance` 时在工具内部验证 | 需要模型显式「交卷」的定制流程 |
 
-**推荐实践**：clarify/plan/develop/review/fix 均使用 hook 模式（agent_settled 自动触发）。review 启用 verify 将「结论：(通过|不通过)」作为规则校验结论存在（review_spec/verify.md 含 `结论：(通过|不通过)` pattern）；结论由模型调用 `stage_advance({ reviewConclusion: "fail" })` 声明后自动路由至 fix；声明 pass 或未声明则走 verify + confirm 门（避免 review↔fix 死循环）。
+review 的验证是把「结论：通过 / 不通过」当规则校验结论存在；模型声明 `reviewConclusion: "fail"` 会自动路由到 fix，声明 pass 或未声明则走 verify + confirm 门（避免 review↔fix 死循环）。
 
+**`verify.selfVerifySkip` 的判定口径**：模型在本阶段成功执行过同一条 `requiredCommand`（命令 token 前缀匹配，`./mvnw` 与 `mvnw` 等价）且退出码为 0，就跳过重执行、只写一条审计；此后一旦有写文件成功记录，该结论失效、强制重验。子代理通过 `VERIFIED_COMMANDS: cmd1,cmd2` 返回的命令也算已验证。develop / fix 建议开启。
 
-**`verify.selfVerifySkip`：模型自验跳过**
+**`verify.completionMarker` 的预检流程**：
 
-develop/fix 阶段配置 `verify.selfVerifySkip: true` 时：
+1. settle 时若配了标记，先检查需求文档里是否出现**任一**标记（字符串 = 单标记；数组 = 别名，首项是注入提示用的 primary）；
+2. 标记已落盘 → 正常验证；
+3. 标记未落盘 → 跳过验证、不推进、**不计** `maxVerifyAttempts`（避免空转冻结），并记 `verify_completion_marker_pending`；
+4. **空数组等价于未配置**（不预检）。
 
-- 插件根据**工具调用记录**（非文本声明）判定模型是否已在本 stage 成功执行过相同 requiredCommand
-- 匹配规则：命令 token 前缀匹配（归一化后 `./mvnw`/`mvnw` 等价）
-- **文件变更失效**：matching 之后若有 write/edit 成功记录，该命令不跳过
-- 命中且 exitCode=0 → 跳过重执行，仅写 audit（`method:"self_verified"`）
-- 模型遗漏 → 插件兜底执行，保证验证闭环
-
-```jsonc
-"develop": {
-  "verify": { "require": true, "selfVerifySkip": true }
-}
-```
-
-
-**`verify.completionMarker`：交互阶段完成标记预检**
-
-对于交互式阶段（如 clarify 需要用户 full-und? 确认），配置 `verify.completionMarker` 可避免 hook 验证时序误报：
-
-```jsonc
-"clarify": {
-  "verify": {
-    "require": true,
-    "completionMarker": ["## 模型确认", "## Model Confirmation"]
-  }
-}
-```
-
-**工作机制**：
-
-1. Agent settled 触发时，若配置了 `completionMarker`，先预检需求文档（`meta.requirementDoc`）是否包含**任一**标记（字符串=单标记；数组=别名，首项为注入用的 primary）
-2. **标记已落盘** → 正常执行验证流程
-3. **标记未落盘** → 跳过验证、不推进阶段、**不计 verifyAttempts**（防止冻结循环）
-4. 审计记录 `verify_completion_marker_pending` 事件
-
-**设计原则**：
-
-- 纯配置驱动，不依赖 verify.md 规则（verify.md 的 `runtime: modelConfirm` 仍用于规则求值；`completionMarker` 是 precheck 的权威来源）
-- `requirementDoc` 未设置或文件读取失败 → 视为未落盘（返回 false）
-- 未配置 `completionMarker`（或配置为空数组）的 stage 行为完全不变（向后兼容）
-- 可选 `.pi/pipeline_loop_job.json` 可声明中英双语协议锚点；其 `modelConfirm.markers` 只在 precheck 已启用时追加接受别名，**不会**开启 precheck
-
-
-**`guard`：阶段级工具拦截**
-
-各阶段配置支持以下 `guard` 可选键：
-
-| 键                       | 类型       | 生效阶段        | 说明                                                                                                                                                      |
-| ------------------------ | ---------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `blockedTools`           | `string[]` | 所有阶段        | 拦截指定工具调用（如 `["bash"]` 拦截 bash），用于答案收集阶段防止信息泄露                                                                                 |
-| `suppressDuplicateSpawn` | `boolean`  | 仅 clarify/plan | 启用后，当同名 stage executor agent 已在运行时，拦截重复的 `Agent` 工具调用并提示等待结果。需要配合 pi-subagents manager 单例探测或 activeSpawns 记录使用 |
-
-示例（plan 阶段启用防重复 spawn）：
-
-```json
-"plan": {
-  "guard": { "suppressDuplicateSpawn": true }
-}
-```
-
+`pipeline_loop_job.json` 里的 `modelConfirm.markers` 只在预检已启用时追加接受别名，**不会**单独开启预检。
 
 #### 3.1.3 全配置可复制示例
 
-
-
-以下是包含所有可用字段的完整配置示例（含逐字段注释）：
+以下示例包含本文件所有可用字段（含逐字段注释），可直接复制后改值：
 
 ```jsonc
 {
   // ── 顶层字段 ──
   "maxLoops": 3,                    // 单阶段最大测试失败重试次数
-  "maxLoopCycles": 5,               // 返工轮次上限（review↔fix 一次往返耗 1；classifyVisitEdge 判据：回退/回环边计数，前进/首访不计数）；执行器连续失败预算另列 DEFAULT_EXECUTOR_FAILURE_BUDGET，与返工预算解耦
+  "maxLoopCycles": 5,               // 返工轮次上限（review↔fix 一次往返耗 1；只有回退/回环入口边计数）
+  "maxVerifyAttempts": 3,           // 同一阶段验证失败次数上限
   "llmExtract": true,               // 启用 LLM 辅助提取交付项（推荐开启，结合技术栈检测）
-   "auditDir": ".pi/audit",          // 审计日志目录（子结构：{pipelineId}/log/ 存审计日志，system/log/ 存无归属事件，{pipelineId}/step-{n}/loop-{n}/ 存 diff 归档）
-   "piWorkDir": ".pi",                // 插件资产目录（相对 projectRoot，默认 ".pi"）：所有 ".pi/" 前缀配置值在此解析期重写为该目录；例外：配置锚点 `.pi/pipeline_loop.json` 不受其影响。约束：非空字符串、相对路径、禁止 ".." 段；非法值告警并回落 ".pi"。修改后需重跑 /pipeline-init 并重启 pi 生效
-   "domainDir": ".pi/domains",       // 业务域定义目录（三态查找链：项目级 domainDir → home ~/.pi/domains → 跳过）；支持 "~" 前缀（展开为 homedir）与绝对路径
+  "auditDir": ".pi/audit",          // 审计日志目录
+  "piWorkDir": ".pi",               // 插件资产目录（改后重跑 /pipeline-init 并重启）
+  "domainDir": ".pi/domains",       // 业务域定义目录（项目级 → ~/.pi/domains → 跳过）
+  "spawnWaitTimeoutMs": 120000,     // 同名子代理等待上限（慢修订建议 300000）
+  "startStageMode": "auto",         // auto | confirm | ask
+  "maxConfirmRejections": 5,        // 确认门拒绝次数上限
+  "confirmOverflow": "ask",         // ask | terminate
   "output": {
-    "pipelineStage": true            // 是否在 TUI 状态栏显示当前阶段（默认 true）
+    "pipelineStage": true           // TUI 状态栏显示当前阶段
+  },
+  "audit": {
+    "promptSnapshot": "full",       // full | plugin | off
+    "autoDecisions": true           // 只控制 pipeline_auto_decision 事件
+  },
+  "init": {
+    "conflictCheck": "model"        // model | off
+  },
+  "compact": {
+    "enabled": true,                // 终态压缩
+    "tokenThreshold": 100000,       // 低于该 token 数跳过压缩
+    "customInstructions": "Pipeline completed. Preserve the plan doc path, the commit ids and the open review ids."
+  },
+  "decisionPolicy": {
+    "enabled": true,                // 块存在即 true；显式 false 关闭
+    "decisionWaitTimeoutMs": 600000,
+    "byReason": {
+      "verify_budget": { "decision": "resume" }
+    },
+    "stages": {
+      "review": { "byReason": { "no_progress_detected": { "decision": "abort" } } }
+    }
+  },
+  "watchdog": {
+    "enabled": false,               // 必须显式 true 才生效
+    "stageTimeoutMs": 5400000,      // 单阶段墙钟上限
+    "stageIdleTimeoutMs": 900000    // 无进展上限
+  },
+  "designReview": {
+    "decisionAutoReprompt": "once"  // once | off
   },
   "protect": {
-    "gitignore": true,               // 默认 true：解析 .gitignore 动态保护
-    "paths": ["dist/"],              // 追加硬编码保护（与内置 .pi/、AGENTS.md、.git/ 合并）
-    "allow": ["docs/design/", "src/template/"],  // 仅放开编辑；git add/commit 仍拦截
-    "gitModify": "allow",            // 全局 git 写策略（三级链第 2 级；矩阵默认：develop/fix=allow, 其余=block）
+    "gitignore": true,              // 解析 .gitignore 动态保护
+    "gitignoreModify": "protect",   // protect | allow（只影响 write/edit/bash，不影响 git add/commit）
+    "paths": ["dist/"],             // 追加硬编码保护（与 .pi/、AGENTS.md、.git/ 合并）
+    "allow": ["docs/design/", "src/template/"],  // 仅放开 gitignore 动态保护的编辑；git add/commit 仍拦截
+    "ask": true,                    // 受保护写入/危险命令弹三选一对话框
+    "gitModify": "allow",           // 全局 git 写策略（三级链第 2 级）
+    "destructiveCommand": "ask",    // ask | deny（危险命令细粒度覆盖）
+    "protectedPathPolicy": "ask",   // ask | deny（受保护路径写对话框覆盖）
+    "blockedWriteBreaker": "notify",// notify | freeze（写域桶满额后的裁决）
+    "whitelistAllow": [],           // 只豁免 whitelist_miss 的项目相对 glob
+    "allowOutsideRoot": [],         // 项目外允许根（绝对路径；非空即替换 OS 临时根）
     "whitelistMiss": {
-      "mode": "ask",                 // 越界写统一三态（缺省即 ask；字符串简写 `"whitelistMiss": "deny"` 等价）
+      "mode": "ask",                // ask | deny | allow（缺省即 ask；字符串简写亦等价）
       "stages": { "review": "deny" } // 表项覆盖全局 mode
-    },
+    }
   },
-  "spawnWaitTimeoutMs": 120000,         // 子代理等待超时（默认 120000ms）：同名子未 settle 时新阶段 spawn 与确认弹窗后置的安全网；非法值告警并回落默认
   // ── 阶段配置 ──
   "stages": {
     "clarify": {
-      "agentPath": ".pi/agents/feat-design-plan-agent.md",  // 必配：agent 定义文件路径
-      "skillPath": "design/SKILL.md",  // skill 文件路径（相对于 .pi/skills/）
+      "agentPath": ".pi/agents/feat-design-plan-agent.md",  // 必配
+      "skillPath": "design/SKILL.md",
       "nextStage": "plan",
-      "allowedWritePaths": ["**"],  // 235 D5 默认：全量写（项目内除代码目录外放行）
-      "allowedReadOnlyPaths": ["src/", "scripts/"],  // 代码目录禁写默认
+      "requireDomain": false,        // 是否要求业务域上下文
+      "allowedWritePaths": ["**"],   // 项目内全量写（代码目录由 allowedReadOnlyPaths 表达）
+      "allowedReadOnlyPaths": ["src/", "scripts/"],  // 代码目录禁写（整体替换）
       "guard": {
-        "blockedTools": []              // Stage 级策略工具拦截（可选，默认空数组）
+        "blockedTools": [],          // 阶段级工具拦截（不计违规）
+        "suppressDuplicateSpawn": true
       },
       "verify": {
-        "require": true,               // 启用 hook 自动验证
-        "verifyFile": "verify.md",     // 验证文件名（默认 verify.md）
-        "completionMarker": ["## 模型确认", "## Model Confirmation"]  // 完成标记（字符串或别名数组；空数组=不预检）
-        // mode 默认 "hook"（agent_settled 触发）
+        "require": true,
+        "verifyFile": "verify.md",
+        "mode": "hook",
+        "requireCommitProof": false, // 提交证据对账（完成闸）
+        "completionMarker": ["## 模型确认", "## Model Confirmation"]  // 空数组 = 不预检
       }
     },
     "plan": {
       "agentPath": ".pi/agents/feat-design-plan-agent.md",
       "skillPath": "plan/SKILL.md",
       "nextStage": "develop",
-      "allowedWritePaths": ["**"],  // 235 D5 默认
+      "allowedWritePaths": ["**"],
       "allowedReadOnlyPaths": ["src/", "scripts/"],
+      "confirm": { "mode": "manual", "maxRejections": 5 },
       "verify": { "require": true }
     },
     "design-review": {
       "agentPath": ".pi/agents/design-review-agent.md",
       "skillPath": "design-review/SKILL.md",
       "nextStage": "develop",
-      "allowedWritePaths": ["**"],  // 235 D5 默认
+      "allowedWritePaths": ["**"],
       "allowedReadOnlyPaths": ["src/", "scripts/"],
+      "confirm": { "mode": "auto" },
       "verify": { "require": true }
     },
-     "develop": {
-       "agentPath": ".pi/agents/develop-agent.md",
-       "skillPath": "develop/SKILL.md",
-       "nextStage": "review",
-       "allowedWritePaths": ["**"],     // 默认：全放开
-       "verify": { "require": true, "selfVerifySkip": true }
-     },
-      "review": {
-        "agentPath": ".pi/agents/code-review-agent.md",
-        "skillPath": "review/SKILL.md",
-        "nextStage": "completed",        // review 通过→completed（fail 由 reviewConclusion 声明自动路由至 fix）
-        "allowedWritePaths": ["**"],     // 235 D5 默认
-        "allowedReadOnlyPaths": ["src/", "scripts/"],
-        // review 默认启用 verify：`结论：(通过|不通过)` 校验结论存在（review_spec/verify.md）
-        "verify": { "require": true },
-      },
-      "fix": {
-        "agentPath": ".pi/agents/code-review-withfix-agent.md",
-        "skillPath": "fix/SKILL.md",
-        "nextStage": "review",            // fix 复验后回 review 复验（由 review 确认门收敛到 completed）
-        "allowedWritePaths": ["**"],
-        "verify": { "require": true, "selfVerifySkip": true }
-      },
+    "develop": {
+      "agentPath": ".pi/agents/develop-agent.md",
+      "skillPath": "develop/SKILL.md",
+      "nextStage": "review",
+      "allowedWritePaths": ["**"],
+      "requireDomain": false,
+      "verify": {
+        "require": true,
+        "selfVerifySkip": true,
+        "requireCommitProof": true,          // 交付记录的提交 id 必须能对账
+        "requireCommitContract": true,       // 提交契约阶段：保证 git 提交能力
+        "requireGitInvariants": true         // 分支/stash 不变量
+      }
+    },
+    "review": {
+      "agentPath": ".pi/agents/code-review-agent.md",
+      "skillPath": "review/SKILL.md",
+      "nextStage": "completed",       // 通过 → completed；fail 由 reviewConclusion 声明自动路由至 fix
+      "allowedWritePaths": ["**"],
+      "allowedReadOnlyPaths": ["src/", "scripts/"],
+      "confirm": { "mode": "manual" },
+      "verify": { "require": true }
+    },
+    "fix": {
+      "agentPath": ".pi/agents/code-review-withfix-agent.md",
+      "skillPath": "fix/SKILL.md",
+      "nextStage": "review",          // fix 复验后回 review 复验，由 review 确认门收敛到完成
+      "allowedWritePaths": ["**"],
+      "allowedReadOnlyPaths": ["docs/design/*_Plan.md"],
+      "verify": { "require": true, "selfVerifySkip": true }
+    },
     "awaiting_human": { "nextStage": null },
-    "completed":  { "nextStage": null }
+    "completed": { "nextStage": null }
   }
 }
 ```
 
-> **注意**：`skillPath` 字段决定 verify 生成时扫描哪个 skill 文件。clarify 阶段使用 `design/SKILL.md`（需求澄清与理解确认）。
+> 只读四阶段（clarify / plan / design-review / review）的写域是「项目内除代码目录外放行」：`allowedWritePaths: ["**"]` 只放开项目内，代码目录由 `allowedReadOnlyPaths` 表达（见 3.3.2）。阶段里**省略**这两个键就使用阶段类型默认值；显式写会**整体替换**默认值。
 
 ### 3.2 protect 家族（文件保护与命令策略）
 
+`protect` 回答一个问题：**agent 想写/删/提交时，插件凭什么放行或拦截**。它由三层叠加：
 
+1. **硬编码保护**：`.pi/`、`AGENTS.md`、`.git/`（外加 `protect.paths` 追加项）——始终受保护，`allow` 也放不开；
+2. **动态保护**：解析项目 `.gitignore`（支持嵌套、`**` 通配、`!` 取反），命中的路径默认不能改；
+3. **`allow` 例外**：只放开「gitignore 动态保护」的**编辑**权限（如 `docs/design/`、`src/template/`），**不放开** `git add` / `git commit`，也不影响硬编码保护。
 
-插件提供三层文件保护机制，防止 Agent 在 develop/fix 阶段误修改关键文件：
+**全键表**（`protect.*`）：
 
-**保护层级**（优先级从高到低）：
-
-1. **硬编码保护**：`.pi/`、`AGENTS.md`、`.git/` — 始终受保护，无法通过 `allow` 放开
-2. **动态保护**：解析项目 `.gitignore` 文件，匹配的路径受保护（支持嵌套 `.gitignore`、`**` 通配、`!` 取反）
-3. **Allow 例外**：仅放开 gitignore 动态保护的**编辑**权限（如 `docs/design/`、`src/template/`）
-   - ⚠️ `allow` **不放开** git add/commit 操作
-   - ⚠️ `allow` **不影响**硬编码保护路径
-
-**两个 235 新增开关**（细粒度键见 §3.2.2，机制见 §3.2.3）：
-
-| 键 | 默认值 | 生效范围 | 子会话 |
+| 键 | 取值域 | 默认值 | 说明 / 什么时候需要改它 |
 | --- | --- | --- | --- |
-| `protect.gitignoreModify` | `"protect"` | `write` / `edit` / `bash` 三条修改通道的 gitignore 层；`git add` / `git commit` **永不读取**该键（提交拦截与 `"allow"` 无关） | 无角色短路：对所有会话一致生效 |
-| `protect.blockedWriteBreaker` | `"notify"` | 写域桶（`dynamic_write_scope` / `read_only_path`）满 `DEFAULT_MAX_VIOLATIONS`（3）之后的裁决；`git_policy` / `legacy` 两桶不受本键影响 | **恒 `notify`**：配置无法为 child 开启 `freeze`（见 §3.2.3、§16.2） |
+| `protect.gitignore` | boolean | `true` | 是否解析 `.gitignore` 做动态保护。关掉后 gitignore 层完全不参与判定 |
+| `protect.gitignoreModify` | `"protect"` \| `"allow"` | `"protect"` | gitignore 是否参与**修改**保护。`protect` = 命中的路径不可写/不可删（历史行为）；`allow` = 可写可删，但 `git add` / `git commit` 的拦截**不变**（那条链从不读本键）。与 `allow` 的区别：`allow` 是**按路径**豁免，本键是**整层**开关。生成物目录（如被 gitignore 的 `dist/`）需要 agent 清理时用它 |
+| `protect.paths` | 路径数组 | `[]` | 追加硬编码保护项（与内置三项合并）；这些路径不能通过 `allow` 豁免 |
+| `protect.allow` | 路径/前缀数组 | `[]` | 从 gitignore 动态保护中豁免**编辑**。目录按尾 `/` 归一化做边界匹配。**典型场景**：业务 `.gitignore` 写了 `docs/**`，导致 agent 改不了设计文档 → 把 `docs/` 加进 `allow`；此时能编辑，但 `git add docs/**` 仍被拦（符合「gitignore 里的东西不该入库」的原意） |
+| `protect.ask` | boolean | 模板发货 `true`（代码缺省 `false`） | 全局兜底开关：受保护路径写入与危险命令是否弹三选一对话框。`false` = 直接拦截 |
+| `protect.gitModify` | `"allow"` \| `"block"` \| `"ask"` | 按阶段矩阵（见下） | git 原生写子命令（add/commit/merge…）的策略。三级解析：`stages.{stage}.protect.gitModify` > `protect.gitModify` > 内置矩阵。危险子命令（`filter-branch`、`reset --hard`、`push --force` 等）**恒拒**，不受本键影响 |
+| `protect.whitelistMiss` | `"ask"` \| `"deny"` \| `"allow"`，或 `{ mode, stages }` 对象 | `"ask"` | 写域越界（写到本阶段写白名单之外）的处置。**模板故意不发货本键**（不写即 `ask`）。要回到 218 之前「越界写 = 硬阻断」请显式写 `"deny"` |
+| `protect.destructiveCommand` | `"ask"` \| `"deny"` | 继承 `protect.ask` | 危险命令对话框的细粒度覆盖。**系统路径上的危险命令恒被拦截，任何配置都不能放宽**（`rm`/`mv`/`chmod`/`chown` + 系统路径）；唯一例外是项目外允许根的严格子路径上的 `rm`/`mv`，见 `allowOutsideRoot`。继承规则：未设置时 `protect.ask: true` → `ask`，否则 `deny` |
+| `protect.protectedPathPolicy` | `"ask"` \| `"deny"` | 继承 `protect.ask` | 受保护路径写对话框的细粒度覆盖。只管**项目内**受保护路径；项目外目标与 git 兜底门仍看 `protect.ask`。想「受保护路径直接拦、危险命令仍弹窗」时用它 |
+| `protect.whitelistAllow` | 项目相对 glob 数组 | `[]` | 只豁免「未命中 stage 写白名单」这一分类，且在 deny 之前判定（`whitelistMiss: "deny"` 时同样生效），命中写节流审计。**与 `allow` 不同**：`allow` 只管 gitignore 层。受保护路径、git 策略、项目外目标**永不**被它豁免 |
+| `protect.allowOutsideRoot` | 绝对路径数组 | `[]`（= OS 临时根） | 项目外允许写的根集合。未设置/空 = `{os.tmpdir() realpath, /tmp, /private/tmp}`；非空 = **替换**（临时根不再隐含，替换时写一次启动审计 `scratch_roots_replaced` 并发一条一次性通知）。只有**严格子路径**可写（目标 ≠ 根且在根之下）；根本身、glob 目标（`/tmp/*`）恒拒；`chmod`/`chown` 在本通道治理域内恒拒。链接目标解析后落在根外一律拒绝。非法条目（相对路径、含 glob 元字符、无法规范化）启动即报错 |
+| `protect.blockedWriteBreaker` | `"notify"` \| `"freeze"` | `"notify"` | 写域违规桶（`dynamic_write_scope` / `read_only_path`）满 3 次后的裁决。`notify` = 继续计数、写一条节流审计 + 一行可执行提示，流水线**继续跑**；`freeze` = 恢复 235 之前的冻结 + 决策菜单。两条硬规则：① **子会话恒 `notify`**，配置改不动它；② `git_policy` / `legacy` 两个桶不受本键影响，第三次拒绝照旧冻结；破坏性命令桶**永不冻结**（只提示）。**与 `confirmOverflow` 无关**：后者管确认门拒绝次数，前者管违规桶。auto 任务会把本键钉在 `notify`（无人可裁决菜单） |
 
-**拦截反馈机制**：
+**git 写策略矩阵**（`protect.gitModify` 的第三级默认）：`clarify` / `plan` / `review` / `completed` / `awaiting_human` = `block`；`develop` / `fix` = `allow`。
 
-- 拦截返回 `{ block: true, reason: "FORBIDDEN: ..." }`，reason 自动反馈给模型
-- TUI 显示 `notify` 提示（门控 `output.pipelineStage`，默认开启）
-- develop/fix 阶段的 Loop Status 动态展示 allow 列表与受保护路径（事前告知）
-
-**Bash 命令特殊放行规则**：
-
-- fd 重定向（`2>&1`、`1>&2`、`>&2` 等）不视为写目标，不会触发 FORBIDDEN
-- `/dev/*` 设备路径（`> /dev/null`、`> /dev/stderr` 等）不视为写目标
-- 重定向类目标（kind=redirect）位于项目外时放行（`/dev/*`、`/tmp/*`、绝对路径重定向均放行）
-- 仍受 destructive-command 检查（`> /dev/sda` 等破坏性目标由 DESTRUCTIVE_COMMAND_PATTERNS 拦截）
-- file-arg 类目标（rm/mv/cp/touch/tee）保护不变（项目外仍 block）
+> **提交契约的例外**：被要求「必须提交」的阶段（其 `verify.md` 里有 `requiredGit` 规则，默认模板里是 develop / fix）**不受**全局 `block` 约束——插件在内存中为该阶段放开提交能力（每条一次审计 `git_policy_contract_elevated`），否则「必须提交」与「禁止提交」自相矛盾。非契约阶段（plan / review / clarify）完全不受影响。被 job 的 `writePolicy.gitModify` 拦住时会明确提示策略来源。
 
 **`protect.ask`：三选一对话框**
 
-配置 `protect.ask: true` 时，Agent 尝试编辑受保护路径会弹出 3 选 1 对话框（而非直接拦截）：
+`protect.ask: true` 时，agent 尝试编辑受保护路径会弹 3 选 1，而不是直接拦：
 
-1. **Follow plugin default rules (default)** → 按默认规则处理（block）
-2. **Allow this edit only** → 仅允许本次编辑
-3. **Allow edits for this session** → 本次 + 该路径在当前会话中免询问
+1. **Follow plugin default rules (default)** — 按默认规则处理（拦截）
+2. **Allow this edit only** — 只允许本次
+3. **Allow edits for this session** — 本会话内该路径免询问
 
-**触发范围**：
+触发范围：agent 的 write/edit/bash 修改；`/pipeline-init 1` 对**已存在** `verify.md` 的覆盖写入（首次生成不弹窗）。Esc 或无 UI → 按默认（拦截）处理，每次决策都记 `pipeline_protect_ask`。
 
-- Agent 工具调用（write/edit/bash 修改）受保护路径时
-- `/pipeline-init 1` 对**已存在** verify.md 的 merge 覆盖写入（详见 §9.4.2）
-- **首次生成**的 verify.md 不弹窗（创建不弹窗、覆盖才确认）
+**拦截不会中断流水线**：只 block 当次工具调用并把原因反馈给模型，不冻结、不计入失败计数，模型改道即可继续推进。
 
-**降级**：Esc / 无 UI → 按默认（block）处理。每次决策都审计为 `pipeline_protect_ask` 事件。
+**bash 的特殊放行规则**（避免误伤常见写法）：
 
-**拦截不中断流程**：
+- fd 重定向（`2>&1`、`1>&2`、`>&2`）不算写目标；
+- `/dev/*` 设备路径（`> /dev/null`、`> /dev/stderr`）不算写目标；
+- 重定向类目标落在项目外时放行（`/tmp/*`、绝对路径重定向）；但 `> /dev/sda` 这类破坏性目标仍由危险命令检查拦截；
+- file-arg 类目标（`rm`/`mv`/`cp`/`touch`/`tee`）保护不变——项目外仍按 `allowOutsideRoot` 与 `whitelistMiss` 治理。
 
-- 仅 block 当次工具调用并反馈 reason
-- **不冻结 pipeline**、不计入 loop 失败计数
-- 模型改道继续推进当前 stage
+**越界写三态：`protect.whitelistMiss`**
 
-**运维指引**：
-
-- 若 gitignore 中被保护的文件/目录需要模型编辑，将其加入 `allow`
-- 例如：`"allow": ["docs/design/", "src/template/"]` 允许编辑设计文档和模板文件
-- 但 git add/commit 仍会拦截这些路径（gitignore 中的路径本不应提交）
-
-**细粒度策略键：`destructiveCommand` / `protectedPathPolicy` / `whitelistAllow` / `allowOutsideRoot` / `blockedWriteBreaker`**
-
-`protect.ask` 是**全局兜底**开关；`destructiveCommand` / `protectedPathPolicy` 是**细粒度覆盖**，两级继承优先级如下：
-
-```
-优先级 1：protect.destructiveCommand / protect.protectedPathPolicy 的显式值
-优先级 2：protect.ask（兜底）— true → "ask"；false / 缺省 → "deny"
-优先级 3：硬边界（永不参与上述解析）：系统路径安全网、PROTECTED_PATHS、git policy。系统路径安全网的唯一例外：允许外根严格子路径上的 `rm`/`mv`（由 `protect.allowOutsideRoot` 定义，见下方条目），且**不**经由上述 `destructiveCommand` 解析
-```
-
-真值表：
-
-| 场景 | `ask` | 新键 | 解析结果 |
-|---|---|---|---|
-| 存量默认 | 缺省 / false | 未配置 | `deny`（硬拦，逐字同改动前） |
-| 存量弹窗用户 | **true** | 未配置 | `ask`（弹窗，逐字同改动前） |
-| 显式收紧 | true | `"deny"` | `deny`（不弹窗，直接拦） |
-| 显式放宽 | false | `"ask"` | `ask`（弹窗，仍非放行） |
-
-- **`protect.destructiveCommand`**：危险命令三选一对话框的开关（继承式）。**不变量**（234 改写）：除允许外根严格子路径的 `rm`/`mv` 外不放松系统路径安全网（`rm/mv/chmod/chown` + 系统路径；定义见 §3.2.2 `allowOutsideRoot`）；永不参与 `gitModify:"block"` 的 fallback gate —— 越界目标与 git fallback **只认 `protect.ask`**，新键不接入。
-- **`protect.protectedPathPolicy`**：硬编码/gitignore 保护写对话框的开关（继承式）。**不变量**：只治理项目内受保护路径（`isPathProtectedForModify` 通道）；项目外目标（stage 白名单越界）与 gitModify fallback 不在其治理范围内。
-- **`protect.whitelistAllow`**：项目相对 glob 列表（如 `["docs/**", "src/*.ts"]`），**只豁免 `whitelist_miss` 分类**且在 deny 分类**之前**判定（`whitelistMiss:"deny"` 时依然生效），豁免命中写节流审计 `whitelist_allow_exempt`。**与 `allow` 不同**：`allow` 只豁免 gitignore 动态保护的编辑权限；`whitelistAllow` 豁免的是"未命中 stage 写白名单"这一分类本身。**永不豁免**：受保护路径（硬编码/gitignore）、git policy、项目外目标。项目外目标由 `protect.allowOutsideRoot` 的严格子路径单独治理（是**另一条**早期放行通道，不是 `whitelistAllow` 的豁免）。
-- **`protect.allowOutsideRoot`**（234 新增）：**项目外**允许根的绝对路径列表。未设置/空数组 ⇒ 默认根 `{os.tmpdir() realpath, /tmp, /private/tmp}`；非空 ⇒ **替换**默认根（临时根不再隐含——替换发生时会写一次启动审计 `scratch_roots_replaced` 并发一条一次性通知）。语义：**只有严格子路径**可写（目标 ≠ 根且位于 `根/` 之下）；`chmod`/`chown` 在本通道治理域内（允许根的子路径 / 根本身 / glob 目标（`/tmp/*`））**恒拒**，其余项目外路径维持 234 前行为（不合成 file-arg target，带引号操作数同样进入判定）；`rm`/`mv` 在严格子路径上放行（破坏性判定在 `destructiveCommand` 解析**之前**由本通道处理）。归一化是 symlink-aware 的：解析后落在根外的链接目标一律拒绝；`/tmp/x/../..` 归一为 `/` 后按根外拒绝。**fail fast 口径**：配置项仅在三种情况启动报错 —— 非绝对路径、含 glob 元字符（`*` `?` `[` `{` `}`）、无法 canonicalize（如 ELOOP/EACCES）；**不要求**目录已存在、**不要求**是目录（临时目录稍后创建属正常）。
-- **`protect.blockedWriteBreaker`**（235 D6/D7 新增）：**写域桶**（`dynamic_write_scope` / `read_only_path`）满 `DEFAULT_MAX_VIOLATIONS`（3）之后的裁决。`"notify"`（默认）= 继续计数（计数事实保留：审计仍写 `bucketCount`/`bucketLimit`），写一条**节流**审计 `protect_breaker_notify` + 一行可执行提示，**不冻结**、pipeline 维持 `running`；`"freeze"` = 恢复 235 之前的 `violation_overflow` 冻结 + 决策菜单。**不变量**：① **child 会话恒 `notify`** —— 配置不可开启（`resolveBreakerAction` 先判角色再读配置）；② `git_policy` / `legacy` 两个桶**不受本键影响**，第三次拒绝仍冻结；③ `bash_destructive` 维持既有的"永不冻结"（advisory-only，桶上限是 `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX`）。**与 `confirmOverflow` 的关系**：两者治理的对象完全不同 —— `confirmOverflow` 管的是**确认门**（Confirm 拒绝次数 `maxConfirmRejections` 溢出）的行为，**不是** violation 桶；`blockedWriteBreaker` 只管 violation 桶满额后的冻结/通知。`/pipeline-auto` 的 `unattended`（默认 true）会把本键钉在 `"notify"`（无人可裁决决策菜单）。
-- `audit.autoDecisions`：**只控制** `pipeline_auto_decision` 一个事件（受控白名单）；生命周期/安全类审计事件恒写。缺省 `true`。
-
-**保护反馈不中断：写域桶默认只冻结以外的行为**
-
-本节是**配置视角**的摘要；机制细节（`resolveBreakerAction` 的单一判定点、逃逸与节流审计字段、`confirmOverflow` 的区分）以 §16.2 / §16.3 为准，此处不复述。
-
-**写域桶 = `notify`**：`dynamic_write_scope`（design-review 写域拒绝）与 `read_only_path`（stage 只读 / 白名单拒绝）两个桶满 `DEFAULT_MAX_VIOLATIONS`（3）后**默认不冻结**——计数继续（审计仍写 `bucketCount`/`bucketLimit`），插件写一条节流审计 `protect_breaker_notify` + 一行可执行提示，pipeline 维持 `running`，模型改道即可纠偏。`protect.blockedWriteBreaker: "freeze"` 可显式恢复 235 之前的冻结。
-
-**`violation_overflow` 仍保留给 `git_policy`**：`git_policy`（受保护阶段的 git 写命令）与 `legacy`（无 `guardSource` 的历史条目）两桶不受 `blockedWriteBreaker` 影响，第三次拒绝照旧冻结 + 决策菜单；`bash_destructive` 维持既有"永不冻结"（advisory-only，桶上限 `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX`）。
-
-**子会话恒 `notify`**：child 会话对这两个写域桶**永远** `notify`——`resolveBreakerAction` 先判角色再读配置，所以该键无法为 child 打开冻结（D7）。child 第三次命中后 `flowState` 仍为 `running`，每次调用照常拿到 `{block, reason}` 并可改道。
-
-**拒绝文案的三段式**：写域拒绝的 `FORBIDDEN` 文案由同一渲染器（`formatWriteRefusal`）产出固定的三段结构，模型读到的就是 guard 实际执行的判据——
-
-1. **首行 `summary`**：`FORBIDDEN: '<path>' ...` 说明拒绝事实与所在 stage / operation；
-2. **`Allowed now:`**：当前**真实**可写域（`describeWriteScope`，与 guard 同源）。`scoped` 下它自身再分三段：① 写域「项目内除代码目录（`allowedReadOnlyPaths`）外放行」② 交付物身份（`deliverables (identity, not a whitelist)`）③ `paused(no-change)` 自愈窗口的下一步句（见 §3.4.2）；
-3. **`Denied by <键名>: <命中项>` + 节流行 + `Next step:`**：命中来源（如 `allowedReadOnlyPaths`）、同桶重复次数提示（"change the target"——**不再**承诺熔断，因为写域桶已 `notify`）、以及一条可执行的下一步。
-
-**`warnReadOnlyWriteIntersection` / 配置冲突的两条澄清（235 DR-3-2）**：
-
-- 只读阶段的 `allowedWritePaths: ["**"]` + 非空 `allowedReadOnlyPaths: [...]` 是**设计内形态**（D5 的窄化由禁写集表达，不是冲突），**不再**产生 `readonly_write_intersection_warning`、也不写 `readOnlyIntersectionWarned`；只有"**窄**写白名单 ∧ 与读集重叠"才是真冲突（该分支的既有告警用例保持不变）。
-- 配置冲突报告里的后果陈述已改为 **D6 事实**：写域桶 `notify`（pipeline 继续 `running`）、`git_policy` / `legacy` 仍触发 `violation_overflow` 冻结、显式 `protect.blockedWriteBreaker: "freeze"` 可恢复写域桶的冻结。报告**不会**再教人"删掉代码目录禁写集"来消警。
-
-**破坏性命令拦截**
-
-插件维护破坏性命令黑名单，自动拦截危险操作（如 `sudo`、`rm -rf /`、`mkfs`、`dd of=/dev/` 等）。
-
-**检测机制**：
-
-- **模式匹配**：检查命令是否匹配预定义的破坏性模式
-- **路径启发式**：检查 `rm`/`mv`/`chmod`/`chown` 是否 targeting 系统路径（如 `/etc`、`/usr`、`.git`）
-
-**用户确认**：当 `protect.ask: true` 时，破坏性命令触发三选一对话框：
-
-1. 按默认规则拦截（block）
-2. 本次放行（allow once）
-3. 本次会话放行（allow for session）
-
-
-
-命中写白名单之外的路径时（如 clarify/plan/review 阶段写 `docs/` 以外、或只读交付阶段写源码），
-由 `protect.whitelistMiss` 决定处置方式。
-
-**三态表**：
+命中写白名单之外的路径时（例如只读阶段写源码、或写到项目外的非允许根），由它决定处置：
 
 | 模式 | 行为 | 审计 |
 | --- | --- | --- |
-| `"ask"`（默认） | 一次合并菜单询问（批量目标、`… +N` 折叠）；无 UI 时退化为 deny（fail-closed） | `pipeline_write_ask`、`pipeline_write_ask_denied`、`whitelist_miss_*` |
-| `"deny"` | 立即拦截（与 218 之前 HEAD 行为逐字节一致，计入 `read_only_path` violation 桶） | `whitelist_miss_allowed` 不出现 |
-| `"allow"` | 放行并留痕 | `whitelist_miss_allowed` |
+| `"ask"`（默认） | 一次合并菜单询问（批量目标折叠成 `… +N`）；无 UI 时退化为拒绝（fail-closed） | `pipeline_write_ask`、`pipeline_write_ask_denied`、`whitelist_miss_*` |
+| `"deny"` | 立即拦截（与 218 之前逐字节一致，计入 `read_only_path` 桶） | 不写 `whitelist_miss_allowed` |
+| `"allow"` | 放行并留痕（每阶段+类别 60 秒节流） | `whitelist_miss_allowed` |
 
-**四级解析链**（优先级从高到低）：
+**四级解析链**（高 → 低）：
 
 1. `stages.{stage}.protect.whitelistMiss`（阶段块，单值）
-2. `protect.whitelistMiss.stages.{stage}`（全局表中的阶段覆盖）
+2. `protect.whitelistMiss.stages.{stage}`（全局表里的阶段覆盖）
 3. `protect.whitelistMiss.mode`（或字符串简写 `protect.whitelistMiss` 本身）
-4. 缺省 `"ask"`（不可识别的形状也降级为 `"ask"`，绝不降级为 `"deny"`）
+4. 缺省 `"ask"`（形状不可识别也降级为 `ask`，绝不降级为 `deny`）
 
-**no-UI 退化**：宿主无可用菜单（声明 `hasUI=false`，或声明与控件不一致、无可用 `ui.select`）时，凡需要人工决策的批次——`ask` 模式的越界写、以及 `allow` 模式含受保护路径的混合批次（受保护优先）——一律退化为**可见 `deny`**（fail-closed，计入 `read_only_path`，reason 携带出口提示），并记 `whitelist_miss_no_ui_fallback`（warn）。218 round-3 review #6：退化可见性与 `mode` 无关。
+**无 UI 退化**：宿主没有可用菜单时，凡需要人工决策的批次（`ask` 模式的越界写、`allow` 模式下含受保护路径的混合批次）一律退化为**可见的拒绝**（fail-closed，计入 `read_only_path`，原因里带出口提示），并记 `whitelist_miss_no_ui_fallback`。
 
-**安全边界**（白名单处置「只放松、不放行」）：
+**安全边界**：`whitelistMiss` 只放松「白名单未命中」这一层——硬编码保护、gitignore 动态保护、git 策略、破坏性命令检查都在自己的通道里先决策，不受它影响；`allow` 模式也不放开任何受保护路径。连续拒绝按阶段计数，超过阈值升级为冻结并记 `whitelist_miss_denial_overflow`；`rollback` / `restart` / `rewind_last_round` 清空计数，`resume` **不**清空（同一决策周期内的连续拒绝仍要能升级）。
 
-- 硬编码保护（`.pi/`、`AGENTS.md`、`.git/`）、gitignore 动态保护、git 策略、
-  破坏性命令检查**均不受 `whitelistMiss` 影响**——这些层在自己的通道里先做决策；
-- `allow` 仅放松「白名单未命中」这一层，**不放开**任何受保护路径；
-- 连续 Deny 计数按阶段持久化（`meta.whitelistMissDenials`），超过阈值升级冻结并记
-  `whitelist_miss_denial_overflow`；`rollback` / `restart` / `rewind_last_round` 清空计数，
-  `resume` 不清空（同一决策周期内连续拒绝必须仍能升级）。
+**写域桶满额后你会看到什么**（`blockedWriteBreaker` 的用户可见面）：`dynamic_write_scope`（design-review 写域拒绝）与 `read_only_path`（只读/白名单拒绝）两个桶满 3 次后默认**不冻结**——计数继续、写一条节流审计 `protect_breaker_notify` + 一行可执行提示，pipeline 维持 `running`，模型改道即可纠偏；显式 `"freeze"` 才恢复冻结。child 会话在这两个桶上**永远**只提示、不冻结。`git_policy`（受保护阶段的 git 写命令）与 `legacy`（无来源标记的历史条目）两个桶第三次拒绝仍冻结 + 弹菜单。
 
-**旧行为迁移**：需要 218 之前「越界写=硬阻断」语义的项目，请显式配置
-`"whitelistMiss": "deny"`（全局或按阶段）。
+**拒绝文案的三段式**（模型读到的就是判据）：首行说明拒绝事实与所在阶段；`Allowed now:` 列出当前**真实**可写域（含「项目内除代码目录外放行」「交付物身份不等于白名单」「暂停自愈窗口的下一步」）；最后 `Denied by <键名>: <命中项>` + 节流提示 + `Next step:` 一条可执行的改法。
 
-**clarify/plan/design-review/review 默认行为（235 D5）**：
-
-- 写范围：项目内除代码目录（`allowedReadOnlyPaths`，默认 `["src/", "scripts/"]`，可整体替换）外的全部路径；项目外/临时目录按 `protect.allowOutsideRoot` 治理（允许根子路径放行并写 `scratch_*` 审计，其余按 `whitelistMiss` 三态）
-- `docs/` 不再是默认白名单 — 它本来就是项目内非代码目录，天然可写
-- Bash：仅允许只读 git 子命令（`git log`、`git status`、`git diff`、`git show`），`git add`/`git commit`/`git push` 因不匹配任何前缀天然被拒
-- 可读取全项目（读不受限）
-- review 启用 verify：`结论：(通过|不通过)` 由 verify.md 规则校验结论存在；结论由模型经 `stage_advance({ reviewConclusion: "fail" })` 声明后自动路由至 fix；未声明则退回 verify + confirm 门
-
-**违规反馈**：
-
-- 拦截返回 `{ block: true, reason: "FORBIDDEN: '<path>' not in allowed write paths for '<stage>' stage." }`
-- Reason 自动包含目标路径与当前 stage，喂回模型可自解释
-- 不冻结 pipeline、不计入 loop 失败计数（沿用全局保护语义）
+**只读阶段「全量写 + 代码目录禁写」不是配置冲突**：只读阶段的 `allowedWritePaths: ["**"]` 与 `allowedReadOnlyPaths: [...]` 是设计内形态（窄化由禁写集表达），不会产生「读写交集」告警；只有「**窄**写白名单 ∧ 与只读集重叠」才是真冲突。
 
 ### 3.3 Stage 写域与只读保护
 
+两层叠加：`allowedWritePaths` 说「本阶段允许写哪里」，`allowedReadOnlyPaths` 说「即使在写域内也禁止写哪里」，后者优先。
+
 #### 3.3.1 allowedWritePaths 写白名单
 
-
-
-在 `protect` 全局保护之外，插件还支持 **per-stage 写白名单**，限定各阶段可写文件范围，形成"stage 白名单 + 全局黑名单"混合模型。
-
-**配置位置**：`stages.{stage}.allowedWritePaths`
+配置位置：`stages.{stage}.allowedWritePaths`。
 
 ```jsonc
 {
   "stages": {
     "plan": {
-      // 235 D5 默认：全量写 + 代码目录禁写（不是 docs 白名单）
-      "allowedWritePaths": ["**"],
-      "allowedReadOnlyPaths": ["src/", "scripts/"]  // 默认代码目录，可整体替换
+      "allowedWritePaths": ["**"],                    // 只读阶段默认：项目内全量写，代码目录由只读集表达
+      "allowedReadOnlyPaths": ["src/", "scripts/"]     // 默认代码目录，整体替换
     },
     "develop": {
-      "allowedWritePaths": ["**"]  // 默认值：全放开（项目外仍受 allowOutsideRoot 之外通道治理）
+      "allowedWritePaths": ["**"]                      // develop/fix 默认：全放开（项目外仍由 allowOutsideRoot 治理）
     }
   }
 }
 ```
 
-**默认值**（未显式配置时自动应用）：
+| 写法 | 含义 |
+| --- | --- |
+| `["**"]` | 全放开，本阶段不做写限制（全局 protect 链照常生效） |
+| `[]` | 完全禁写 |
+| `["docs/", "src/"]` | 目录前缀匹配，只允许写这些目录下的文件 |
 
-- `clarify` / `plan` / `design-review` / `review`（235 D5）：`["**"]` 全量写 **减去** 代码目录禁写集 `allowedReadOnlyPaths: ["src/", "scripts/"]` — 项目内除代码目录外放行，项目外/临时目录按 `protect.allowOutsideRoot` 治理（DR-2-3）
-- `develop` / `fix`：`["**"]` — 全放开，维持原有全局保护链
+**默认值**（未显式配置时）：`clarify` / `plan` / `design-review` / `review` = `["**"]` 减去代码目录禁写集（见 3.3.2）；`develop` / `fix` = `["**"]`。显式配置**整体替换**默认值。
 
-**语义规则**：
+**与全局 protect 的关系**：写白名单命中会**豁免**gitignore 写保护（白名单即本阶段授权）；硬编码保护路径（`.pi/`、`AGENTS.md`、`.git/`）**不可豁免**；`git add` / `git commit` 仍走内容级保护；读通道（read、只读 bash）不受白名单限制。
 
-- `"**"`：全放开，本 stage 不做写限制（全局 protect 链照常生效）
-- `[]`：完全禁写，本 stage 不允许任何写操作
-- `["docs/", "src/"]`：目录前缀匹配，仅允许写这些目录下的文件
-- 显式配置会**覆盖**默认值；未配置则落到 stage 类型默认值
+越界写的处置（`ask` / `deny` / `allow` 与四级解析链）见 3.2。
 
-**与全局 protect 的关系**：
-
-- Stage 白名单命中 → **豁免**全局 gitignore 写保护（白名单即本 stage 授权）
-- 硬编码保护路径（`.pi/`、`AGENTS.md`、`.git/`）**不可豁免**，即使白名单命中仍 block
-- `git add` / `git commit` 仍走全局内容级保护，不受 stage 白名单影响
-- 读通道（read 工具、只读 bash）不受白名单限制
-
+**违规反馈**：拒绝时返回 `FORBIDDEN: '<path>' not in allowed write paths for '<stage>' stage.`，原因里带目标路径与阶段名，模型可据此改道；不冻结、不计入失败计数。
 
 #### 3.3.2 allowedReadOnlyPaths 与代码目录
 
+`allowedReadOnlyPaths` 是本阶段**只读集**，确保关键文档或代码目录在特定阶段不被改动。配置位置：`stages.{stage}.allowedReadOnlyPaths`。
 
+| 阶段 | 默认值 | 目的 |
+| --- | --- | --- |
+| `clarify` / `plan` / `design-review` / `review` | `["src/", "scripts/"]` | 只读阶段禁止改代码 |
+| `develop` / `fix` | `["docs/design/*_Plan.md"]` | 实现期间计划文档只读，保证需求与设计不被就地改掉 |
 
-`allowedReadOnlyPaths` 为 stage 配置**只读路径集**，确保关键文档在特定阶段不被修改。
+**只读四阶段：声明本工程的代码目录**
 
-**配置位置**：`stages.{stage}.allowedReadOnlyPaths`
-
-```jsonc
-{
-  "stages": {
-    "develop": {
-      "allowedReadOnlyPaths": ["docs/design/*_Plan.md"]  // 默认值
-    },
-    "fix": {
-      "allowedReadOnlyPaths": ["docs/design/*_Plan.md"]  // 默认值
-    },
-    "plan": {
-      "allowedReadOnlyPaths": ["src/", "scripts/"]  // 235 D5 默认：代码目录禁写
-    }
-  }
-}
-```
-
-
-
-
-只读四阶段（`clarify` / `plan` / `design-review` / `review`）的默认写域是
-**"项目内除代码目录外放行"**，代码目录由 `allowedReadOnlyPaths` **唯一**表达。
-以下片段可直接复制进工程 `pipeline_loop.json`（`scripts/` 之外还有其余代码目录的工程必须显式声明）：
+只读四阶段（`clarify` / `plan` / `design-review` / `review`）的默认写域是「项目内除代码目录外放行」，代码目录**只**由 `allowedReadOnlyPaths` 表达。以下片段可直接复制进你的 `pipeline_loop.json`（除 `scripts/` 之外还有别的代码目录时必须显式声明）：
 
 ```jsonc
 // pipeline_loop.json — read-only stages deny CODE directories only.
@@ -875,54 +717,46 @@ develop/fix 阶段配置 `verify.selfVerifySkip: true` 时：
 }
 ```
 
-**三条迁移说明**：
+三条迁移说明：
 
-1. 默认集合是 `["src/", "scripts/"]`；其余代码目录（`app/`、`packages/`、`services/` 等）**默认仍可写**，必须由工程显式声明 — 漏配即该目录在只读阶段可写。
+1. 默认集合是 `["src/", "scripts/"]`；其余代码目录（`app/`、`packages/`、`services/` 等）**默认仍可写**，必须由工程显式声明——漏配即该目录在只读阶段可写。
 2. 显式配置**整体替换**默认（不是叠加）。
-3. 迁移检查方法：在目标工程的只读阶段尝试 `write <code-dir>/__probe.ts`，应得到含 `allowedReadOnlyPaths` 的 `FORBIDDEN` 拒绝文案。
+3. 自查方法：在目标工程的只读阶段尝试 `write <code-dir>/__probe.ts`，应得到含 `allowedReadOnlyPaths` 的 `FORBIDDEN` 拒绝文案。
 
-**项目外行为（DR-2-3）**：只读四阶段的项目外目标**仍由 `protect.allowOutsideRoot` 约束** — `allowedWritePaths: ["**"]` 只放开项目内，不放开项目外；`develop` / `fix` 保持既有"项目外不受该根限制"的行为不变。D5 不是全放开。
+**项目外行为（DR-2-3）**：只读四阶段的项目外目标仍由 `protect.allowOutsideRoot` 约束——`allowedWritePaths: ["**"]` 只放开**项目内**，不放开项目外；`develop` / `fix` 保持「项目外不受该根限制」的既有行为。这不是「全放开」。
 
-**设计意图**：
+**两条实践建议**：
 
-- **保护 plan 本体只读**：develop/fix 阶段可自由编写代码，但 plan 文档（`*_Plan.md`）在整个实现周期内不可修改，确保需求与设计的完整性
-- **建议使用精确形态 `*_Plan.md`**：glob 中 `*` 匹配 `[^/]*`（不含路径分隔符），`*_Plan.md` 精确匹配 plan 文档本身，不会意外覆盖 commit 文档等衍生文件
-- **`_Develop_Commit.md` 属框架契约交付物，已被判定层豁免**：develop/fix 阶段写入 `docs/design/{reqBase}_Develop_Commit.md`（201 命名 v2；历史 `*_plan_commit.md` 旧名同样豁免）时，判定层自动跳过只读拦截（审计事件 `readonly_exempt_applied`），无需手动配置白名单
-
-**优先级**：只读优先于写白名单（F8 设计）——当路径同时命中 `allowedWritePaths` 和 `allowedReadOnlyPaths` 时，只读拦截生效（豁免路径除外）。
-
+- **保护 plan 本体只读**：develop/fix 可自由写代码，但 `*_Plan.md` 在整个实现周期内不可修改。glob 里 `*` 只匹配 `[^/]*`，所以用精确形态 `*_Plan.md`，不要用会顺手覆盖衍生文件的宽泛写法。
+- **`_Develop_Commit.md` 已被判定层豁免**：develop/fix 写 `docs/design/{reqBase}_Develop_Commit.md`（历史旧名 `*_plan_commit.md` 同样豁免）时自动跳过只读拦截，审计记 `readonly_exempt_applied`，无需手工加白名单。
 
 #### 3.3.3 交集优先级与 paused 自愈窗口
 
+**优先级**：只读优先于写白名单——路径同时命中 `allowedWritePaths` 与 `allowedReadOnlyPaths` 时，**只读拦截生效**（上面说的 commit 文档豁免除外）。
 
-
-design-review 的 update / review 子代理工作时，写权限由**一套规则**决定，而不是"可写文件清单"。四个输入，缺一不可：
+**design-review 的写域由四个输入决定**：
 
 | 输入 | 回答的问题 | 默认 |
 | --- | --- | --- |
-| 阶段只读语义（`phase` + `mode`） | "此刻有没有写权限"——`scoped` 有、`paused` 的决策锚窗口与 `blocked` 无（fail-closed） | 按 lifecycle 判定，不可配置 |
-| 代码目录 `allowedReadOnlyPaths` | "项目内哪些目录恒定禁写"——命中即 `code_deny` | `["src/", "scripts/"]`（D5） |
-| `protect.allowOutsideRoot` | "项目外的 scratch 文件写在哪"——只有允许根的**严格子路径**可写 | `{os.tmpdir() realpath, /tmp, /private/tmp}` |
-| `protect.gitignoreModify` | "gitignored 路径能不能改"——不影响提交拦截 | `"protect"` |
+| 阶段生命周期状态 | 此刻有没有写权限（决策锚窗口没有，失败即拒） | 按生命周期判定，不可配置 |
+| `allowedReadOnlyPaths` | 项目内哪些目录恒定禁写 | `["src/", "scripts/"]` |
+| `protect.allowOutsideRoot` | 项目外的 scratch 文件写在哪 | OS 临时根 |
+| `protect.gitignoreModify` | gitignored 路径能不能改 | `"protect"` |
 
-**一条规则**：`scoped` 模式下，**项目内非代码目录**的任意路径可写；代码目录（`allowedReadOnlyPaths`）恒拒（`code_deny`）；项目外目标由 `protect.allowOutsideRoot` 另行治理，**不在 scoped 内 fail-closed**；gitignored 路径的修改权由 `protect.gitignoreModify` 决定（`git add`/`commit` 拦截不因此放开）。
+**一条规则**：正常工作时**项目内非代码目录**任意路径可写；代码目录恒拒；项目外由 `allowOutsideRoot` 另行治理；gitignored 路径的修改权由 `gitignoreModify` 决定（`git add`/`commit` 不因此放开）。
 
-**交付物身份：只判定、不拦截**。plan / review 报告 / update 回执三个路径是**身份（identity）**，不是白名单：提示词会以 `deliverables (identity, not a whitelist)` 渲染它们，验证层用它核对"改动是否落在该轮的交付物上"；但**写域判定不再以"是否等于交付物"为依据**——写入未列出的非代码目录路径不会因为"不是交付物"而被拦。反过来，交付物本身若落在保护面内（`preflightUpdateScope` 按 `plan` 阶段的 protect 链与只读集预检），派发前就会以 `update_scope_conflict` 拦下并明确报**交付物身份冲突**，而不是等执行体写到一半才发现。
+**交付物是「身份」，不是白名单**：plan、评审报告、修订回执三个路径会被渲染成「本轮的交付物」，用来核对改动是否落在该轮范围内；但写域判定**不再**以「是否等于交付物」为依据——写到未列出的非代码目录路径不会因为「不是交付物」被拦。反过来，若交付物本身落在保护面内，派发前就会以「交付物身份冲突」拦下，而不是等写了一半才发现。
 
-**paused 的两个豁口**（其余 paused 一律 `readonly`、可写域为 `nothing`）：
+**paused 的两个豁口**（其余暂停一律只读）：
 
-1. **review 报告豁口**：非决策锚的 paused（`pauseReason` 不是 `decision-pending` / `new-decision`）且当前 operation 是 `review` 时，该轮的 `reportDoc` 保持可写——执行体要能把报告落盘。决策锚窗口**不**开（人要读的正是决策所哈希的内容）。
-2. **`no-change` 的 update 豁口**（235 D2 自愈）：`phase === "paused"` ∧ operation 为 `update` ∧ `pauseReason === "no-change"` 时，写域**与 update 运行时完全相同**（plan + 该轮回执），并额外渲染一句"把修订 persist 下来，下一次 settle 会重新验证同一 operation"。`drift` / `update-invalid` / `executor-failed` / `unknown-dispatch` 等**不**开豁口——那些原因意味着循环读到的内容不可信，放宽会让修订掩盖真实故障。
-
-**判定与证据的分工**：写域判定（上式）只回答"能不能写"；"评审期是否夹带了业务代码"由机械证据兜住（D10 三证据链：放行记账 + dispatch 期 git-status 基线 + 交付物绑定），命中即 update `invalid`。`scope_violation` 仍是硬失败，不受本小节的放宽影响。
+1. **评审报告豁口**：非决策锚的暂停（暂停原因不是「等待决策」）且当前操作是评审时，本轮报告文档保持可写——执行体要能把报告落盘。决策锚窗口**不**开（人要读的正是决策所依据的内容）。
+2. **`no-change` 自愈豁口**：暂停原因为 `no-change` 的修订操作，写域与本轮正常修订完全相同，并额外提示「把修订落盘，下一次 settle 会重新验证同一操作」。`drift` / `update-invalid` / `executor-failed` 等**不**开豁口——那些原因意味着读到的内容不可信，放宽会让修订掩盖真实故障。
 
 ### 3.4 目录与归档
 
 #### 3.4.1 候选文档目录（docs.stageDirs）
 
-
-
-配置 `/pipeline-start` 文档候选菜单扫描的目录：stage → 项目相对目录，菜单只列出该目录下的候选 `.md` 文档。
+`/pipeline-start` 的候选菜单扫描哪些目录：阶段 → 项目相对目录。
 
 ```jsonc
 {
@@ -939,29 +773,20 @@ design-review 的 update / review 子代理工作时，写权限由**一套规�
 }
 ```
 
-**自动匹配规则**（未配置 `docs` 块时内置生效，无需手写）：
+**自动匹配**（未配置 `docs.stageDirs` 时内置生效，无需手写）：`clarify` / `plan` / `design-review` / `develop` / `review` → `docs/design`；`fix` → `docs/review`。
 
-- `clarify` / `plan` / `design-review` / `develop` / `review` → `docs/design`
-- `fix` → `docs/review`
+**候选菜单行为**：
 
-**候选菜单行为（Q3-A）**：
+- 候选按修改时间降序，**最多 5 个**单选；
+- 未传 `doc_file` 且存在有效候选时弹菜单；显式传 `doc_file` 行为不变；
+- 每阶段按角色过滤：`clarify` / `plan` → 需求文档（`^\d+_.+\.md$`，排除 `*_Plan.md` 与 `Code_Review_*`）；`design-review` / `develop` → `*_Plan.md`；`review` → `*_Develop_Commit.md`；`fix` → `Code_Review_*.md`；
+- 无候选时跨 `archive.dirs` 各目录取最新文档并提示；仍无则允许手动输入或取消。
 
-- 候选按 **mtime 降序**（最新优先），**最多 5 个**单选
-- 未传 `doc_file` 且存在有效候选时弹出 TUI 菜单；显式传入 `doc_file` 的行为不变
-- 每个阶段按角色过滤候选：`clarify`/`plan` → 需求文档（`^\d+_.+\.md$`，排除 `*_Plan.md` 与 `Code_Review_*`）；`design-review`/`develop` → `*_Plan.md`；`review` → `*_Develop_Commit.md`；`fix` → `Code_Review_*.md`
-- 无候选时兜底：跨 `archive.dirs` 全部目录取**最新**文档并提示；全无 → 提供手动输入路径 / 取消（取消保持原 `doc_file` 必填错误提示）
-
-**边界**：
-
-- 目录不存在或无匹配文件 → 静默跳过该目录（不报错）
-- `docs.stageDirs` **不参与** `protect` 保护链（不豁免也不额外拦截）
-
+**边界**：目录不存在或无匹配文件 → 静默跳过（不报错）；`docs.stageDirs` **不参与** `protect` 保护链（既不豁免也不额外拦截）。
 
 #### 3.4.2 交付物 / 评审 / 任务目录（docs.designDir / docs.reviewDir / docs.jobsDir）
 
-
-
-三个**可选**键决定插件运行期使用的目录（项目相对路径）。不配置时内置默认值与历史行为完全一致。
+三个**可选**键决定运行期使用的目录（项目相对路径）。不配置时与历史行为完全一致。
 
 ```jsonc
 {
@@ -973,38 +798,26 @@ design-review 的 update / review 子代理工作时，写权限由**一套规�
 }
 ```
 
-**默认布局**（未配置即内置生效）：
-
-| 键 | 默认值 | 覆盖内容 |
+| 键 | 默认值 | 影响面 |
 | --- | --- | --- |
-| `docs.designDir` | `docs/design` | 需求文档目录、plan doc、commit doc、design-review 报告；clarify/plan/design-review/review 阶段的写白名单；develop/fix 的 `*_Plan.md` 只读保护 |
-| `docs.reviewDir` | `docs/review` | code review 报告 glob、`/pipeline-start` 的 `fix` 候选菜单 |
-| `docs.jobsDir` | `docs/jobs` | `/pipeline-auto` 扫描目录、`--job <id>` 校验、命令文案；**不建目录、不归档** |
+| `docs.designDir` | `docs/design` | 需求文档、plan、commit doc、design-review 报告；develop/fix 的 `*_Plan.md` 只读保护 |
+| `docs.reviewDir` | `docs/review` | code review 报告的匹配范围、`/pipeline-start` 的 `fix` 候选菜单 |
+| `docs.jobsDir` | `docs/jobs` | `/pipeline-auto` 的扫描目录、`--job <id>` 校验与命令文案；**不建目录、不归档** |
 
-**优先级（单一解析器）**：
+**优先级**（单一解析器，高 → 低）：显式 `docs.designDir` / `docs.reviewDir` / `docs.jobsDir` → 由 `docs.stageDirs` 派生（`designDir` ← plan/develop；`reviewDir` ← review/fix；`jobsDir` **不**派生）→ 内置默认值。`stageDirs` 里等于默认值的条目不会「压住」显式键；显式键与派生值不一致时告警一次并说明以哪个为准。
 
-1. 显式 `docs.designDir` / `docs.reviewDir` / `docs.jobsDir`
-2. 由 `docs.stageDirs` 派生（`designDir` ← `plan`、`develop`；`reviewDir` ← `review`、`fix`；`jobsDir` **不**派生）
-3. 内置默认值
-
-> `docs.stageDirs` 里**等于默认值**的条目不再“压住”显式目录键；只有**非默认**的 `stageDirs` 值才在文档候选菜单中优先。显式键与派生值不一致时会 warn 一次并说明以哪个为准。
-
-**校验（fail-open）**：值必须是**非空相对路径**且不含 `..` 段。绝对路径（含 Windows 盘符）、空串、越界路径 → `console.warn` 一次并**回落**到派生值/默认值，不阻塞初始化。
+**校验（fail-open）**：值必须是非空相对路径且不含 `..` 段；绝对路径、空串、越界路径 → 告警一次并回落到派生值/默认值，不阻塞初始化。
 
 **联动影响**：
 
-- **阶段写白名单（235 D5 起只读阶段不再使用 docs 白名单）**：`clarify` / `plan` / `design-review` / `review` 的默认写域改为"项目内除代码目录外放行"（`allowedWritePaths:["**"]` + `allowedReadOnlyPaths:[...DEFAULT_CODE_WRITE_DENY]`），**追加式目录（designDir/reviewDir）对只读阶段失效**；`develop` / `fix` 的 `allowedReadOnlyPaths` 保留 planGlob 规则（`<designDir>/*_Plan.md`）。显式配置的 `allowedWritePaths` / `allowedReadOnlyPaths` 永远优先，不被覆盖。
-- **verify 识别层**：verify 规则解析同时接受“配置目录”与“默认目录”两种 glob，改目录后既有 `verify.md` 不会因 glob 不匹配而失效。
-- **归档范围**：优先级 `archive.dirs` → `docs.stageDirs` 去重值 → `[designDir, reviewDir]` → `["docs"]`。`jobsDir` **永不**归档。
-- **`/pipeline-init` 建目录**：创建 `designDir` + `reviewDir`（幂等、去重），**不创建** `jobsDir`（任务文件由用户维护）。
+- **阶段写域**：只读四阶段不再使用 docs 白名单（默认「项目内除代码目录外放行」），**追加式目录对只读阶段失效**；`develop` / `fix` 的只读集仍按 `*_Plan.md` 规则派生。显式配置的 `allowedWritePaths` / `allowedReadOnlyPaths` 永远优先。
+- **verify 识别层**：规则解析同时接受「配置目录」与「默认目录」两种形式，改目录后既有 `verify.md` 不会因不匹配而失效。
+- **归档范围**：`archive.dirs` → `docs.stageDirs` 去重值 → `[designDir, reviewDir]` → `["docs"]`。`jobsDir` **永不**归档。
+- **`/pipeline-init` 建目录**：创建 `designDir` + `reviewDir`（幂等去重），**不创建** `jobsDir`（任务文件由你维护）。
 
-**⚠️ 修改目录后必须重跑 `/pipeline-init`**：已安装的 `.pi/references/*_spec/verify.md`、`.pi/skills/*/SKILL.md`（含 managed block）与 `.pi/auto_job_loop_template.yaml` 里的目录是**安装期**渲染的。改配置但不重跑，已装 `verify.md` 里的旧目录字面量既不是“当前配置目录”也不是“默认目录”，判定层会保留原 glob（不做收窄）——这是**已知退化**，重跑 `/pipeline-init` 即可消除。
-
----
+**⚠️ 修改目录后必须重跑 `/pipeline-init`**：已安装的 `.pi/references/*_spec/verify.md`、`.pi/skills/*/SKILL.md`（含托管段落）与 `.pi/auto_job_loop_template.yaml` 里的目录是**安装期**渲染的。改了配置却不重跑，已装 `verify.md` 里的旧目录字面量既不是「当前配置目录」也不是「默认目录」，判定层会保留原规则（不做收窄）——重跑 `/pipeline-init` 即可消除。
 
 #### 3.4.3 归档配置（archive.*）与 /pipeline-archive
-
-
 
 ```jsonc
 {
@@ -1016,67 +829,66 @@ design-review 的 update / review 子代理工作时，写权限由**一套规�
 }
 ```
 
-**scan 范围规则**：
+**扫描范围**：
 
-- `archive.dirs` 逐项**递归**扫描，收集**所有文件类型**；`history/` 子目录**不排除**
-- `.pi/audit` 审计目录**恒定**额外纳入扫描（无需配置）
-- 未配置 `archive.dirs` 时 → 回落取 `docs.stageDirs` 的目录值；仍未配置 → `["docs"]`
-- 时间过滤：`now − mtime > 阈值 × 86_400_000`（严格 `>`；恰好 N 天旧的文件**不**归档，多 1ms 即归档）
+- `archive.dirs` 逐项**递归**扫描，收集**所有文件类型**；`history/` 子目录不排除；
+- `{auditDir}` 审计目录**恒定**额外纳入（无需配置）；
+- 未配置 `archive.dirs` 时回落到 `docs.stageDirs` 的目录值；仍未配置则 `["docs"]`；
+- 时间过滤：`现在 − mtime > 阈值 × 86_400_000`（严格大于；恰好 N 天旧的文件**不**归档，多 1 毫秒即归档）。
 
-**落点解析规则（dest）**：
+**落点（`dest`）**：
 
-- 相对值（默认）→ 解析到 `<os.homedir()>/<dest>`；默认 `pi-pipeline-archive`
-- `~/foo` → 展开到用户 HOME；绝对路径 → 原样使用
-- 含 `..` 段的非法值 → 警告并回落 `pi-pipeline-archive`
-- 执行前 `mkdir -p` 创建落点目录
+- 相对值（默认）→ 解析到 `<HOME>/<dest>`，默认 `pi-pipeline-archive`；
+- `~/foo` → 展开到 HOME；绝对路径 → 原样使用；
+- 含 `..` 的非法值 → 告警并回落 `pi-pipeline-archive`；
+- 执行前 `mkdir -p` 创建落点。
 
-**zip 命名规则**：`yyyy_MM_dd_HHmmssSSS_pipeline[_namesuffix].zip`（本地时区，末尾为 3 位毫秒 `SSS`；示例 `2026_10_19_142507420_pipeline_pi-pipeline-loop.zip`）。
+**zip 命名**：`yyyy_MM_dd_HHmmssSSS_pipeline[_namesuffix].zip`（本地时区，末尾 3 位毫秒；例如 `2026_10_19_142507420_pipeline_pi-pipeline-loop.zip`）。
 
-- `namesuffix`（可选）：配置后追加 `_{清洗后的值}`；值中的空白与非法文件名字符（`/`、`\`、`:*?"<>|` 等）替换为单个 `-` 并合并连续 `-`、去除首尾 `.`/`-`、限长 64 个字符，清洗结果为空则忽略（不含 `.zip` 扩展名，命名层统一追加）。
-- **fail-closed**：目标 zip 已存在时归档失败——不 zip、不删除源文件，写 `pipeline_archive_error` 审计。zip 内部路径为**项目相对**路径。
+- `namesuffix`（可选）：追加 `_{清洗后的值}`；空白与非法文件名字符（`/`、`\`、`:*?"<>|` 等）替换为单个 `-`、合并连续 `-`、去首尾 `.`/`-`、限长 64 字符；清洗结果为空则忽略。
+- **fail-closed**：目标 zip 已存在时归档失败——不 zip、不删除源文件，写 `pipeline_archive_error` 审计。zip 内部路径为项目相对路径。
 
-**活跃文档保护**：当前 pipeline 的 `requirementDoc` 及其同 base 衍生文档（`*_Plan.md`、`*_Develop_Commit.md`、`Design_Review_*_Design.md`、`Code_Review_*_Develop_Commit_*.md`、`Design_Review_Update_*` 回执）**永不**纳入扫描/删除。
+**活跃文档保护**：当前流水线的需求文档及其同 base 衍生文档（`*_Plan.md`、`*_Develop_Commit.md`、`Design_Review_*_Design.md`、`Code_Review_*`、`Design_Review_Update_*` 回执）**永不**纳入扫描/删除。
 
-**/pipeline-archive 命令**（TUI-only、无参数）：
+**`/pipeline-archive` 命令**（仅交互会话、无参数）：
 
-| 步骤            | 说明                                                                                                                           |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| 1. TUI 守卫     | 无交互会话（无 `ui.select`）→ 提示后中止，写 `pipeline_archive_no_ui` 审计，**不执行任何变更**                                 |
-| 2. 阈值菜单     | 三选一：7 天 / 3 天 / 1 天（内置常量，不可配置）；Esc/取消即中止                                                               |
-| 3. 扫描 + 审计  | 递归收集目标并写 `pipeline_archive_scan`（阈值、数量、字节数、缺失目录、跳过数）                                               |
-| 4. dry-run 预览 | `ui.content` markdown 列出待归档文件（≤10 行 + 溢出提示）、总大小与落点                                                        |
-| 5. 动作菜单     | **Move to zip**（打包后删源）/ **Delete permanently**（直接删除）/ Cancel                                                      |
-| 6. 二次确认     | `ui.confirm` 或等价 Yes/No 弹窗；**默认取消**语义——只有显式确认才执行                                                          |
-| 7. 执行         | zip 失败**永不**删除源文件；成功后删除源并清理空目录（扫描范围根目录本身保留）                                                 |
-| 8. 结果反馈     | 完成消息 + `pipeline_archive_executed`（action=move/delete、zipPath、删除计数）；失败写 `pipeline_archive_error`（含错误详情） |
+| 步骤 | 说明 |
+| --- | --- |
+| 1. 交互守卫 | 无交互会话 → 提示后中止并写审计，**不执行任何变更** |
+| 2. 阈值菜单 | 三选一：7 天 / 3 天 / 1 天（内置常量）；取消即中止 |
+| 3. 扫描 + 审计 | 递归收集目标，记阈值、数量、字节数、缺失目录与跳过数 |
+| 4. 预览 | 列出待归档文件（最多 10 行 + 溢出提示）、总大小与落点 |
+| 5. 动作菜单 | **Move to zip**（打包后删源）/ **Delete permanently**（直接删除）/ Cancel |
+| 6. 二次确认 | 默认取消语义——只有显式确认才执行 |
+| 7. 执行 | zip 失败**永不**删除源文件；成功后删除源并清理空目录（扫描根目录本身保留） |
+| 8. 结果反馈 | 完成消息 + 执行审计（动作、zip 路径、删除计数）；失败写 error 级审计 |
 
-**取消/失败安全汇总**：任意取消路径零变更并存审计；zip 不可用或失败 → 源文件原样保留 + error 级审计；删除单个文件失败不影响其余删除，错误全量反馈。
-
----
+**取消/失败安全汇总**：任意取消路径零变更并存审计；zip 不可用或失败 → 源文件原样保留；单个文件删除失败不影响其余删除，错误全量反馈。
 
 ### 3.5 verify.md 规则语法
 
-每个阶段一份 `verify.md`（`.pi/references/{stage}_spec/verify.md`），它是该阶段「交付物是否达标」的唯一判据。
+每个阶段一份 `verify.md`（位于 `.pi/references/{stage}_spec/verify.md`，**一份只服务一个阶段**）。插件只读它的 **YAML frontmatter**（结构化规则）和其中的运行时锚点；Markdown 正文不会发给模型，正文是写给人看的契约说明。所以**校验意图一定要写进 frontmatter**。
 
 #### 3.5.1 文件结构与 frontmatter 顶层键
-
-
-
-verify.md 使用 YAML frontmatter 格式。**闭合分隔符 `---` 必须独立成行**：
 
 ```markdown
 ---
 rules:
-  requiredFiles:
-    - "output.md"
-  mode: and
+  path: "{requirementDoc}"
+  groups:
+    - name: full-und-confirmed
+      rules:
+        - type: fileContentPattern
+          runtime: modelConfirm
+          patterns: ["^##\\s*模型确认", "^##\\s*Model\\s+Confirmation"]
 ---
-Verify the delivery items...
+（正文：给人读的说明）
 ```
 
-**错误格式**（会导致 `mode: and` 静默降级为 `mode: or`）：
+**格式硬规则**：闭合分隔符 `---` **必须独立成行**。写成 `mode: and---`（分隔符粘在值后面）会让 `mode: and` 静默降级为 `or`。
 
 ```markdown
+# 错误格式（mode: and 会静默变成 or）
 ---
 rules:
   requiredFiles:
@@ -1085,31 +897,28 @@ rules:
 Verify the delivery items...
 ```
 
-`/pipeline-init 1` 会自动清洗已损坏的文件（见 §9.4.1）。新文件生成天然正确。手工编辑 verify.md 时，请确保 `---` 独立成行。
+`/pipeline-init 1` 会自动修复已损坏的文件（只插入换行，不改规则文本），修复动作记 `verify_md_repair`。手工编辑时自己确保 `---` 独立成行。
 
-> **插件读取范围（G6 / D8）**：pi-pipeline 只读取 verify.md 的 YAML frontmatter（结构化规则）与其中的 `runtime:` 锚点；Markdown 正文**不会**发送给模型，正文是给人阅读的契约说明。因此请把校验意图写进 frontmatter 规则，正文仅作注释用途。
+**frontmatter 顶层 8 键**：
 
+| 键 | 取值域 | 说明 |
+| --- | --- | --- |
+| `rules` | 对象 | **单根结构**：文件级 `path` + `groups` 列表（见 3.5.2）。推荐写法 |
+| `keywords` | 字符串数组 | 旧扁平形态：要求文本关键字存在。保留解析与求值，但已标记 deprecated（见 3.5.5 的压缩风险） |
+| `mode` | `"and"` \| `"or"` | 旧扁平形态的组合方式，同样 deprecated；新写法把组合交给 `ruleMode` / 节点 `mode` |
+| `requiredFiles` | 字符串数组 | 旧扁平形态：文件存在性 |
+| `requiredCommands` | 字符串数组 | 旧扁平形态：命令执行 |
+| `requiredGit` | 对象 | 旧扁平形态：git 状态校验 |
+| `fileContentPattern` | 字符串/对象 | 旧扁平形态：文件内容正则 |
+| `example` | 字符串 | 给 `fileContentPattern` 节点配的期望输出示例；不匹配时失败明细会带上 `expected: <example>` |
 
-**`{requirementDoc}` 占位符**
+旧扁平形态仍能工作（便于存量项目平滑过渡），新模板统一使用 `rules` + `groups`。
 
-verify.md 中可使用 `{requirementDoc}` 占位符引用需求文档路径：
-
-```yaml
-rules:
-  requiredFiles:
-    - "{requirementDoc}"
-```
-
-- **解析时机**：验证执行前，插件用 `meta.requirementDoc` 替换占位符
-- **未设置 requirementDoc** → 显式 config error（冻结流水线，detail 含补救指引：`Run /pipeline-start <doc_file> to set requirementDoc`）
-- **补救**：带文件参数执行 `/pipeline-start <doc_file>` 重启流水线
-- **pipeline-init 提前告警**：`/pipeline-init 1` 检测到 verify.md 含 `{requirementDoc}` 占位符时，在报告中输出 warn 行，提示必须通过 `/pipeline-start <doc_file>` 启动才能解析
+**`{requirementDoc}` 占位符**：规则里可写 `{requirementDoc}` 引用需求文档路径（如 `requiredFiles: ["{requirementDoc}"]`）。验证前插件用流水线记录的文档路径替换它。若还没设置文档路径 → 显式配置错误并冻结，提示 `Run /pipeline-start <doc_file> to set requirementDoc`；`/pipeline-init 1` 检测到该占位符时也会提前告警「必须通过 `/pipeline-start <doc_file>` 启动才能解析」。另支持 `{pipelineId}`。
 
 #### 3.5.2 groups 声明体系
 
-
-
-入口：编辑 `.pi/references/{stage}_spec/verify.md` 的 YAML frontmatter。**一个 verify.md 只服务一个 stage**。frontmatter 采用 `rules:` 单根结构：文件级默认 `path` + `groups` 列表；`groups` 之间恒为 AND。
+入口：编辑 `.pi/references/{stage}_spec/verify.md` 的 frontmatter。结构是 `rules:` 单根 + 文件级默认 `path` + `groups` 列表；**`groups` 之间恒为 AND**。
 
 ##### 1. 文件级 `path` 与两级继承
 
@@ -1119,71 +928,71 @@ rules:
   groups: ...
 ```
 
-规则节点省略 `path` 时继承文件级 `path`；节点级 `path` 覆写它（承载跨文件表达式，如"commit.md 引用 *_Plan.md"）。path 支持 glob（glob 只查最新 mtime 文件）与 `{requirementDoc}`/`{pipelineId}` 占位符。
+节点省略 `path` 时继承文件级 `path`；节点级 `path` 覆盖它（用于跨文件表达式，如「commit 文档必须引用 `*_Plan.md`」）。`path` 支持 glob（**glob 只查最新修改的那个文件**）与 `{requirementDoc}` / `{pipelineId}` 占位符。
 
 ##### 2. `groups` 组属性
 
-| 字段       | 取值                | 说明                                                      |
-| ---------- | ------------------- | --------------------------------------------------------- |
-| `name`     | 字符串              | 组名；失败回流前缀 `[group:name]`                         |
-| `when`     | regex 字符串        | 门禁触发器：文档中无命中 → 本组恒过（不查）               |
-| `scope`    | `section` / 缺省    | `section`=按轮次标题逐节各自求值；缺省=整文档求值         |
-| `ruleMode` | `and`（缺省）/ `or` | 组内多个规则节点之间的组合                                |
-| `runtime`  | `roundHeading`      | 组级运行时锚点：标记本组 `when` 的 pattern 兼作轮次推导源 |
-| `rules`    | 规则节点列表        | 见下                                                      |
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `name` | 字符串 | 组名；失败明细前缀 `[group:name]` |
+| `when` | 正则字符串 | 门禁触发器：文档里没有命中 → 本组恒过（不检查） |
+| `scope` | `section` / 缺省 | `section` = 按轮次标题逐节各自求值；缺省 = **整文档**求值 |
+| `ruleMode` | `and`（缺省）/ `or` | 组内多个规则节点之间的组合方式 |
+| `runtime` | `roundHeading` | 组级运行时锚点：标记本组 `when` 的 pattern 兼作轮次推导来源 |
+| `rules` | 规则节点列表 | 见下 |
 
-##### 3. 规则节点（三合一 `{ type, mode?, patterns[], path?, runtime?, ... }`）
+##### 3. 规则节点（`{ type, mode?, patterns[], path?, runtime?, ... }`）
 
-| `type`               | 必需字段                                                | 说明                                     |
-| -------------------- | ------------------------------------------------------- | ---------------------------------------- |
-| `requiredFile`       | `path`（可继承）                                        | 文件/glob 存在性                         |
-| `fileContentPattern` | `path`（可继承）+ `patterns`                            | 文件内容正则（`m` 标志、存在匹配）       |
-| `requiredCommand`    | `cmd`（`expectExit`/`expectOutput` 可选）               | 命令执行校验                             |
-| `requiredGit`        | `lastCommitWithin`/`branch`/`cleanWorkingTree` 至少一个 | Git 状态校验                             |
-| `modelRuntimeResult` | `patterns`                                              | 对本 stage 聚合 assistant 消息做正则匹配 |
+| `type` | 必需字段 | 说明 |
+| --- | --- | --- |
+| `requiredFile` | `path`（可继承） | 文件/glob 存在性 |
+| `fileContentPattern` | `path`（可继承）+ `patterns` | 文件内容正则（多行模式、存在匹配即通过） |
+| `requiredCommand` | `cmd`（`expectExit` / `expectOutput` 可选） | 命令执行校验 |
+| `requiredGit` | `lastCommitWithin` / `branch` / `cleanWorkingTree` 至少一个 | git 状态校验 |
+| `modelRuntimeResult` | `patterns` | 对本阶段聚合后的 assistant 消息做正则匹配 |
 
-`mode`（节点级，缺省 `and`）控制该节点 `patterns` 列表内的组合。单条 `pattern: x` 是 `patterns: [x]` 的糖，parser 双兼容。
+节点可选字段：`mode`（节点内 `patterns` 的组合，缺省 `and`）、`patterns`（数组；单数写法 `pattern: x` 是 `patterns: [x]` 的糖，两种都兼容）、`path`、`cmd`、`expectExit`、`expectOutput`、`lastCommitWithin`、`branch`、`cleanWorkingTree`、`example`、`runtime`。
 
 ##### 4. 三层布尔求值序
 
-```
+```text
 跨组 AND  →  组内 ruleMode（规则节点间 and/or）  →  节点 mode（patterns 间 and/or）
 ```
 
-- `and`：全量求值、不短路，全部失败项回流（一次唤醒看到全貌）。
+- `and`：全量求值、不短路，所有失败项一次性回流（模型一次唤醒就能看到全貌）。
 - `or`：任一通过即过；全败时回流全部失败项。
-- `scope: section`：命中 `when` 后按 h1/h2 轮次标题切节，**每一节都必须各自满足组**（防止"第 1 轮漏答、靠第 2 轮蒙混"）。
+- `scope: section`：命中 `when` 后按 h1/h2 轮次标题切节，**每一节都必须各自满足本组**（防止「第 1 轮漏答、靠第 2 轮蒙混」）。
 
 ##### 5. `when` / `scope` 语义
 
-- `when` 不命中 → 组恒过（无轮次标题的需求文档不会被误杀）。
-- `when` 命中 + `scope: section` → 逐节严格求值。
-- 缺省 `scope` → 整文档求值（较宽松，按需选择）。
+- `when` 不命中 → 本组恒过（没有轮次标题的需求文档不会被误杀）；
+- `when` 命中 + `scope: section` → 逐节严格求值；
+- 缺省 `scope` → **整文档**求值（更宽松，按需选择）。
 
-##### 6. `runtime` 属性（两级共用）
+##### 6. `runtime` 属性（组级与节点级共用）
 
-`runtime:` 标记"该处 pattern 兼职为运行时锚点"，运行时代码从部署 verify.md 读取，不再内置正则。
+`runtime:` 表示「这里的 pattern 同时是运行时锚点」：运行期代码从部署的 `verify.md` 读取它，而不是内置正则。
 
-| 锚点           | 宿主                      | 校验                                  | 消费方                    |
-| -------------- | ------------------------- | ------------------------------------- | ------------------------- |
-| `roundHeading` | 组级（标记 `when`）       | `when` 须含命名组 `roundZh`/`roundEn` | clarify 轮次推导          |
-| `answerField`  | 节点级（标记 `patterns`） | —                                     | clarify await-answer 判定 |
-| `modelConfirm` | 节点级                    | —                                     | clarify confirmed 判定    |
-| `verdict`      | 节点级                    | 每条 pattern 须含捕获组 1             | review→completed/fix 路由 |
+| 锚点 | 宿主 | 校验要求 | 谁在消费 |
+| --- | --- | --- | --- |
+| `roundHeading` | 组级（标记 `when`） | `when` 必须含命名组 `roundZh` / `roundEn` | clarify 轮次推导 |
+| `answerField` | 节点级（标记 `patterns`） | — | clarify 等待答复的判定 |
+| `modelConfirm` | 节点级 | — | clarify 是否已确认 |
+| `verdict` | 节点级 | 每条 pattern 必须含捕获组 1 | review → completed / fix 的路由 |
 
-⚠️ **警示**：带 `runtime` 属性的节点/组是运行时的唯一声明源。删除该节点或其 `runtime` 属性会导致运行时降级（fail-open）：轮次推导回退 `fresh(1)`、review 走"未声明"分支，并记 `contract_anchor_unavailable` 错误审计 + 英文 notify。**不可随意删除。**
+⚠️ **警示**：带 `runtime` 属性的节点/组是运行时的**唯一声明源**。删掉该节点或它的 `runtime` 属性会导致运行时降级（fail-open）：轮次推导回退到「第 1 轮」、review 走「未声明结论」分支，并记 `contract_anchor_unavailable` 错误审计 + 一条英文提示。**不可随意删除。**
 
 ##### 7. 注释与格式
 
-- frontmatter 注释**仅支持整行**（`#` 开头）；不支持行尾内联注释。
-- 引号内的 `#` 不受注释处理影响。
-- 闭合 `---` 必须独立成行（§9.4.A）。
+- frontmatter 注释**仅支持整行**（`#` 开头），不支持行尾内联注释；
+- 引号内的 `#` 不受注释处理影响；
+- 闭合 `---` 必须独立成行（同 3.5.1）。
 
 ##### 8. 失败回流
 
-失败明细格式 `[group:name][ruleType] detail`，走既有 `verify_fail_wake` 闭环唤醒模型修复；`verifyAttempts`/`violations` 熔断边界不变。
+失败明细格式为 `[group:name][ruleType] detail`，走既有的验证失败唤醒闭环把模型叫回来修；`maxVerifyAttempts` 与违规熔断边界不变。
 
-##### 9. 完整示例（clarify_spec/verify.md v6 形态）
+##### 9. 完整示例（clarify 的 `verify.md`）
 
 ```yaml
 ---
@@ -1221,163 +1030,142 @@ rules:
             - "^##\\s*模型确认"
             - "^##\\s*Model\\s+Confirmation"
 ---
-（正文 = 人读说明，兼作 LLM 语义验证 prompt，机制不变）
+（正文：人读说明，兼作模型语义验证的提示词）
 ```
 
-##### 10. 行为变更清单（相对旧版）
+##### 10. 兼容注记（相对更早的写法）
 
-- `## 模型确认` 节升格为 clarify verify 真实门禁（最终轮确认结果，只挂 `full-und-confirmed` 组，不逐轮检查）。
-- `full-und? 理解确认：是` 旧行内形态以 or 节点保留兼容。
-- 顶层 `keywords` + `mode` 通道保留解析与求值，但标记 deprecated；新模板改用 `modelRuntimeResult` 节点。
-- 存量 verify.md 不迁移：重跑 `/pipeline-init` 获取新模板；含自定义 `groups` 或扁平 `fileContentPattern` 的文件受 `exists_custom` 保护（避免 init merge 静默丢弃用户内容）。
-- 运行时锚点改为从部署 verify.md 读取（声明即行为）；代码侧 `CONTRACT_TOKENS` 与内置默认正则已退役。
+- `## 模型确认` 这一节是 clarify 的真实门禁（只看最终轮，不逐轮检查）；旧的行内写法 `full-und? 理解确认：是` 以 `or` 节点保留兼容。
+- 顶层 `keywords` + `mode` 通道仍解析、仍求值，但已 deprecated；新模板改用 `modelRuntimeResult` 节点。
+- 存量 `verify.md` 不需要手工迁移：重跑 `/pipeline-init` 取新模板。**含自定义 `groups` 或扁平 `fileContentPattern` 的文件受 `exists_custom` 保护**，init 合并不静默丢弃你的内容（见 3.5.3）。
+- 运行时锚点改为从部署的 `verify.md` 读取（**声明即行为**）；插件内置的正则副本已退役。
 
 ##### 11. 诊断与错误码
 
-| 错误码                  | 触发条件                                        |
-| ----------------------- | ----------------------------------------------- |
-| `group_missing_name`    | 组缺少 `name`                                   |
-| `group_runtime_invalid` | 组级 `runtime` 非 `roundHeading`，或缺少 `when` |
-| `node_runtime_invalid`  | 节点级 `runtime` 非法值                         |
-| `anchor_validation`     | `roundHeading` 缺命名组 / `verdict` 缺捕获组 1  |
+| 错误码 | 触发条件 |
+| --- | --- |
+| `group_missing_name` | 组缺少 `name` |
+| `group_runtime_invalid` | 组级 `runtime` 不是 `roundHeading`，或缺少 `when` |
+| `node_runtime_invalid` | 节点级 `runtime` 非法 |
+| `anchor_validation` | `roundHeading` 缺命名组 / `verdict` 缺捕获组 1 |
+| `verify_config_skip` | 静态诊断失败 → 跳过验证（视为通过）+ 提示 + 该审计 |
+| `verify_frontmatter_parse_error` | 规则无法解析（见下条坑点） |
 
-静态诊断失败 → 跳过验证（视为通过）+ TUI 提示 + audit `verify_config_skip`。运行时配置错误（EISDIR/目录/未解析占位符）→ freeze + 决策菜单。
+静态诊断失败 = 跳过验证（视为通过）并提示；运行时配置错误（路径是目录、占位符未解析等）→ 冻结 + 决策菜单。
 
 ##### 12. 坑点
 
-- glob path 只查最新 mtime 文件。
-- regex 为存在匹配语义；需 `^`/`$` 锚定。
-- 规则节点若 `fileContentPattern`/`requiredFile` 无任何 path 来源（节点与文件级皆无）会被丢弃并记 `verify_frontmatter_parse_error`。
-- 带 `runtime` 属性的节点不可删（见 §6 警示）。
+- glob `path` **只查最新修改的那个文件**；
+- 正则是「存在匹配」语义，需要精确时自己用 `^` / `$` 锚定；
+- `fileContentPattern` / `requiredFile` 若找不到任何 `path` 来源（节点与文件级都没有）会被丢弃并记 `verify_frontmatter_parse_error`；
+- 带 `runtime` 属性的节点**不可删**（见本节第 6 项警示）。
 
 #### 3.5.3 合并重建与保护语义
 
+重跑 `/pipeline-init 1` 时对**已存在** `verify.md` 的处理：
 
+| 情况 | 行为 |
+| --- | --- |
+| 旧文件缺少某些预期命令/文件规则 | 补入缺失规则，正文保留（`Merged (rules added to existing verify.md)`） |
+| 旧文件含 `groups:` 声明（新模板或自定义） | 跳过并保护（`exists_custom`，`user-authored custom rules protected`） |
+| 旧文件含自定义规则（如 `expectOutput`）或扁平 `fileContentPattern` | 跳过并保护人工内容（`exists_custom`） |
+| 旧文件已覆盖全部预期规则 | 跳过（`exists`，`rules already present`） |
+| 你在保护对话框中拒绝覆盖 | 该阶段跳过，其余继续（`user_declined`） |
 
-重跑 `/pipeline-init 1` 时，verify.md 已存在的处理逻辑：
+**损坏 frontmatter 自动清洗**：在 `exists` 分支检测到损坏（如 `mode: and---` 分隔符未独立成行）时，插入换行让 `---` 独立成行后继续正常合并；**只加换行，不改规则文本**，审计记 `verify_md_repair`。
 
-| 情况                                                                    | 行为                                                             | status                              | 显示文案                                      |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------- | --------------------------------------------- |
-| 旧 verify.md 规则缺失某些 expected 命令/文件                            | 补入缺失规则，body 保留                                          | `merged`                            | `Merged (rules added to existing verify.md):` |
-| 旧 verify.md 含 `groups:` 声明（v6 模板或用户自定义）                   | 跳过，保护声明（避免新模板重跑 init 被覆盖）                     | `skipped` (reason: `exists_custom`) | `user-authored custom rules protected`        |
-| 旧 verify.md 含自定义规则（expectOutput 等）或扁平 `fileContentPattern` | 跳过，保护人工规则或存量扁平内容模式（避免 init merge 静默丢弃） | `skipped` (reason: `exists_custom`) | `user-authored custom rules protected`        |
-| 旧 verify.md 已覆盖所有 expected 规则                                   | 跳过，无变化                                                     | `skipped` (reason: `exists`)        | `rules already present`                       |
-| 用户通过 protect.ask 拒绝覆盖（见 §9.4.1）                              | 该 stage 跳过，其余继续                                          | `skipped` (reason: `user_declined`) | `user declined overwrite`                     |
-
-**损坏 frontmatter 自动清洗**
-
-`/pipeline-init 1` 在 exists 分支检测到损坏的 verify.md（如 `mode: and---` 闭合分隔符不独立成行）时，自动插入换行使 `---` 独立成行，然后继续正常 merge 流程。**仅插入换行符，不改动任何规则文本**。修复动作审计为 `verify_md_repair` 事件。
-
-**ask 覆盖确认：`protect.ask=true` 时**
-
-当 `protect.ask: true` 时，pipeline-init 对**已存在** verify.md 的 merge 覆盖写入会弹出 3 选 1 对话框：
-
-1. **Follow plugin default rules (default)** → 跳过（block）
-2. **Allow this edit only** → 允许本次覆盖
-3. **Allow edits for this session** → 允许本次 + 该路径在当前会话中免询问
-
-**首次生成**（文件不存在）不弹窗，直接生成。Esc / 无 UI → 按默认处理（block），该 stage 跳过、其余 stage 继续。
-
+**`ask` 覆盖确认**：`protect.ask: true` 时，对**已存在** `verify.md` 的覆盖写入弹三选一（按默认规则拦截 / 仅本次 / 本会话内该路径免询问）；首次生成不弹窗。Esc 或无 UI → 按默认（拦截），该阶段跳过、其余继续。
 
 #### 3.5.4 技术栈检测与 LLM 提取
 
+`llmExtract: true` 时，插件在让 LLM 提取 `verify.md` 规则前先探测项目技术栈：
 
+| 探测文件 | 技术栈 | 推荐命令 |
+| --- | --- | --- |
+| `pom.xml` / `mvnw` | Maven | `./mvnw clean compile` + `./mvnw clean test` |
+| `build.gradle` / `gradlew` | Gradle | `./gradlew build` + `./gradlew test` |
+| `package.json` + `bun.lockb` | bun | `bun run build` + `bun test` |
+| `package.json` + `pnpm-lock.yaml` | pnpm | `pnpm run build` + `pnpm test` |
+| `package.json` + `yarn.lock` | yarn | `yarn build` + `yarn test` |
+| `package.json` | npm | `npm run build` + `npm test` |
+| `Cargo.toml` | cargo | `cargo build` + `cargo test` |
+| `pyproject.toml` | python | `python -m build` + `python -m pytest` |
 
-当 `llmExtract: true` 时，插件在 LLM 提取 verify.md 规则前自动探测项目技术栈：
-
-| 探测文件                          | 技术栈 | 推荐命令                                     |
-| --------------------------------- | ------ | -------------------------------------------- |
-| `pom.xml` / `mvnw`                | Maven  | `./mvnw clean compile` + `./mvnw clean test` |
-| `build.gradle` / `gradlew`        | Gradle | `./gradlew build` + `./gradlew test`         |
-| `package.json` + `bun.lockb`      | bun    | `bun run build` + `bun test`                 |
-| `package.json` + `pnpm-lock.yaml` | pnpm   | `pnpm run build` + `pnpm test`               |
-| `package.json` + `yarn.lock`      | yarn   | `yarn build` + `yarn test`                   |
-| `package.json`                    | npm    | `npm run build` + `npm test`                 |
-| `Cargo.toml`                      | cargo  | `cargo build` + `cargo test`                 |
-| `pyproject.toml`                  | python | `python -m build` + `python -m pytest`       |
-
-探测到的技术栈上下文会注入到 LLM 提取提示词，确保 LLM 生成项目相关命令而非默认示例。
-
+探测结果注入提取提示词，LLM 就会生成贴合项目的命令而不是示例命令。切换技术栈或加入新的构建入口后，重跑 `/pipeline-init 1` 让规则跟上。
 
 #### 3.5.5 上下文压缩对规则的影响
 
-
-
-轮内压缩会摘要早期对话文本。因此 verify 规则应**以磁盘/工具类为主**（`requiredFiles`、`requiredCommands`、`requiredGit`、`fileContentPattern` 等），**慎用**依赖 assistant 文本关键词（`keywords`）的规则——早期关键词可能已被压缩摘要，导致误判。
+对话被压缩时早期文本会被摘要。因此 verify 规则应**以磁盘/工具类判据为主**（`requiredFile`、`requiredCommands`、`requiredGit`、`fileContentPattern`），**慎用**依赖 assistant 文本关键字的规则（`keywords` / `modelRuntimeResult` 里的宽泛词）——早期关键词可能已被摘要掉，导致误判。需要「模型确实说过某句话」这类判据时，把证据写成文件（让模型把结论落盘），再用 `fileContentPattern` 校验。
 
 ### 3.6 提示词 yml（pipeline-stage-prompt.yml）
 
-
-
-本插件在各阶段向 Agent systemPrompt 注入的提示词由 `.pi/references/pipeline-stage-prompt.yml` 控制。该文件在 `/pipeline-init 0` 初始化时从插件模板复制到项目中。如需自定义提示词，编辑项目内的 `.pi/references/pipeline-stage-prompt.yml` 即可（不要直接修改插件安装目录中的模板文件）。
-
-插件提示词追加在 pi agent 基础 systemPrompt 之后，不污染 pi agent 提示词职责。
-
+各阶段注入给 agent 的提示词由 `.pi/references/pipeline-stage-prompt.yml` 控制，`/pipeline-init 0` 会从插件模板复制到项目里。要定制就改**项目内**这一份（不要改插件安装目录里的模板）。插件提示词追加在 pi 基础 system prompt 之后，不污染 pi 本身的职责。
 
 #### 3.6.1 文件结构与键清单
 
+yml 顶层共 **34 个 key**，按用途分六组：
 
+| Key | 分组 | 说明 |
+| --- | --- | --- |
+| `clarify` | 阶段提示词 | clarify 阶段提示词模板 |
+| `plan` | 阶段提示词 | plan 阶段提示词模板 |
+| `design-review` | 阶段提示词 | design-review 阶段提示词模板（初评 / 复审共用骨架） |
+| `develop` | 阶段提示词 | develop 阶段提示词模板 |
+| `review` | 阶段提示词 | review 阶段提示词模板 |
+| `fix` | 阶段提示词 | fix 阶段提示词模板 |
+| `stage_executor_clarify` | 执行者调度 | clarify 执行者调度段（谁执行、怎么回） |
+| `stage_executor_plan` | 执行者调度 | plan 执行者调度段 |
+| `stage_executor_design-review` | 执行者调度 | design-review 执行者调度段 |
+| `stage_executor_develop` | 执行者调度 | develop 执行者调度段 |
+| `stage_executor_review` | 执行者调度 | review 执行者调度段 |
+| `stage_executor_fix` | 执行者调度 | fix 执行者调度段 |
+| `design_review_update_prompt` | design-review 专用 | 计划修订（update）派发提示词；**必须携带 `{updateReceiptDoc}` token**，缺了会阻断派发 |
+| `design_review_smart_decision_prompt` | design-review 专用 | smart 模式下让模型自评是否需要人工确认的提示词 |
+| `stage_deliverable_clarify` | 交付项 | clarify 阶段交付项说明（verify 规则层 + 注入层） |
+| `stage_deliverable_plan` | 交付项 | plan 阶段交付项说明 |
+| `stage_deliverable_design-review` | 交付项 | design-review 阶段交付项说明 |
+| `stage_deliverable_develop` | 交付项 | develop 阶段交付项说明 |
+| `stage_deliverable_review` | 交付项 | review 阶段交付项说明 |
+| `stage_deliverable_fix` | 交付项 | fix 阶段交付项说明 |
+| `verify_clarify` | 验证提示词 | clarify 执行验证时的 modelPrompt |
+| `verify_plan` | 验证提示词 | plan 执行验证时的 modelPrompt |
+| `verify_design-review` | 验证提示词 | design-review 执行验证时的 modelPrompt |
+| `verify_develop` | 验证提示词 | develop 执行验证时的 modelPrompt |
+| `verify_review` | 验证提示词 | review 执行验证时的 modelPrompt |
+| `verify_fix` | 验证提示词 | fix 执行验证时的 modelPrompt |
+| `verify_extract_clarify` | 提取提示词 | clarify 生成 `verify.md` 时提取交付项的提示词 |
+| `verify_extract_plan` | 提取提示词 | plan 的同名提示词 |
+| `verify_extract_design-review` | 提取提示词 | design-review 的同名提示词 |
+| `verify_extract_develop` | 提取提示词 | develop 的同名提示词 |
+| `verify_extract_review` | 提取提示词 | review 的同名提示词 |
+| `verify_extract_fix` | 提取提示词 | fix 的同名提示词 |
+| `verify_extract` | 提取提示词 | **全局回退**：某阶段 `verify_extract_{stage}` 为空时用它 |
+| `conflict_check_prompt` | 冲突检测 | SKILL 与插件注入段的冲突检测提示词（支持 `conflict_check_prompt_{stage}` 变体） |
 
-yml 顶层包含 25 个 key，分为七组：
-
-| Key                         | 说明                                                                                        |
-| --------------------------- | ------------------------------------------------------------------------------------------- |
-| `clarify`                   | clarify 阶段提示词模板                                                                      |
-| `plan`                      | plan 阶段提示词模板                                                                         |
-| `develop`                   | develop 阶段提示词模板                                                                      |
-| `review`                    | review 阶段提示词模板                                                                       |
-| `fix`                       | fix 阶段提示词模板                                                                          |
-| `stage_executor_clarify`    | clarify 阶段执行者调度段                                                                    |
-| `stage_executor_plan`       | plan 阶段执行者调度段                                                                       |
-| `stage_executor_develop`    | develop 阶段执行者调度段                                                                    |
-| `stage_executor_review`     | review 阶段执行者调度段                                                                     |
-| `stage_executor_fix`        | fix 阶段执行者调度段                                                                        |
-| `stage_deliverable_develop` | develop 阶段插件默认交付项（verify 规则层 + 注入层）                                        |
-| `stage_deliverable_review`  | review 阶段插件默认交付项                                                                   |
-| `stage_deliverable_fix`     | fix 阶段插件默认交付项                                                                      |
-| `verify_clarify`            | clarify 阶段执行验证时的 modelPrompt                                                        |
-| `verify_plan`               | plan 阶段执行验证时的 modelPrompt                                                           |
-| `verify_develop`            | develop 阶段执行验证时的 modelPrompt                                                        |
-| `verify_review`             | review 阶段执行验证时的 modelPrompt                                                         |
-| `verify_fix`                | fix 阶段执行验证时的 modelPrompt                                                            |
-| `verify_extract_clarify`    | clarify 阶段生成 verify.md 时 LLM 提取交付项提示词                                          |
-| `verify_extract_plan`       | plan 阶段生成 verify.md 时 LLM 提取交付项提示词                                             |
-| `verify_extract_develop`    | develop 阶段生成 verify.md 时 LLM 提取交付项提示词                                          |
-| `verify_extract_review`     | review 阶段生成 verify.md 时 LLM 提取交付项提示词                                           |
-| `verify_extract_fix`        | fix 阶段生成 verify.md 时 LLM 提取交付项提示词                                              |
-| `verify_extract`            | 全局提取提示词回退默认（当 per-stage verify_extract_{stage} 为空时使用）                    |
-| `conflict_check_prompt`     | SKILL vs Plugin 冲突检测的全局提示词（支持 per-stage 变体 `conflict_check_prompt_{stage}`） |
-
-Stage key 的 value 为空或缺失时，插件自动使用内置默认提示词。verify_{stage} 为空时回退内置默认验证提示词。verify_extract_{stage} 为空时回退到全局 `verify_extract`，再空则回退内置默认。
-
+阶段 key 的 value 为空或缺失时自动用内置默认提示词；`verify_{stage}` 为空回退内置默认验证提示词；`verify_extract_{stage}` 为空回退全局 `verify_extract`，再空回退内置默认。
 
 #### 3.6.2 占位符表
 
+模板支持 10 个动态占位符，运行时按流水线状态替换：
 
+| 占位符 | 注入内容 | 适用阶段 |
+| --- | --- | --- |
+| `{{context_reference}}` | 上一阶段验证通过的摘要路径 + 本阶段上下文文件 + clarify 的需求文档路径 | 所有 |
+| `{{domain_skill}}` | 业务域规则内容（启用域时） | 所有 |
+| `{{stage_skill}}` | 当前阶段 skill 文件内容 | 所有 |
+| `{{loop_status}}` | 循环工程状态（当前步骤/尝试次数/保护路径/写范围） | develop、fix |
+| `{{pipeline_status}}` | 流水线状态（pipelineId / 当前阶段 / 域 / 验证状态） | 所有 |
+| `{{verify_failures}}` | 上一阶段验证失败列表 | 所有 |
+| `{{verify_tool_guidance}}` | 验证模式工具指引（tool 模式时） | 所有 |
+| `{{stage_write_scope}}` | 写范围说明（非循环阶段） | clarify、plan、review |
+| `{{stage_executor}}` | 执行者调度段 | clarify、plan、design-review、develop、review、fix |
+| `{{stage_deliverables}}` | 插件默认交付项（空则不渲染） | 所有 |
 
-模板中支持 10 个动态占位符，运行时由流水线状态替换为实际值：
-
-| 占位符                     | 注入内容                                                                      | 适用 stage                          |
-| -------------------------- | ----------------------------------------------------------------------------- | ----------------------------------- |
-| `{{context_reference}}`    | 前一阶段验证通过的 summary 路径 + 本阶段上下文文件 + clarify 阶段需求文档路径 | 所有 stage                          |
-| `{{domain_skill}}`         | 业务域规则内容（启用 domain 时）                                              | 所有 stage                          |
-| `{{stage_skill}}`          | 当前阶段 skill 文件内容（.pi/skills/{skillPath}）                             | 所有 stage                          |
-| `{{loop_status}}`          | 循环工程状态（当前步骤/尝试次数/保护路径/写范围）                             | develop、fix                        |
-| `{{pipeline_status}}`      | 流水线状态（pipelineId/当前阶段/域/验证状态）                                 | 所有 stage                          |
-| `{{verify_failures}}`      | 上一阶段验证失败列表                                                          | 所有 stage                          |
-| `{{verify_tool_guidance}}` | 验证模式工具指引（tool 模式时）                                               | 所有 stage                          |
-| `{{stage_write_scope}}`    | 写范围说明（非循环阶段）                                                      | clarify、plan、review               |
-| `{{stage_executor}}`       | 阶段执行者调度段（哪个子 agent 执行、如何返回）                               | clarify、plan、develop、review、fix |
-| `{{stage_deliverables}}`   | Part 10：插件默认交付项（develop/review/fix 有值，其他 stage 为空）           | 所有 stage（空则不渲染）            |
-
-**段落格式**：每个占位符独占一段，段间以 `---` 分隔。当占位符的动态值为空时，该段（两个 `---` 之间的内容）自动从渲染结果中移除。
-
+**段落格式**：每个占位符独占一段，段间以 `---` 分隔；动态值为空时该段自动从渲染结果里移除。
 
 #### 3.6.3 修改方法与回退行为
 
-
-
-以 develop 阶段为例，以下是可复制的 yml 片段——保留既有占位符段落，追加自定义纯文本段落：
+以 develop 为例，可复制片段如下——保留既有占位符段落，追加自定义纯文本段落：
 
 ```yaml
 develop: |
@@ -1399,170 +1187,104 @@ develop: |
   所有公共函数必须添加 JSDoc 注释。
 ```
 
-**两条规则**：
+两条规则：
 
-1. **不含占位符的自定义段落始终保留**——可在任意位置自由追加约束文本（如编码规范、测试要求），插件不会移除这些段落
-2. **段落间以 `---` 分隔；勿删除关键占位符行**——每个 stage 必须保留以下关键占位符，否则该 stage 整体回退默认提示词：
-   - 所有 stage：`{{pipeline_status}}`
+1. **不含占位符的自定义段落始终保留**——可在任意位置追加约束文本（编码规范、测试要求等），插件不会删。
+2. **段落间用 `---` 分隔，别删关键占位符**——每个阶段必须保留以下占位符，否则该阶段整体回退默认提示词：
+   - 所有阶段：`{{pipeline_status}}`
    - develop / fix：另需 `{{loop_status}}`
    - clarify / plan / review：另需 `{{stage_write_scope}}`
 
-**回退行为**
+**三档回退**（保证改了 yml 也不会把流水线弄坏）：
 
-插件提供三档回退机制，确保编辑 yml 不影响流水线运行：
+1. 阶段 value 为空/缺失 → 用内置默认提示词（与没配一样）；
+2. 关键占位符缺失 → 该阶段整体回退默认提示词，并记审计；
+3. 文件缺失或解析失败 → 全部阶段走默认提示词，不影响运行。
 
-1. **stage value 为空/缺失** → 使用插件内置默认 8-part 提示词（与未配置一致）
-2. **关键占位符缺失** → 该 stage 整体回退默认提示词（插件记录审计日志）
-3. **yml 文件缺失/解析失败** → 全部 stage 走默认提示词，不影响流水线运行
+未知占位符（如 `{{my_marker}}`）原样保留不替换，可放心用作自己的标记。
 
-此外，未知占位符（`{{xxx}}` 不在上述 8 个已知 key 中）保留原样不替换，可放心用于自定义标记。
+**提示词快照审计**：渲染成功时把完整 systemPrompt 以多行快照写入审计（标记 `source=yml`）；因关键占位符缺失触发回退时同样写回退后的快照（`source=fallback`）；yml 未命中走默认路径也写（`source=default`）。快照受 `audit.promptSnapshot` 控制（`full` / `plugin` / `off`）。格式：
 
-**Prompt 快照审计**：当 yml 模板命中并成功渲染时，插件将渲染后的完整 systemPrompt 以多行快照格式写入审计日志（`source=yml`）；当关键占位符缺失触发回退时，同样写入回退后的 default prompt 快照（`source=fallback`）；yml 未命中走 default 路径时也会写快照（`source=default`）。快照写入受 `audit.promptSnapshot` 控制（`"full"`/`"plugin"`/`"off"`，默认 `"full"`）。快照格式如下：
-
-```
+```text
 YYYY-MM-DD HH:mm:ss - [INFO] prompt_snapshot | stage=clarify | pipelineId=xxx | source=yml
 === PROMPT START ===
-（多行 prompt 内容，仅含插件段，不含 pi base）
+（多行 prompt 内容，仅含插件段，不含 pi 基础提示词）
 === PROMPT END ===
 ```
 
-快照写入 `{auditDir}/{pipelineId}/log/YYYYMMDD_audit.log`，与常规审计事件共存。无归属 pipeline 的事件落入 `{auditDir}/system/log/YYYYMMDD_audit.log`。
+快照写入 `{auditDir}/{pipelineId}/log/YYYYMMDD_audit.log`；无归属流水线的事件落 `{auditDir}/system/log/`。
 
 #### 3.6.4 覆盖语义与 verify / verify_extract 提示词
 
+**覆盖语义**：
 
+- 已初始化项目重跑 `/pipeline-init 0` 即获得 `pipeline-stage-prompt.yml`（不存在的文件始终复制）；
+- `guide.md` **始终覆盖**为最新版；
+- `.pi/references/` 下的其他文件按「跳过」策略保留你的修改；
+- yml 缺失或损坏时自动回退默认提示词，可放心编辑。
 
-`verify_extract` 是 yml 中的全局 key（不属于某个 stage），用于 verify 阶段从 `.pi/skills/` 下对应 SKILL.md 提取 **必须** 交付项的提示词。
+**`verify_extract` 系列**：用于从 `.pi/skills/` 下对应 `SKILL.md` 提取 `**必须**` 交付项。为空则用内置默认提取提示词（旧的 `verify_prompt.md` 已废弃、不再读取）。per-stage 回退链：`verify_extract_{stage}` → 全局 `verify_extract` → 内置默认。
 
-- value 为空 → 使用插件内置默认提取提示词
-- 旧文件 `.pi/references/verify_prompt.md` 已废弃，插件不再读取
+**验证提示词**：
 
-Per-stage 提取提示词（`verify_extract_{stage}`）支持按阶段定制提取逻辑：
-
-- 回退链：`verify_extract_{stage}` → 全局 `verify_extract` → 内置默认
-- 未配置 per-stage key 时自动回退到全局 `verify_extract`
-
-**覆盖语义**
-
-- 已初始化项目重跑 `/pipeline-init 0` 即可获得 `pipeline-stage-prompt.yml`（对不存在的文件始终复制）
-- **guide.md 始终覆盖**：重跑 init 后使用指南刷新为最新版本
-- **`.pi/references/` 下文件按 skip 策略保留用户修改**：重跑 init 后 yml 中已编辑的内容不会被覆盖
-- yml 文件缺失或损坏时自动回退默认提示词，可放心编辑
-
-**验证提示词说明**
-
-**执行阶段验证提示词**（`verify_{stage}`）：
-
-- 验证时作为 modelPrompt 注入模型，指导 LLM 判断阶段交付是否达标
-- 为空/缺失 → 回退到 verify.md body → 再空则使用内置默认验证提示词
-- rules 始终来自 verify.md frontmatter（与 verify_{stage} 无关）
-
-**生成阶段提取提示词**（`verify_extract_{stage}`）：
-
-- 生成 verify.md 时用于 LLM 提取交付项
-- 回退链：`verify_extract_{stage}` → 全局 `verify_extract` → 内置默认
-
+- `verify_{stage}` 作为 modelPrompt 注入，指导模型判断本阶段交付是否达标；
+- 为空/缺失 → 回退 `verify.md` 正文 → 再空则内置默认；
+- **规则始终来自 `verify.md` frontmatter**（与 `verify_{stage}` 无关）。
 
 #### 3.6.5 clarify 双入口与 SKILL 可见性
 
+clarify 支持两种启动方式，两者都会创建 fork 子会话并触发插件注入：
 
+1. **手动**：`@feat-design-plan-agent <doc> <round>`；
+2. **自动**：`/pipeline-start <doc>` 由插件经 `sendUserMessage` 唤起 clarify 子代理。
 
-clarify 阶段支持两种启动方式，两者均创建 fork 子会话并触发插件的 `before_agent_start` 注入：
+两种方式都会在 fork 子会话里注入当前阶段的 skill（`STAGE-SPECIFIC RULES`），这是插件的目标行为。`/pipeline-start` 自动启动时，主会话那一轮也可能带同一份 skill，与 fork 各一份——同一上下文内不会重复注入，跨上下文各一份属于编排语义。
 
-1. **用户手动启动**：`@feat-design-plan-agent <doc> <round>`
-2. **自动启动**：`/pipeline-start <doc>` — 插件自动调用 `maybeAutoLaunchClarify`，经 `sendUserMessage` 唤起 clarify subagent
+**审计定位**（`audit.promptSnapshot: full` 时，可精确区分内容来源）：
 
-**注入行为**：两种方式均会在 fork 子会话中触发插件注入当前 stage 的 skill（`STAGE-SPECIFIC RULES`），这是插件的目标特性，自动注入是正确的。
+| 事件 | 内容 |
+| --- | --- |
+| `prompt_snapshot` | 合并后的完整 system prompt |
+| `prompt_snapshot_base` | pi 基础 system prompt（无 base 时写占位文本） |
+| `prompt_snapshot_plugin` | 插件注入的 prompt（含 stage skill） |
 
-**跨上下文重复**：`/pipeline-start` 自动启动场景下，主会话（orchestrator）在 `sendUserMessage` 触发的 turn 中也可能携带同一 stage skill，与 fork 子会话各一份。同一 LLM 上下文内不会重复注入；跨上下文重复属于编排语义，非缺陷。
+三者都带 `prompt_hash` 便于比对与去重分析。另有两条 skills 去重事件不受该开关控制：`prompt_skills_dedup`（一致重复块被切除，含 `removed_pairs` / `removed_bytes` / `hash_before` / `hash_after`）与 `prompt_skills_dedup_skipped`（内容不一致或结构异常时 fail-open 跳过）。
 
-**审计定位**：当 `config.audit.promptSnapshot` 为 `full`（默认）时，audit log 包含以下独立事件，可精确区分 base 与 plugin 内容：
+**为什么全文注入 stage SKILL**：流水线每轮都需要完整阶段规则在场，不依赖模型「记得去读」；同时快照审计能完整复现模型所见内容。5 个 stage SKILL 的 frontmatter 都设置了 `disable-model-invocation: true`，pi 不再把它们放进 `<available_skills>` 元数据列表，注入通道因此成为模型唯一可见入口。
 
-| 事件                     | 内容                                            |
-| ------------------------ | ----------------------------------------------- |
-| `prompt_snapshot`        | 合并后的完整 system prompt（base + plugin）     |
-| `prompt_snapshot_base`   | pi 基础 system prompt（无 base 时写入占位文本） |
-| `prompt_snapshot_plugin` | 插件注入的 prompt（含 stage skill）             |
+**SKILL 可见性控制**：插件本身不做运行时动态过滤，需要隐藏无关 SKILL 时用 pi 原生方式：
 
-以上快照事件均携带 `prompt_hash` 字段，便于内容比对与去重分析。
-
-此外，以下 skills 去重事件不受 `promptSnapshot` 开关控制，在拦截时刻按条件独立写入：
-
-| 事件                          | 内容                                                                                                                  |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `prompt_skills_dedup`         | 检测到一致重复 `<available_skills>` 块并完成切除（info；含 removed_pairs / removed_bytes / hash_before / hash_after） |
-| `prompt_skills_dedup_skipped` | 内容不一致或结构异常时的 fail-open 跳过记录（warn 含 reason；catch 异常时为 error 级并含 error 详情）                 |
-
-去重事件使用 `hash_before` / `hash_after` 字段（非 `prompt_hash`）。
-
-**为什么全文注入 stage SKILL**
-
-插件在 `before_agent_start` hook 中将 stage SKILL 全文注入到 system prompt（`# STAGE-SPECIFIC RULES ({stage})`），而非依赖 pi 的 `<available_skills>` 渐进披露机制。设计取舍如下：
-
-**确定性优先**：流水线每轮都需要完整的 stage 规则在场，不依赖模型"记得去 read"。渐进披露在长 context 中容易丢失或被跳过，而全文注入保证规则在每轮 system prompt 中必然存在。
-
-**可审计优先**：audit log 的 `prompt_snapshot` 事件记录了每轮完整的 system prompt，可精确复现模型所见内容。如果依赖渐进披露，snapshot 无法记录模型通过 `read` 工具获取的 SKILL 内容，审计链不完整。
-
-**双通道消除**：SKILL 模板 frontmatter 中设置了 `disable-model-invocation: true`，pi 不再将这 5 个 stage SKILL 放入 `<available_skills>` 元数据列表（消除了"诱导模型重复 read 已注入全文"的双通道问题）。注入通道成为模型唯一可见入口。配合 `# Preloaded Skill: {name}` 标记和指纹比对，插件的幂等去重机制确保即使 pi 侧已预加载同一 SKILL，也不会重复注入。
-
-
-
-
-pi 提供多种机制控制 SKILL 在 `<available_skills>` 中的可见性，插件本身不做动态过滤（本期决策，Q2-R1）。如需隐藏无关 SKILL，可使用以下 pi 原生方式：
-
-**① frontmatter `disable-model-invocation: true`**（推荐，声明式）
-
-在 SKILL.md 的 YAML frontmatter 中添加此键，pi 将不将其列入 `<available_skills>`，但 `/skill:<name>` 显式调用仍可用。插件的 5 个 stage SKILL 模板默认已配置此项。
-
-**② 启动参数 `--no-skills`**
-
-启动 pi 时传入 `--no-skills`，完全禁用 `<available_skills>` 注入。适用于纯流水线场景（所有规则由插件注入）。
-
-**③ `settings.json` 的 `skills` 数组（glob 过滤）**
-
-在 pi 的 `settings.json` 中配置 `skills` 数组，支持 glob 匹配和 `!`/`+`/`-` 语义。示例（排除无关 SKILL，仅保留流水线 stage SKILL）：
+1. **frontmatter `disable-model-invocation: true`**（推荐，声明式）——不进 `<available_skills>`，但 `/skill:<name>` 显式调用仍可用；5 个 stage SKILL 模板默认已配；
+2. **启动参数 `--no-skills`**——完全禁用 `<available_skills>` 注入，适合纯流水线场景；
+3. **`settings.json` 的 `skills` 数组**——支持 glob 与 `!` / `+` / `-` 语义：
 
 ```jsonc
 {
   "skills": [
-    // 排除特定 SKILL
     "!ui-ux-pro-max",
     "!context-mode",
-    // 或仅包含特定目录下的 SKILL
     ".pi/skills/*"
   ]
 }
 ```
 
-**④ packages 白名单**
-
-通过 pi packages 配置限制 SKILL 加载来源，仅从白名单 package 加载 SKILL。
-
-> 插件不做运行时动态过滤 `<available_skills>`。如需更精细控制，请组合使用上述 pi 原生机制。
-
+4. **packages 白名单**——限制 SKILL 只从白名单 package 加载。
 
 #### 3.6.6 @mention 改写边界（agentMentions）
 
+当 `.pi/subagents.json` 的 `agentMentions` 为 `"model"`（pi-subagents 默认）时，你通过 `@agent <text>` 手动启动**没在跑的 agent**，pi-subagents 会把当前会话克隆到屏外会话，由 clone 的模型自己撰写 `Agent(...)` 调用——也就是 **mention prompt 会被模型改写**。
 
+已知边界：
 
-当 pi-subagents 扩展配置为 `"agentMentions": "model"`（默认值）时，用户通过 `@agent <text>` 手动启动**未在跑的 agent**，pi-subagents 会将当前会话克隆到 off-screen 会话，由 clone 的模型自行撰写 `Agent(subagent_type, prompt)` 调用——即 **mention prompt 会被模型改写**（参见 pi-subagents README §Starting a new agent）。
+- `agentMentions: "model"` 只在「启动未在跑的 agent」时代笔；对运行中/已完成 agent 的 messaging/resume 两种模式都是原文直传。
+- 需要原文保真（例如流水线里传 `full-und?` 这类精确参数）时：把 `agentMentions` 改为 `"direct"`（原文直传、无代笔），或走 `/pipeline-start <doc> <args>` 转发通道（插件保证参数原样透传）。
+- 插件自己发起的派发（`stage_advance` → 派发阶段子代理）走 RPC 事件总线，不受该配置影响，参数始终保真。
 
-**已知边界**：
-
-- `agentMentions: "model"` 仅在"启动未在跑的 agent"时代笔；对运行中/已完成 agent 的 messaging/resume 两模式均为原文直传。
-- 若需要原文保真（如流水线场景传递 `full-und?` 等精确参数），建议：
-  - 将 `.pi/subagents.json` 的 `agentMentions` 改为 `"direct"`（原文直传，无代笔）
-  - 或走 `/pipeline-start <doc> <args>` 转发通道（插件保证参数原样透传）
-
-**插件行为保证**：插件自身发起的 spawn（`stage_advance` → `spawnStageSubagent`）走 RPC 事件总线通道，不受 `agentMentions` 配置影响，参数始终保真。
-
-**与 settle gate 放宽互为冗余（Phase 1 / 179，G2 第 4 层）**：会话启动与 `/pipeline-init` 会**只读探测** `.pi/subagents.json`；当 `agentMentions === "model"` 时提示改为 `"direct"`（只提示、不代改文件，文件缺失/非法 JSON 静默跳过）。该提示与 `agent_settled` 的「裸文本 pipeline turn」放宽互为冗余：改配置消除诱因，gate 放宽兜住用户直接输入裸文本的场景——任一层生效都不会再吞掉 clarify 的下一步命令行提示。
+**与 settle 判定的冗余关系**：会话启动与 `/pipeline-init` 会**只读探测** `.pi/subagents.json`；当 `agentMentions === "model"` 时提示你改成 `"direct"`（只提示、不改文件，文件缺失或 JSON 非法时静默跳过）。这条提示与「裸文本也算流水线回合」的放宽互为冗余：改配置消除诱因，放宽兜住你直接输裸文本的场景，任一层生效都不会吞掉 clarify 的下一步提示。
 
 ### 3.7 clarify 协议锚点（.pi/pipeline_loop_job.json）
 
-
-
-可选文件，用于让英文/自定义格式的需求文档端到端推进。缺失时行为与旧版逐字一致。解析顺序固定为：**job JSON → 已部署的 `verify.md` 运行时锚点 → 内置中英默认值**；解析器与注入文案使用同一份结果。
+可选文件，让英文或自定义格式的需求文档也能端到端推进。缺失时行为与旧版一致。解析顺序固定：**job JSON → 已部署的 `verify.md` 运行时锚点 → 内置中英默认值**；注入文案与解析器使用同一份结果。
 
 ```json
 {
@@ -1580,43 +1302,47 @@ pi 提供多种机制控制 SKILL 在 `<available_skills>` 中的可见性，插
       "conflictMarkers": ["冲突矩阵", "conflict matrix"]
     },
     "questions": { "patterns": ["^##\\s*问题\\s+(\\d+)", "^##\\s*Question\\s+(\\d+)"] },
-    "rounds": { "patterns": ["^#{1,2}\\s*第\\s*(\\d+)\\s*轮", "^#{1,2}\\s*Round\\s+(\\d+)"] },
-    "answers": {
-      "markers": ["答：", "Answer:"],
-      "patterns": ["^\\s*答\\s*[:：]", "^\\s*Answer\\s*:"]
-    },
-    "verdicts": { "ready": ["ready", "已明确"], "needsClarify": ["needs-clarify", "需澄清"] },
-    "modelConfirm": { "markers": ["## 模型确认", "## Model Confirmation"] }
+    "verdicts": { "ready": ["ready", "已明确"], "needsClarify": ["needs-clarify", "需澄清"] }
   }
 }
 ```
 
-语义：
+**键义**（上表是发货模板的键；`rounds` / `answers` / `modelConfirm` 是可选扩展，默认不发货）：
 
-- **字面量键**（`heading` / `*Markers` / `verdicts` / `modelConfirm`）：按行/子串匹配；数组首项是注入提示使用的 **primary**。
-- **pattern 键**（`questions.patterns` / `rounds.patterns` / `answers.patterns`）：正则源码（`gm` 编译）；非法 pattern 整组丢弃并 warn，回落到下一来源。
-- **`answers.markers` 单独声明时同源生效**：只写 `answers.markers`（不写 `answers.patterns`）时，解析集合 = 由 markers 生成的 pattern（**在前**）+ 已部署 `verify.md` 的 `answerField`；因此提示要求写 `Confirm:` 时解析器一定接受 `Confirm:`，既有 `答：` 文档也不会失效。
-- **人机链路同样读取本文件**：`agent_settled` 的 await-answer 预检与 `/pipeline-start` 的轮次/参数派生都走与 auto 链路相同的锚点解析（`resolveClarifyAnchors`），不只认 `verify.md`。
-- `rounds.patterns` 会追加一条兼容 pattern `^#+\s+.*轮`（覆盖 h3 / 无“澄清” / 中文数字的既有文档），只参与匹配、不做 primary。
-- 未知键、`version !== 1`、非法值只 warn，不阻断（fail-open）。
-- `modelConfirm.markers` **不会**单独开启 completionMarker 预检；预检开关只看 `stages.clarify.verify.completionMarker`（缺省/空数组 = 不预检）。
-- `verify.md` 的 `runtime: modelConfirm` 仍用于**规则求值**；`completionMarker` 是 precheck 的权威来源（两者不要互相合并正则）。
-- design-review 报告锚点（`## Issues` / `## 问题`）本期**不在**配置范围（第 4 轮已降级为非目标）。
+| 键 | 类型 | 说明 |
+| --- | --- | --- |
+| `version` | 数字 | 目前只接受 `1`；其他值只告警、不阻断 |
+| `clarify.assessment.heading` | 字符串数组 | 需求评估小节的标题候选 |
+| `clarify.sections.goal` / `scope` / `acceptance` | 字符串数组 | 目标 / 范围 / 验收标准三节标题候选 |
+| `clarify.ledger.heading` | 字符串数组 | 决策台账小节标题候选 |
+| `clarify.ledger.eliminationMarkers` | 字符串数组 | 淘汰理由的标记词 |
+| `clarify.ledger.conflictMarkers` | 字符串数组 | 冲突矩阵的标记词 |
+| `clarify.questions.patterns` | 正则数组 | 问题标题的匹配式（问题号在捕获组 1） |
+| `clarify.verdicts.ready` / `needsClarify` | 字符串数组 | 结论词表 |
+| `clarify.rounds.patterns`（可选） | 正则数组 | 轮次标题匹配式；插件会额外追加一条兼容式 `^#+\s+.*轮`（覆盖 h3、无「澄清」字样、中文数字的既有文档），只参与匹配、不做 primary |
+| `clarify.answers.markers` / `answers.patterns`（可选） | 字符串/正则数组 | 答复标记与匹配式；只写 `markers` 时，解析集合 = 由 markers 生成的 pattern（在前）+ 已部署 `verify.md` 的答复字段，因此提示写 `Confirm:` 就一定接受 `Confirm:`，既有 `答：` 文档也不会失效 |
+| `clarify.modelConfirm.markers`（可选） | 字符串数组 | 确认标记别名；**不会**单独开启完成标记预检（预检开关只看 `stages.clarify.verify.completionMarker`） |
 
-**既有安装升级（英文文档）**：`/pipeline-init` 选择 skip 不会改已存在的 `pipeline_loop.json`；如需英文 marker 通过 precheck，请手工把 `.pi/pipeline_loop.json` 的 `stages.clarify.verify.completionMarker` 改为数组，例如：
+**字面量键**（`heading` / `*Markers` / `verdicts` / `modelConfirm`）：按行/子串匹配，数组首项是注入提示使用的 **primary**。**pattern 键**（`questions.patterns` / `rounds.patterns` / `answers.patterns`）：正则源码（多行）；非法 pattern 整组丢弃并告警，回落到下一来源。
+
+**人机链路同样读本文件**：settle 的等待答复预检与 `/pipeline-start` 的轮次/参数派生走同一套锚点解析，不只认 `verify.md`。
+
+**只告警不阻断**：未知键、`version !== 1`、非法值都只 warn（fail-open）。
+
+**既有安装升级（英文文档）**：`/pipeline-init` 选「跳过」不会改已存在的 `pipeline_loop.json`；要让英文确认标记通过预检，请把 `stages.clarify.verify.completionMarker` 改成数组：
 
 ```jsonc
 "completionMarker": ["## 模型确认", "## Model Confirmation"]
 ```
 
-未修改时仍按原中文字符串运行（行为不变）。
+不改时仍按原中文字符串运行（行为不变）。
 
-**自定义 primary 与直接读取的模板（review 221-1）**：`.pi/references/pipeline-stage-prompt.yml` 由插件在每次注入时渲染，`{completionMarker}` / `{answerMarker}` / `{completionAliases}` / `{answerAliases}` 会按当前配置解析，**无需重新 init**。但以下两份资产是 agent 直接 `read` 的，插件不会实时渲染：
+**自定义 primary 后要同步的两份资产**：`pipeline-stage-prompt.yml` 每次注入都会实时渲染，改 marker 无需重新 init；但下面两份是 agent 直接 `read` 的，插件不会实时渲染：
 
 - `.pi/skills/design/SKILL.md`
 - `.pi/references/clarify_template.md`
 
-`/pipeline-init` 首次部署时会用当时的配置把占位符写成实际 marker；若之后修改了 `.pi/pipeline_loop_job.json` 的 marker，请重新执行 `/pipeline-init` 0（overwrite）或手工把这两份文件里的 `答：` / `## 模型确认` 改成你的 primary，否则 agent 可能仍按默认 marker 书写，导致 precheck 无法通过。已存在且未被覆盖的 SKILL.md（merge-only）与 skip 策略跳过的文件都适用此提醒。
+`/pipeline-init` 首次部署时会把当时的 marker 写死进去。改过 `pipeline_loop_job.json` 的 marker 后，请重跑 `/pipeline-init 0`（选覆盖）或手工把这两份文件里的 `答：` / `## 模型确认` 改成你的 primary，否则 agent 仍按默认 marker 写，预检通不过。
 
 **模板与命名**：`/pipeline-init` 安装 `.pi/pipeline_loop_job.json` 与 `.pi/auto_job_loop_template.yaml`（旧 `.pi/auto_job_example.yaml` 不会被删除）；任务文件必须命名为 `docs/jobs/<name>_loop.yaml` 或 `docs/jobs/<name>_loop.yml`。
 

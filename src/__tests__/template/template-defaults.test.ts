@@ -455,9 +455,12 @@ describe("Phase 4 / 176: guide.md groups reference", () => {
     expect(content).toContain("contract_anchor_unavailable");
   });
 
-  it("documents the failure reflow format and behavior-change list", () => {
+  it("documents the failure reflow format and the compatibility notes", () => {
     expect(content).toContain("[group:name][ruleType]");
-    expect(content).toContain("行为变更清单");
+    // 241: the historical "行为变更清单" heading was replaced by a compatibility
+    // note; the user-actionable protection fact (`exists_custom`) is what the
+    // section must keep documenting.
+    expect(content).toContain("exists_custom");
     expect(content).toContain("模型确认");
   });
 });
