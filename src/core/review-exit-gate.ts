@@ -15,6 +15,10 @@
  * - `reserved` (60s, `spawn-evidence.ts`): dispatch in flight without an id;
  * - `reviewDispatchedAt`: "dispatched in THIS turn" marker (no time guess —
  *   consumed and cleared by the settlement caller after each evaluation).
+ *
+ * 240 Phase 0 adds a FOURTH, queue-based source: `hasQueuedExecutor(meta,
+ * "review")` — the owner `pendingSpawns[review]` entry is an executor the
+ * plugin still owes a dispatch, so it defers exactly like a live one.
  */
 
 import fs from "node:fs/promises";
@@ -32,7 +36,7 @@ import { loadVerifyContractAnchors, type VerifyContractAnchors } from "../utils/
 // (`scanActiveSpawnEvidence` — the same take agent-settled's settle
 // pre-check uses) instead of a local single-key reimplementation that
 // re-introduced the cross-stage blind spot the scanner was built to close.
-import { scanActiveSpawnEvidence } from "../utils/spawn-evidence";
+import { scanActiveSpawnEvidence, hasQueuedExecutor } from "../utils/spawn-evidence";
 import { resolveAgentMention } from "../utils/subagent-rpc";
 import { safeWriteAuditLog } from "../utils/auditLog";
 
@@ -69,6 +73,10 @@ export function isReviewExecutorLive(
 ): boolean {
   const hit = scanActiveSpawnEvidence(meta.activeSpawns, resolveAgentMention(config, "review") ?? "");
   if (hit) return true;
+  // 240 Phase 0 (Goal 1/2): a QUEUED review executor is first-class liveness
+  // evidence — the owner queue owes this stage a dispatch, so no conclusion may
+  // be drawn from "no fresh report" yet.
+  if (hasQueuedExecutor(meta, "review")) return true;
   // Same-turn dispatch marker covers the fallback channel without an agentId.
   return meta.reviewDispatchedAt?.stageStartTime === meta.stageStartTime;
 }

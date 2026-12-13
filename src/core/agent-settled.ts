@@ -46,7 +46,7 @@ import { AUDIT_THROTTLE_WINDOW_MS, CONFIRM_GATE_REASK_MAX, PIPELINE_TURN_SIGNATU
 import { parseRequirementDocPath } from "../utils/doc-path";
 import { extractFirstUserMessageText, extractLastUserMessageText } from "./session-state";
 import { consumePendingSpawns, resolveAgentMention, spawnStageSubagent, isChildRuntimeCtx } from "../utils/subagent-rpc";
-import { scanActiveSpawnEvidence } from "../utils/spawn-evidence";
+import { scanActiveSpawnEvidence, hasQueuedExecutor } from "../utils/spawn-evidence";
 // Phase 0 (182) G5: name-probe for advance liveness guard
 // 218 P0 (T0.6): `findLiveAgentByName` import dropped — same-stage liveness
 // comes from the event ledger only (`scanActiveSpawnEvidence`).
@@ -489,13 +489,32 @@ export function createAgentSettled(
       try {
         const { isChild } = detectSessionRole(ctx);
         if (!isChild) {
+          // 240 Phase 0: hygiene re-read at the judgement point (same precedent
+          // as the design-review block below) — the settle-tail consume gate may
+          // have dispatched or cleared queue entries after this handler captured
+          // `meta`, so liveness must be judged on the freshest read.
+          const gateMeta = (ctx.session.getMeta() as SessionMeta | undefined) ?? meta;
+          // 240 Phase 0 (Goal 1/2): a QUEUED executor for the current stage is
+          // first-class defer evidence — never advance while a dispatch is owed.
+          // NOT counted (no probeDeferralCount mutation): boundedness comes from
+          // the settle-tail consume, PENDING_SPAWN_MAX_ATTEMPTS and the stall
+          // watchdog, so a counter cap here would only strand the queue.
+          if (hasQueuedExecutor(gateMeta, gateMeta.currentStage)) {
+            await writeAuditLog("advance_deferred_stage_agent_live", {
+              pipelineId: gateMeta.pipelineId,
+              stage: gateMeta.currentStage,
+              basis: "queued",
+              agentName: gateMeta.pendingSpawns?.[gateMeta.currentStage]?.agentName ?? "",
+            });
+            return;
+          }
           const expectedAgent = resolveAgentMention(config, meta.currentStage);
           if (expectedAgent) {
             // 218 P0 (T0.6): the 182 name-probe is deleted. The event ledger
             // covers manual dispatches (`subagents:started` → source:"event"),
             // so `scanActiveSpawnEvidence` alone is authoritative and `basis`
             // converges to `probe_live` / `reserved`.
-            const liveEvidence = scanActiveSpawnEvidence(meta.activeSpawns, expectedAgent);
+            const liveEvidence = scanActiveSpawnEvidence(gateMeta.activeSpawns, expectedAgent);
             if (liveEvidence) {
               // Phase 8 (195 Bug T2): the deferral cap applies ONLY to
               // probe-unavailable deferrals. A "reserved" basis means the spawn
@@ -773,6 +792,9 @@ export function createAgentSettled(
       let reviewDefaultReject: boolean | undefined;
       if (meta.currentStage === "review") {
         const reviewStageConfig = config.stages[meta.currentStage];
+        // 240 Phase 0: hygiene re-read — the review judgement (liveness + round
+        // identity) must run against the freshest meta, never the entry snapshot.
+        const reviewGateMeta = (ctx.session.getMeta() as SessionMeta | undefined) ?? meta;
 
         // 225 Phase 3 (T4a): explicit fail declaration deferred by the
         // stage-advancer (executor was still live). Route ONCE, only after the
@@ -794,7 +816,7 @@ export function createAgentSettled(
               currentStageStartTime: String(meta.stageStartTime),
             });
             // fall through to the normal exit-gate chain below
-          } else if (isReviewExecutorLive(config, meta)) {
+          } else if (isReviewExecutorLive(config, reviewGateMeta)) {
             await writeAuditLog("review_verdict_deferred_live_executor", {
               pipelineId: meta.pipelineId,
               stage: "review",
@@ -818,7 +840,7 @@ export function createAgentSettled(
 
           // 225 Phase 3 (T3): freshness+round+liveness gate — "今轮 + 新鲜" is
           // the ONLY report that constitutes a conclusion.
-          const gate = await evaluateReviewExitGate(config, meta);
+          const gate = await evaluateReviewExitGate(config, reviewGateMeta);
           // Same-turn dispatch marker: first consumption clears it (scoped to
           // the current stageStart — a cross-stage settle never wipes it).
           if (meta.reviewDispatchedAt?.stageStartTime === meta.stageStartTime) {

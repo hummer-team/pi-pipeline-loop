@@ -76,6 +76,24 @@ export function anyActiveSpawnEvidence(
 }
 
 /**
+ * 240 Phase 0 (Goal 1/2): true when the stage's executor is QUEUED but not yet
+ * dispatched/consumed — the owner-side `pendingSpawns[stage]` entry.
+ *
+ * A queue entry is first-class defer evidence: the settle must not advance (or
+ * re-verify) while an executor for the current stage is still owed a dispatch.
+ * "In flight" therefore ends at `dispatchConsumedAt` (a manual dispatch already
+ * consumed the authorization, 218 Q23-A) or when the entry is cleared.
+ *
+ * @param meta - Current session metadata
+ * @param stage - Stage whose queue slot is judged
+ * @returns true when a queued, not yet consumed executor entry exists
+ */
+export function hasQueuedExecutor(meta: SessionMeta, stage: PipelineStage): boolean {
+  const entry = meta.pendingSpawns?.[stage];
+  return entry !== undefined && entry.dispatchConsumedAt === undefined;
+}
+
+/**
  * Scans all `activeSpawns` entries for evidence that `expectedAgent` is live.
  *
  * @param activeSpawns - The meta.activeSpawns map (may be undefined)

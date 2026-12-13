@@ -84,6 +84,38 @@ async function getClarifyQueueFactModule(): Promise<typeof import("../core/auto-
   return _clarifyQueueFactModule;
 }
 
+// 240 Phase 0 (Goal 1/2): the unified dispatch gate lives in `core/` — utils
+// must not import it at load time (static guard), so it is loaded on demand,
+// exactly like the two lazy importers above.
+let _spawnDispatchGateModule: Promise<typeof import("../core/spawn-dispatch-gate")> | null = null;
+
+async function getSpawnDispatchGateModule(): Promise<typeof import("../core/spawn-dispatch-gate")> {
+  if (!_spawnDispatchGateModule) {
+    _spawnDispatchGateModule = import("../core/spawn-dispatch-gate");
+  }
+  return _spawnDispatchGateModule;
+}
+
+/**
+ * 240 Phase 0: evaluates the shared dispatch gate against the freshest meta.
+ *
+ * Fail-open: a module-loading failure must not block every dispatch the plugin
+ * will ever make — the gate is an interlock, not a liveness dependency.
+ *
+ * @param meta - Freshest readable meta of the dispatching session
+ * @returns The suppression verdict (false when the gate cannot be evaluated)
+ */
+async function resolveSpawnSuppression(
+  meta: SessionMeta | undefined,
+): Promise<{ suppressed: boolean; reason?: string }> {
+  try {
+    const { resolveDispatchSuppression } = await getSpawnDispatchGateModule();
+    return resolveDispatchSuppression(meta);
+  } catch {
+    return { suppressed: false };
+  }
+}
+
 /**
  * Promote a queued finalisation round after a REAL dequeue spawn.
  *
@@ -735,6 +767,26 @@ export async function spawnStageSubagent(
       spawned: false,
       fallback: false,
       ...(opts?.operationContext ? { dispatchOutcome: "not_sent" as StageDispatchOutcome } : {}),
+    };
+  }
+
+  // 240 Phase 0 (Goal 1/2, D-B): the unified dispatch gate — a frozen (incl.
+  // draining) / dormant / aborted pipeline NEVER dispatches a stage executor.
+  // The result reuses the existing `deferred` semantics so `consumePendingSpawns`
+  // keeps the queue entry and burns no attempt: suppression is not a delivery
+  // failure, and the queue is re-evaluated on the next settle.
+  const suppression = await resolveSpawnSuppression(opts?.session?.getMeta() ?? meta);
+  if (suppression.suppressed) {
+    await safeWriteAuditLog("stage_spawn_suppressed", {
+      pipelineId: meta.pipelineId,
+      stage,
+      reason: suppression.reason ?? "unknown",
+    }, "info");
+    return {
+      spawned: false,
+      fallback: false,
+      deferred: true,
+      ...(opts?.operationContext ? { dispatchOutcome: "deferred" as StageDispatchOutcome } : {}),
     };
   }
 
@@ -1913,6 +1965,19 @@ export async function spawnClarifyStageSubagent(
     extraArgs?: string;
   },
 ): Promise<{ spawned: boolean; fallback: boolean; deferred?: boolean }> {
+  // 240 Phase 0 (Goal 1/2, D-B): the SAME unified dispatch gate as the generic
+  // entry — a frozen/dormant pipeline never dispatches the clarify executor.
+  // `deferred` keeps the queue entry and burns no attempt.
+  const suppression = await resolveSpawnSuppression(opts?.session?.getMeta() ?? meta);
+  if (suppression.suppressed) {
+    await safeWriteAuditLog("stage_spawn_suppressed", {
+      pipelineId: meta.pipelineId,
+      stage: "clarify",
+      reason: suppression.reason ?? "unknown",
+    }, "info");
+    return { spawned: false, fallback: false, deferred: true };
+  }
+
   const agentName = resolveAgentMention(config, "clarify");
   if (!agentName) {
     opts?.ui?.notify?.(`No agent configured for stage "clarify". Please start manually.`);

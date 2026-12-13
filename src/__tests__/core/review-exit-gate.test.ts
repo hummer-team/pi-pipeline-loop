@@ -226,6 +226,47 @@ describe("review exit gate — liveness evidence", () => {
     expect(gate.reason).toBe("live");
   });
 
+  // 240 Phase 0 (Goal 1/2): the owner queue entry is the FOURTH liveness source.
+  it("QUEUED review executor + no fresh report → live-executor (keep waiting)", async () => {
+    const m = meta({
+      reviewRound: { index: 2, stageStartTime: 1760000000000, enteredAt: enteredFuture, pipelineId: "pipe-gate" },
+      pendingSpawns: {
+        review: { agentName: "review-agent", requestedAt: Date.now(), attempts: 0 },
+      },
+    });
+    expect(isReviewExecutorLive(config, m)).toBe(true);
+    const gate = await evaluateReviewExitGate(config, m);
+    expect(gate.state).toBe("live-executor");
+    expect(gate.reason).toBe("live");
+  });
+
+  it("QUEUED review executor does NOT outrank a FRESH current-round report (order contract)", async () => {
+    const m = meta({
+      reviewRound: { index: 1, stageStartTime: 1760000000000, enteredAt: 1760000000010, pipelineId: "pipe-gate" },
+      pendingSpawns: {
+        review: { agentName: "review-agent", requestedAt: Date.now(), attempts: 0 },
+      },
+    });
+    writeReport("docs/review/Code_Review_225_Bug_Develop_Commit_1.md", PASS_REPORT);
+    const gate = await evaluateReviewExitGate(config, m);
+    expect(gate.state).toBe("conclusion");
+    expect(gate.verdict?.verdict).toBe("pass");
+  });
+
+  it("a CONSUMED queue entry (dispatchConsumedAt) is no longer liveness evidence", () => {
+    const m = meta({
+      pendingSpawns: {
+        review: {
+          agentName: "review-agent",
+          requestedAt: Date.now(),
+          attempts: 0,
+          dispatchConsumedAt: Date.now(),
+        },
+      },
+    });
+    expect(isReviewExecutorLive(config, m)).toBe(false);
+  });
+
   it("stale report + NO live executor → no-conclusion/stale (recovers the stale answer)", async () => {
     const m = meta({
       reviewRound: { index: 1, stageStartTime: 1760000000000, enteredAt: 1760000005000, pipelineId: "pipe-gate" },
