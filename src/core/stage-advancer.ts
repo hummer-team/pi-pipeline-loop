@@ -64,7 +64,7 @@ import { spawnStageSubagent, resolveAgentMention } from "../utils/subagent-rpc";
 import { checkExecutorExitLiveness } from "./executor-exit-guard";
 import { recordStageVisit, effectiveMax } from "../utils/stage-visit";
 // 227 review fix (issue 2): rebind the review ROUND ledger on `reenter`.
-import { ensureReviewRound } from "../utils/review-round";
+import { ensureReviewRound, allocateReviewRoundForCommit } from "../utils/review-round";
 // 219 Phase 5 (Seam A): auto-aware visits (loop brake). The `→ design-review`
 // menu entry deliberately keeps the plain helper (it is NOT a loop edge).
 import { recordAutoAwareStageVisit, finalizeOnSoftStop } from "./auto-pipeline/stop-policy";
@@ -863,11 +863,12 @@ export async function routeConfirmReject(
   // 194 Phase 3 (C5): a bound reject-route is a legitimate owner pause/exit —
   // ONE strict atomic commit (routing + rejection count + consumption). A
   // refusal performs nothing: no routing, no counting, no dispatch.
+  const rejectStageStart = Date.now();
   const rejectPatch: Partial<SessionMeta> = {
     ...visitResult.patch,
     previousStage: fromStage,
     currentStage: toStage,
-    stageStartTime: Date.now(),
+    stageStartTime: rejectStageStart,
     loopCount: 0,
     currentStepIndex: 0,
     verifyFailures: [],
@@ -972,6 +973,14 @@ export async function routeConfirmReject(
   // the patch below rewrites `stageStartTime` (and under shared-store mocks the
   // caller's `meta` object itself), so reading it after would report ~0 duration.
   const rejectStageEnteredAt = meta.stageStartTime ?? 0;
+  // 240 Phase 4 (Goal 5(3)): entering `review` via reject routing allocates the
+  // round with the SAME visit clock the patch writes, atomically.
+  const rejectReviewRound = toStage === "review"
+    ? allocateReviewRoundForCommit(sessionForSpawn.getMeta?.() ?? meta, rejectStageStart)
+    : undefined;
+  if (rejectReviewRound !== undefined) {
+    rejectPatch.reviewRound = rejectReviewRound.round;
+  }
   const freshForAnchor = sessionForSpawn.getMeta?.() ?? meta;
   const boundExit = commitBoundStageExit({
     session: ctx.session as Parameters<typeof commitBoundStageExit>[0]["session"],
@@ -993,6 +1002,11 @@ export async function routeConfirmReject(
   }
   if (boundExit.status === "not-bound") {
     ctx.session.updateMeta(rejectPatch);
+  }
+
+  // 240 Phase 4 (DR-1-1): the round audit follows the COMMITTED patch only.
+  if (rejectReviewRound?.auditPayload) {
+    await safeWriteAuditLog("review_round_allocated", rejectReviewRound.auditPayload);
   }
 
   // 210 Phase 2: reject routing committed a NEW stage visit — re-arm the clocks
@@ -2843,11 +2857,18 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
       // 194 Phase 3 (C5): bound exits are ONE strict atomic commit —
       // transition + consumption (terminalConsumed/applied, wake cleared)
       // together; nothing is reported or spawned unless it persisted.
+      const advanceStageStart = Date.now();
+      // 240 Phase 4 (Goal 5(3)): entering `review` through the tool exit
+      // allocates the round with the SAME visit clock the patch writes.
+      const toolReviewRound = advanceTarget === "review"
+        ? allocateReviewRoundForCommit(ctx.session.getMeta() ?? meta, advanceStageStart)
+        : undefined;
       const transitionPatch: Partial<SessionMeta> = {
         ...visitResult.patch,
         previousStage: currentStage,
         currentStage: advanceTarget,
-        stageStartTime: Date.now(),
+        stageStartTime: advanceStageStart,
+        ...(toolReviewRound !== undefined ? { reviewRound: toolReviewRound.round } : {}),
         loopCount: 0,
         currentStepIndex: 0,
         verifyFailures: [],
@@ -2894,6 +2915,11 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
       }
       if (boundExit.status === "not-bound") {
         ctx.session.updateMeta(transitionPatch);
+      }
+
+      // 240 Phase 4 (DR-1-1): the round audit follows the COMMITTED patch.
+      if (toolReviewRound?.auditPayload) {
+        await safeWriteAuditLog("review_round_allocated", toolReviewRound.auditPayload);
       }
 
       // 210 Phase 4: single-point exit evidence, captured from the frozen

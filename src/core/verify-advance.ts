@@ -39,6 +39,8 @@ import {
 import { recordStageExitRefusal } from "./stage-exit/stage-exit-refusal";
 // 240 Phase 1 (Goal 2): the shared live-executor exit guard.
 import { checkExecutorExitLiveness } from "./executor-exit-guard";
+// 240 Phase 4 (Goal 5(3)): the review round is allocated AT the visit commit.
+import { allocateReviewRoundForCommit } from "../utils/review-round";
 import type { StageExitRefusalOutcome, StageExitRefusalSource } from "./stage-exit/stage-exit-refusal";
 import { computeResultKey } from "./stage-executor/run-state";
 import {
@@ -766,11 +768,21 @@ export async function applyVerifyPass(
     }
 
     // Advance to next stage — pass only the delta to avoid overwriting concurrent writes
+    // 240 Phase 4 (Goal 5(3)): the visit clock is sampled ONCE, because the
+    // review round is allocated against THIS instant and committed with the patch.
+    const nextStageStart = Date.now();
+    // 240 Phase 4: entering `review` allocates the round AT the commit, so the
+    // round is bound to the visit it was born in (no cross-visit mis-numbering
+    // for a queued/deferred dispatch). Zero effect for every other target.
+    const reviewRoundAllocation = nextStage === "review"
+      ? allocateReviewRoundForCommit(ctx.session.getMeta() ?? meta, nextStageStart)
+      : undefined;
     const transitionPatch: Partial<SessionMeta> = {
       ...visitResult.patch,
       previousStage: stageName,
       currentStage: nextStage,
-      stageStartTime: Date.now(),
+      stageStartTime: nextStageStart,
+      ...(reviewRoundAllocation !== undefined ? { reviewRound: reviewRoundAllocation.round } : {}),
       loopCount: 0,
       currentStepIndex: 0,
       verifyFailures: [],
@@ -857,6 +869,14 @@ export async function applyVerifyPass(
     }
     if (boundExit.status === "not-bound") {
       ctx.session.updateMeta(transitionPatch);
+    }
+
+    // 240 Phase 4 (DR-1-1): the round audit is written AFTER the commit
+    // persisted, with the SAME payload `ensureReviewRound` emits — so 238/240
+    // forensics and resume replay keep one observation surface. A refused commit
+    // returned above, so it never produces a round audit.
+    if (reviewRoundAllocation?.auditPayload) {
+      await safeWriteAuditLog("review_round_allocated", reviewRoundAllocation.auditPayload);
     }
 
     // 210 Phase 2: the transition is COMMITTED (both the bound-strict and the

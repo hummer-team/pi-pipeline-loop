@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, afterEach } from "bun:test";
-import { allocateReviewRound, ensureReviewRound } from "../../utils/review-round";
+import { allocateReviewRound, allocateReviewRoundForCommit, ensureReviewRound } from "../../utils/review-round";
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
 import { makeTestMeta } from "../helpers";
 import type { ReviewRoundState, SessionMeta } from "../../types";
@@ -215,5 +215,70 @@ describe("ensureReviewRound — persistence semantics", () => {
     const audit = audits.find((a) => a.event === "review_round_allocated");
     expect(audit?.fields.isNew).toBe("true");
     expect(audit?.fields.index).toBe("2");
+  });
+});
+
+describe("allocateReviewRoundForCommit — the commit-time helper (240 Phase 4)", () => {
+  it("first allocation for a new visit: round 1 + a full audit payload", () => {
+    const meta = metaWith({ stageStartTime: 1000 });
+    const { round, auditPayload } = allocateReviewRoundForCommit(meta, 2000);
+    expect(round).toEqual({
+      index: 1,
+      stageStartTime: 2000, // bound to the COMMITTED visit clock
+      enteredAt: 2000,
+      pipelineId: "pipe-test-001",
+    });
+    expect(auditPayload).toEqual({
+      pipelineId: "pipe-test-001",
+      stage: "review",
+      index: "1",
+      isNew: "true",
+      stageStartTime: "2000",
+    });
+  });
+
+  it("a new visit advances the index (isNew=true) and re-points the clock", () => {
+    const meta = metaWith({ stageStartTime: 1000, reviewRound: round1(1000, 900) });
+    const { round, auditPayload } = allocateReviewRoundForCommit(meta, 3000);
+    expect(round.index).toBe(2);
+    expect(round.stageStartTime).toBe(3000);
+    expect(auditPayload?.isNew).toBe("true");
+  });
+
+  it("the resume continuation (rule 3) keeps the index and enter clock, isNew=false", () => {
+    const meta = metaWith({
+      stageStartTime: 9000,
+      periodResumedAt: 8000,
+      reviewRound: round1(7000, 6000),
+    });
+    const { round, auditPayload } = allocateReviewRoundForCommit(meta, 9500);
+    expect(round.index).toBe(1);
+    expect(round.enteredAt).toBe(6000);
+    expect(round.stageStartTime).toBe(9500);
+    expect(auditPayload?.isNew).toBe("false");
+  });
+
+  it("an unchanged round returns a NULL payload (no audit for a no-op)", () => {
+    const meta = metaWith({ stageStartTime: 5000, reviewRound: round1(5000, 4000) });
+    const { round, auditPayload } = allocateReviewRoundForCommit(meta, 5000);
+    expect(round).toEqual(round1(5000, 4000));
+    expect(auditPayload).toBeNull();
+  });
+
+  it("its payload is IDENTICAL to what ensureReviewRound emits for the same transition (DR-1-1)", () => {
+    installAuditCapture();
+    const before = metaWith({ stageStartTime: 1000, reviewRound: round1(500, 400) });
+    const committed = allocateReviewRoundForCommit(before, 7000);
+
+    // The pre-240 dispatch-side timeline: the visit clock is already the new
+    // one when the dispatch allocates. Both write points must agree field for
+    // field, otherwise 238/240 forensics and resume replay drift.
+    const dispatchRound = ensureReviewRound({ ...before, stageStartTime: 7000 }, { updateMeta: () => true }, 7000);
+    const dispatchAudit = audits.find((a) => a.event === "review_round_allocated");
+    expect(dispatchAudit).toBeDefined();
+    expect(committed.round).toEqual(dispatchRound);
+    // Same payload field-for-field (`Record<string, string | boolean>` on the
+    // audit-capture side is structurally the same data).
+    expect(committed.auditPayload).toEqual(dispatchAudit!.fields as Record<string, string>);
   });
 });

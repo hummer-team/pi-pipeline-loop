@@ -82,6 +82,22 @@ export function allocateReviewRound(
 }
 
 /**
+ * 240 Phase 4 (DR-2-3): the ONE "did the round change?" predicate shared by
+ * `ensureReviewRound` (dispatch side) and `allocateReviewRoundForCommit`
+ * (commit side), so both emit the `review_round_allocated` audit on exactly the
+ * same transitions — no drift between the two write points.
+ */
+function roundChanged(previous: ReviewRoundState | undefined, next: ReviewRoundState): boolean {
+  return (
+    !previous ||
+    previous.index !== next.index ||
+    previous.stageStartTime !== next.stageStartTime ||
+    previous.enteredAt !== next.enteredAt ||
+    previous.pipelineId !== next.pipelineId
+  );
+}
+
+/**
  * Allocates (or reuses) the round and persists it ONLY when it changed
  * (`review_round_allocated` audit with index / isNew / stageStartTime).
  * `isNew` = "this allocation born a NEW round index" — true for the first
@@ -97,23 +113,61 @@ export function ensureReviewRound(
 ): ReviewRoundState {
   const next = allocateReviewRound(meta, now, reason);
   const previous = meta.reviewRound;
-  const changed =
-    !previous ||
-    previous.index !== next.index ||
-    previous.stageStartTime !== next.stageStartTime ||
-    previous.enteredAt !== next.enteredAt ||
-    previous.pipelineId !== next.pipelineId;
-  if (changed) {
+  if (roundChanged(previous, next)) {
     if (session) {
       session.updateMeta({ reviewRound: next });
     }
-    void safeWriteAuditLog("review_round_allocated", {
-      pipelineId: meta.pipelineId,
-      stage: "review",
-      index: String(next.index),
-      isNew: String(!previous || previous.index !== next.index),
-      stageStartTime: String(next.stageStartTime),
-    });
+    void safeWriteAuditLog("review_round_allocated", reviewRoundAuditPayload(meta.pipelineId, next, previous));
   }
   return next;
+}
+
+/**
+ * The `review_round_allocated` payload for one allocation — the SINGLE shape
+ * both write points use, so 238/240 forensics and resume replay see identical
+ * fields no matter where the round was allocated.
+ */
+function reviewRoundAuditPayload(
+  pipelineId: string,
+  next: ReviewRoundState,
+  previous: ReviewRoundState | undefined,
+): Record<string, string> {
+  return {
+    pipelineId,
+    stage: "review",
+    index: String(next.index),
+    isNew: String(!previous || previous.index !== next.index),
+    stageStartTime: String(next.stageStartTime),
+  };
+}
+
+/**
+ * 240 Phase 4 (Goal 5(3)): allocate the round at the review VISIT COMMIT.
+ *
+ * A round is bound to a visit, so it must be born where the visit is born: the
+ * transition patch that enters `review`. The patch and the round are then
+ * committed ATOMICALLY, and the dispatch side (`ensureReviewRound`) degrades to
+ * rule 2 (same-visit reuse), which removes the cross-visit mis-numbering (D-C)
+ * of a queued/deferred spawn.
+ *
+ * Pure: no meta write, no audit. The caller writes the audit AFTER the commit
+ * persisted, using `auditPayload` (null ⇒ no change ⇒ no audit), so a refused
+ * commit never produces a round audit.
+ *
+ * @param meta - The meta BEFORE the transition
+ * @param nextStageStart - The `stageStartTime` the transition is about to write
+ * @returns The allocated round and the audit payload ensureReviewRound would emit
+ */
+export function allocateReviewRoundForCommit(
+  meta: SessionMeta,
+  nextStageStart: number,
+): { round: ReviewRoundState; auditPayload: Record<string, string> | null } {
+  const round = allocateReviewRound({ ...meta, stageStartTime: nextStageStart }, nextStageStart);
+  const previous = meta.reviewRound;
+  return {
+    round,
+    auditPayload: roundChanged(previous, round)
+      ? reviewRoundAuditPayload(meta.pipelineId, round, previous)
+      : null,
+  };
 }
