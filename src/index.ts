@@ -415,17 +415,25 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
         // enqueue-side hook is armed by BOTH roles because the child route
         // (`stage_spawn_routed_to_owner`) is where an unconsumed queue is born.
         // Delivery resolves through the registry (owner first, never the child).
-        setPendingSpawnStallDeps({
-          getMeta: () => rctx.session.getMeta(),
-          getConfig: () => config,
-          deliver: (summary, meta) => deliverOwnerWake(summary, meta, () => rawFollowUp(summary)),
-          fallbackNotify: (_stage, message) => { try { rctx.ui.notify(message); } catch { /* fail-open */ } },
-          audit: wakeAudit,
-          // 218 Q23-A: the stall watchdog stamps the authorization fields onto
-          // the queue entry (`fire` only runs against the fresh entry it just
-          // re-read, and updateMeta replaces only the top-level key).
-          updateMeta: (patch) => rctx.session.updateMeta(patch),
-        });
+        //
+        // 240 Phase 2 (Goal 3): deps are OWNER-SCOPED. A child hook used to
+        // overwrite them with its own (short-lived) session, so after the child
+        // quit `deps.getMeta()` failed and the watchdog went silent. Installed
+        // once by the owner; `fire` additionally resolves the live owner handle
+        // from the registry, so a stale deps can no longer silence a stall.
+        if (!isChildSession) {
+          setPendingSpawnStallDeps({
+            getMeta: () => rctx.session.getMeta(),
+            getConfig: () => config,
+            deliver: (summary, meta) => deliverOwnerWake(summary, meta, () => rawFollowUp(summary)),
+            fallbackNotify: (_stage, message) => { try { rctx.ui.notify(message); } catch { /* fail-open */ } },
+            audit: wakeAudit,
+            // 218 Q23-A: the stall watchdog stamps the authorization fields onto
+            // the queue entry (`fire` only runs against the fresh entry it just
+            // re-read, and updateMeta replaces only the top-level key).
+            updateMeta: (patch) => rctx.session.updateMeta(patch),
+          });
+        }
         setPendingSpawnStallHook(
           (stage, requestedAt) =>
             armPendingSpawnStall(rctx.session.getMeta()?.pipelineId ?? "", stage, requestedAt),

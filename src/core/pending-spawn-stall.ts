@@ -14,6 +14,7 @@ import type { PipelineConfig, PipelineStage, SessionMeta } from "../types";
 import { DEFAULT_SPAWN_WAIT_TIMEOUT_MS } from "../constants";
 import { probeAgentState } from "../utils/subagents-introspect";
 import { resolveOwnerDelivery } from "./owner-delivery-registry";
+import { safeWriteAuditLog } from "../utils/auditLog";
 import type { DeliveryOutcome } from "./owner-delivery";
 
 export interface PendingSpawnStallDeps {
@@ -68,13 +69,74 @@ export function armPendingSpawnStall(pipelineId: string, stage: PipelineStage, r
   activeWatchdogs.set(key, timer);
 }
 
-/** One-shot fire: audit + deliver + one visible hint, then disarm itself. */
+/**
+ * One-shot fire: audit + deliver + one visible hint, then disarm itself.
+ *
+ * 240 Phase 2 (Goal 3, DR-1-3): a THREE-STEP fallback gradient, so a stale deps
+ * snapshot (the incident: a child hook overwrote deps, then its session quit)
+ * can no longer silence a real stall:
+ *
+ * 1. `deps.getMeta()` in its own try/catch — a throw (or `deps === null`) yields
+ *    `undefined` plus an error string for attribution. NEVER returns here.
+ * 2. `resolveOwnerDelivery(depsMeta)` — the LIVE owner handle (run binding →
+ *    most recent non-child). A readable owner meta WINS; otherwise the readable
+ *    `depsMeta` is used (after the owner-scoped install, deps ARE the owner).
+ * 3. Only when BOTH sources are unreadable: an explicit `error`-level
+ *    `pending_spawn_stall_stale_ctx` audit with one of three reasons —
+ *    `deps_unavailable` / `owner_unresolved` / `owner_meta_stale`. The entry is
+ *    NOT recorded in `reportedStalls`, so a later valid re-arm still reports
+ *    (ONE-shot stays per-entry, never per-key-forever).
+ */
 function fire(key: string, stage: PipelineStage, requestedAt: number): void {
   activeWatchdogs.delete(key);
   const current = deps;                              // re-read: deps refresh per hook
-  if (!current) return;
-  const meta = current.getMeta();
-  if (!meta) return;
+  // Step 3a: no deps installed at all ⇒ no delivery/audit channel exists.
+  if (!current) {
+    void safeWriteAuditLog("pending_spawn_stall_stale_ctx", {
+      stage,
+      requestedAt: String(requestedAt),
+      pipelineId: "",
+      reason: "deps_unavailable",
+    }, "error");
+    return;
+  }
+
+  // Step 1: deps meta — a stale (e.g. exited child) session may throw here.
+  let depsMeta: SessionMeta | undefined;
+  let depsGetMetaError: string | undefined;
+  try {
+    depsMeta = current.getMeta();
+  } catch (err) {
+    depsGetMetaError = err instanceof Error ? err.message : String(err);
+  }
+
+  // Step 2: resolve the LIVE owner session; a readable owner meta is the truth.
+  const resolution = resolveOwnerDelivery(depsMeta);
+  let ownerMeta: SessionMeta | undefined;
+  let ownerMetaError: string | undefined;
+  if (resolution.handle) {
+    try {
+      ownerMeta = resolution.handle.getMeta();
+    } catch (err) {
+      ownerMetaError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  const meta = ownerMeta ?? depsMeta;
+
+  // Step 3b: neither source is readable ⇒ explicit, attributable audit.
+  if (!meta) {
+    void safeWriteAuditLog("pending_spawn_stall_stale_ctx", {
+      stage,
+      requestedAt: String(requestedAt),
+      pipelineId: "",
+      reason: resolution.via === "none" ? "owner_unresolved" : "owner_meta_stale",
+      via: resolution.via,
+      ...(depsGetMetaError ? { depsError: depsGetMetaError } : {}),
+      ...(ownerMetaError ? { ownerError: ownerMetaError } : {}),
+    }, "error");
+    return;
+  }
+
   const entry = meta.pendingSpawns?.[stage];
   if (!entry || entry.requestedAt !== requestedAt) return;   // consumed or replaced
   const liveAgentId = meta.activeSpawns?.[stage]?.agentId;
