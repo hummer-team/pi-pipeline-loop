@@ -37,6 +37,8 @@ import {
 } from "./stage-executor/transition-commit";
 // 216 P3: single counting/escalation/fuse entry for refused auto advances
 import { recordStageExitRefusal } from "./stage-exit/stage-exit-refusal";
+// 240 Phase 1 (Goal 2): the shared live-executor exit guard.
+import { checkExecutorExitLiveness } from "./executor-exit-guard";
 import type { StageExitRefusalOutcome, StageExitRefusalSource } from "./stage-exit/stage-exit-refusal";
 import { computeResultKey } from "./stage-executor/run-state";
 import {
@@ -597,6 +599,38 @@ export async function applyVerifyPass(
           // NOT a bound-exit refusal; it keeps its own convergence (193) and is
           // never counted as a stage-exit refusal (review R6-4).
           blockReason: "recheck_blocked",
+        };
+      }
+      return;
+    }
+
+    // 240 Phase 1 (Goal 2, R2-Q6=A): the SHARED live-executor exit guard — the
+    // FIRST judgement after the recheck barrier (before the completion gate and
+    // before any visit is counted). A pass whose stage executor is still running
+    // (probe / reserved / queued / same-turn marker) is DEFERRED: no stage
+    // visit, no verifyAttempts, no stageExitRefusal, no loop cycle. It is not a
+    // refusal — the executor's own terminal wake settles this stage again, and
+    // deferring here is what removes the "just dispatched, now prove PASS"
+    // contradiction (240 Goal 5(1)).
+    const exitLiveness = checkExecutorExitLiveness(
+      ctx.config,
+      ctx.session.getMeta() ?? meta,
+      stageName,
+    );
+    if (exitLiveness.live) {
+      await writeAuditLog("advance_deferred_stage_agent_live", {
+        pipelineId: meta.pipelineId,
+        stage: stageName,
+        entry: "apply_verify_pass",
+        basis: exitLiveness.basis ?? "unknown",
+        method: opts.method,
+      });
+      if (opts.returnResult) {
+        return {
+          success: false,
+          passed: true,
+          message: `Advance deferred: the ${stageName} executor is still running — wait for it to settle, then advance again.`,
+          verifyResult: verifyResult?.verifyResult ?? null,
         };
       }
       return;

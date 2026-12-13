@@ -45,7 +45,10 @@ import { normalizeMarkers, primaryMarker } from "./auto-pipeline/clarify-anchors
 import { AUDIT_THROTTLE_WINDOW_MS, CONFIRM_GATE_REASK_MAX, PIPELINE_TURN_SIGNATURES, TRANSIENT_RETRY_MAX } from "../constants";
 import { parseRequirementDocPath } from "../utils/doc-path";
 import { extractFirstUserMessageText, extractLastUserMessageText } from "./session-state";
-import { consumePendingSpawns, resolveAgentMention, spawnStageSubagent, isChildRuntimeCtx } from "../utils/subagent-rpc";
+import { resolveAgentMention, spawnStageSubagent, isChildRuntimeCtx } from "../utils/subagent-rpc";
+// 240 Phase 1 (Goal 1/2/5): the settle-tail queue consumption lives in its own
+// module (agent-settled is a >1000-line file — new logic must not land here).
+import { consumePendingSpawnsAtSettleEnd } from "./settle-tail-consume";
 import { scanActiveSpawnEvidence, hasQueuedExecutor } from "../utils/spawn-evidence";
 // Phase 0 (182) G5: name-probe for advance liveness guard
 // 218 P0 (T0.6): `findLiveAgentByName` import dropped — same-stage liveness
@@ -300,26 +303,13 @@ export function createAgentSettled(
         return;
       }
 
-      // Phase 0 (186): consume pending spawns BEFORE source gate so that
-      // child-routed spawns are dispatched even on non-pipeline turns.
-      try {
-        const { isChild } = detectSessionRole(ctx);
-        if (!isChild && meta.pendingSpawns && Object.keys(meta.pendingSpawns).length > 0) {
-          await consumePendingSpawns(ctx.pi, config, meta, {
-            ui: { notify: (msg: string) => { ui.notify(ctx, msg); } },
-            session: ctx.session,
-            runtimeCtx: ctx,
-          });
-        }
-      } catch (err) {
-        // Fail-open: pending-spawn consumption must never block the settle flow
-        const errMsg = err instanceof Error ? err.message : String(err);
-        await writeAuditLog("pending_spawn_consume_error", {
-          pipelineId: meta.pipelineId,
-          stage: meta.currentStage,
-          error: errMsg,
-        }, "warn");
-      }
+      // 240 Phase 1 (Goal 1/2, R2-Q3=B + R3-Q1=A): pending-spawn consumption is
+      // a SETTLE-TAIL action. It used to run here (before the liveness/verify
+      // judgements), which let one settle dispatch an executor and then judge
+      // the stage as if it did not exist yet. It now runs in the `finally` at
+      // the bottom of this handler, so every early-return path reaches it —
+      // preserving the original intent ("child-routed spawns are dispatched even
+      // on non-pipeline turns") while the judgements above see the fresh state.
 
       // 217 P2 (T3.4): approve queued child destructive commands (owner-only;
       // ONE per settle — oldest first). No extra wake surface: visibility and
@@ -1350,6 +1340,12 @@ export function createAgentSettled(
         await applyVerifyFail(ctxWithPi, meta, meta.currentStage, sharedResult, "rule", ui, config);
       }
       } finally {
+        // 240 Phase 1 (Goal 1/2/5): the settle-tail queue consumption — every
+        // exit path above (chat turn, wake replay, G5/review deferral, precheck,
+        // ordinary advance) passes through here, so "queued but never consumed"
+        // can no longer survive a settle. Runs BEFORE the re-prompt so the
+        // re-prompt's silence fingerprint sees the real dispatch.
+        await consumePendingSpawnsAtSettleEnd(ctx, config);
         // 227 Phase 4 (D-3): bounded owner re-prompt for a silent settle. The
         // helper is fail-open (audited) and inert on the human track.
         // 227 review fix (issues 1/2): the helper judges job liveness from the

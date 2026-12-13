@@ -59,6 +59,9 @@ import { buildPlanDocGlob, docsDirsOf, codeReviewDocFileName, reqBaseFromRequire
 import { shouldEmitWithinWindow } from "../utils/audit-throttle";
 import { findLatestReviewReport } from "../utils/review-conclusion";
 import { spawnStageSubagent, resolveAgentMention } from "../utils/subagent-rpc";
+// 240 Phase 1 (Goal 2): the shared live-executor exit guard (tool exit + the
+// confirm-reject routing seam).
+import { checkExecutorExitLiveness } from "./executor-exit-guard";
 import { recordStageVisit, effectiveMax } from "../utils/stage-visit";
 // 227 review fix (issue 2): rebind the review ROUND ledger on `reenter`.
 import { ensureReviewRound } from "../utils/review-round";
@@ -760,6 +763,30 @@ export async function routeConfirmReject(
       entry: "confirm_reject_routing",
     }, "warn");
     ctx.ui?.notify?.(rejectBarrier.reason);
+    return false;
+  }
+
+  // 240 Phase 1 (Goal 2, DR-1-2): the SHARED live-executor exit guard, sunk
+  // into the ONLY commit seam of reject routing so ALL callers are covered
+  // (`routeReviewFailAuto`, `pipeline-handoff`, flow-state, the tool exit, the
+  // completion-gate redirect). The SOURCE stage's executor is the one that must
+  // be gone: routing review→fix while the review child still runs creates the
+  // two-concurrent-executors overlap this plan removes.
+  //
+  // Defer is ZERO side effect: no visit recorded, no `confirmRejections` bump,
+  // no confirm-marker cleanup, no reject patch. The existing `false` return
+  // ("not routed") is preserved, so callers need no change; the surviving
+  // executor's terminal wake re-settles and re-routes naturally.
+  const freshForLiveness = (ctx.session as { getMeta?: () => SessionMeta | undefined }).getMeta?.() ?? meta;
+  const rejectLiveness = checkExecutorExitLiveness(config, freshForLiveness, fromStage);
+  if (rejectLiveness.live) {
+    await writeAuditLog("advance_deferred_stage_agent_live", {
+      pipelineId: meta.pipelineId ?? "unknown",
+      stage: fromStage,
+      entry: "confirm_reject_routing",
+      basis: rejectLiveness.basis ?? "unknown",
+      toStage,
+    });
     return false;
   }
 
@@ -2673,6 +2700,28 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
       // (e) Advance to target stage
       // Record stage visit via shared helper (DRY with handoff, routeConfirmReject, verify-advance)
       const advanceTarget = resolvedTarget ?? "completed";
+
+      // 240 Phase 1 (Goal 2, R2-Q6=A): the SHARED live-executor exit guard —
+      // same layer as the fix-exit evidence guard below and BEFORE any visit is
+      // recorded. A live/queued executor defers with ZERO accounting (no
+      // verifyAttempts, no stageExitRefusal, no loop cycle): this is a wait,
+      // not a refusal.
+      const exitLiveness = checkExecutorExitLiveness(
+        config,
+        ctx.session.getMeta() ?? meta,
+        currentStage,
+      );
+      if (exitLiveness.live) {
+        await safeWriteStageAudit(config, "advance_deferred_stage_agent_live", meta, {
+          entry: "stage_advance_tool",
+          basis: exitLiveness.basis ?? "unknown",
+        });
+        return {
+          success: false,
+          message: `Advance deferred: the ${currentStage} executor is still running — wait for it to settle, then advance again.`,
+          currentStage,
+        };
+      }
 
       // The fix stage's exit-evidence guard runs FIRST and is SHARED with the
       // verify-pass exit (DR-1-5): a direct `stage_advance` exit never passes
