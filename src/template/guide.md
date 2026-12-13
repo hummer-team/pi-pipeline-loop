@@ -1644,6 +1644,8 @@ onExhausted:
 
 **人机完成退出**：人工流水线进入 `completed` 时，插件自动执行一次与 `/pipeline-quit`、托管收尾同一份的资源释放，并写一次性清理标记；提示 `Pipeline completed. Run /pipeline-start <doc> to start a new round.`，审计 `pipeline_human_cleanup`。`completed` 仍是终态（不写 `aborted`），重复 settle 或推进不会重复清理。托管任务的文档完成**不走**这条路径（由文档收尾负责）。
 
+---
+
 ## 5. 排障
 
 ### 5.1 常见问题 FAQ

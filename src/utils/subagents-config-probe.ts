@@ -6,7 +6,7 @@
  * mode, which rewrites @mention prompts (a known cause of the clarify
  * next-command gap). The plugin never reads or overwrites this file for
  * behavior — it only detects the mode and nudges the user toward "direct"
- * (see guide.md §7.11).
+ * (see guide.md §3.6.6).
  *
  * Fail-safe: a missing file, unreadable file, invalid JSON, or unexpected shape
  * degrades to "absent"/"invalid" — no warning, no block, no throw.
@@ -86,7 +86,7 @@ export async function maybeNotifySubagentsMentionMode(
 
     ui.notify(
       'pi-subagents agentMentions is set to "model" (.pi/subagents.json), which rewrites @mention prompts. ' +
-        'For pipeline usage set it to "direct" to preserve exact args — see guide.md §7.11.',
+        'For pipeline usage set it to "direct" to preserve exact args — see guide.md §3.6.6.',
     );
     await safeWriteAuditLog("subagents_mention_model_detected", {
       projectRoot: config.projectRoot,
