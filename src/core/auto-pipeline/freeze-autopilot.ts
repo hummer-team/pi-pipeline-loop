@@ -33,6 +33,11 @@ import { writeJobState } from "./job-state";
 import { getActiveJobId, isAutoJobActive, readActiveJobContext } from "./config-overlay";
 import { auditAutoDecision } from "./auto-audit";
 import { auditAutoDiagnostic, reportAutoFailure } from "./diagnostics";
+// 240 Phase 3 (Goal 6): the drain intent lifecycle (persist-only).
+import { beginDrain } from "./drain-policy";
+// 240 Phase 3 (Goal 5(2)): the shared live-executor evidence for the
+// fail-closed exhaustion downgrade.
+import { checkExecutorExitLiveness } from "../executor-exit-guard";
 import {
   EXHAUSTION_REASONS,
   resolveExhaustionLoop,
@@ -92,6 +97,11 @@ export function resolveFreezeAction(input: {
       const targetToken = loop === "designReview"
         ? job.onExhaustedTarget?.designReview ?? "nextStage"
         : job.onExhaustedTarget?.reviewFix ?? "nextStage";
+      // 240 Phase 3 (Goal 6): `drain` is a target-LESS strategy exit — it is
+      // resolved BEFORE the target lookup (a drain parks on the current visit).
+      if (configured === "drain") {
+        return { action: "drain", basis: "on_exhausted", loop };
+      }
       if (configured === undefined) {
         // Loop DEFAULT advance (B16): the legacy onFreeze beats it.
         const onFreeze = job.freezePolicy?.onFreeze ?? "stop-and-report";
@@ -249,6 +259,16 @@ export async function runFreezeAutopilot(
     basis: resolved.basis,
   });
 
+  if (resolved.action === "drain") {
+    // 240 Phase 3 (Goal 6): the strategy-layer drain — persist ONE intent for
+    // this visit; the frozen settle sub-path consumes the in-flight stage and
+    // keeps the pipeline frozen. Never advances, never dispatches.
+    beginDrain(ctx.session, meta, reason);
+    return decidedResult(
+      `Auto job ${jobId}: freeze "${reason}" resolved with "drain" — draining the in-flight stage; next-stage dispatch suppressed.`,
+    );
+  }
+
   if (resolved.action === "advance" && resolved.loop !== undefined) {
     // the loop-exhaustion advance arm. `await-human` keeps the
     // pipeline frozen (audit only); a normal advance resolves the target
@@ -256,6 +276,23 @@ export async function runFreezeAutopilot(
     // `advance` decision. A failure leaves ZERO new evidence — the pipeline
     // stays frozen for the operator.
     if (resolved.mode !== "await-human") {
+      // 240 Phase 3 (Goal 5(2), fail-closed): advancing a stage whose executor
+      // is STILL running is the 22:07:14 contradiction ("just dispatched, now
+      // prove PASS"). A legacy job (no drain configured) therefore degrades to
+      // the await-human exit instead of executing a doomed advance.
+      const liveExecutor = checkExecutorExitLiveness(config, meta, meta.currentStage);
+      if (liveExecutor.live) {
+        await safeWriteAuditLog("loop_exhausted_advance_downgraded", {
+          pipelineId: meta.pipelineId,
+          stage: meta.currentStage,
+          loop: resolved.loop,
+          reason: "live_executor",
+          basis: liveExecutor.basis ?? "unknown",
+        }, "warn");
+        return decidedResult(
+          `Auto job ${jobId}: loop exhausted (${reason}) while the ${meta.currentStage} executor is still running — advance suppressed, waiting for a human decision (await-human).`,
+        );
+      }
       // The target is already topology-checked at routing time.
       const target = resolved.target ?? "completed";
       const outcome = await executeDecision(

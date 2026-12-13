@@ -55,7 +55,7 @@ export interface AutoJobDoc {
  * deliberately NOT a member of the 210 `PipelineDecision` union, because the
  * freeze-autopilot never dispatches provider-chain decisions.
  */
-export type FreezeAction = "resume" | "abort" | "stop-and-report" | "advance";
+export type FreezeAction = "resume" | "abort" | "stop-and-report" | "advance" | "drain";
 
 /** C-2: autonomy tier. `manual` is not a job value (no job = human track). */
 export type AutoJobTier = "rule" | "assisted";
@@ -69,7 +69,7 @@ export type DesignReviewOnFail = "auto-revise" | "stop";
 /** what loop-budget/NO-PROGRESS exhaustion degrades to.
  * `undefined` KEPT — an absent value means "loop default" (`advance` on the
  * consumption side) so a legacy job's behaviour is never silently changed. */
-export type DesignReviewOnExhausted = "advance" | "await-human" | "stop";
+export type DesignReviewOnExhausted = "advance" | "await-human" | "stop" | "drain";
 
 /** the exit target of an `advance` exhaustion release. */
 export type ExhaustedAdvanceTarget = "nextStage" | "awaiting_human";
@@ -338,10 +338,10 @@ function parseFreezePolicy(
   rejectUnknownKeys(policy, ["onFreeze", "maxAutoResumes", "byReason"], "freezePolicy.", errors);
   let onFreeze: FreezeAction = "resume";
   if (policy.onFreeze !== undefined) {
-    if (policy.onFreeze === "resume" || policy.onFreeze === "abort" || policy.onFreeze === "stop-and-report") {
+    if (policy.onFreeze === "resume" || policy.onFreeze === "abort" || policy.onFreeze === "stop-and-report" || policy.onFreeze === "drain") {
       onFreeze = policy.onFreeze;
     } else {
-      applyEnumError(errors, "freezePolicy.onFreeze", '"resume" | "abort" | "stop-and-report"');
+      applyEnumError(errors, "freezePolicy.onFreeze", '"resume" | "abort" | "stop-and-report" | "drain"');
       return null;
     }
   }
@@ -364,13 +364,13 @@ function parseFreezePolicy(
     for (const [reason, value] of Object.entries(table)) {
       // B2 (round 2): values are FreezeAction ONLY. A 210 PipelineDecision
       // member (e.g. "choose_stage" / "set_budget") is a hard error.
-      if (value === "resume" || value === "abort" || value === "stop-and-report") {
+      if (value === "resume" || value === "abort" || value === "stop-and-report" || value === "drain") {
         byReason[reason] = value;
       } else {
         applyEnumError(
           errors,
           `freezePolicy.byReason.${reason}`,
-          '"resume" | "abort" | "stop-and-report"',
+          '"resume" | "abort" | "stop-and-report" | "drain"',
           `(got ${JSON.stringify(value)})`,
         );
         return null;
@@ -709,10 +709,10 @@ export function parseAutoJob(yamlText: string, sourcePath: string): AutoJobParse
     for (const key of ["designReview", "reviewFix"] as const) {
       const value = onExhaustedRaw[key];
       if (value === undefined) continue;
-      if (value === "advance" || value === "await-human" || value === "stop") {
+      if (value === "advance" || value === "await-human" || value === "stop" || value === "drain") {
         parsed[key] = value;
       } else {
-        applyEnumError(errors, `onExhausted.${key}`, '"advance" | "await-human" | "stop"');
+        applyEnumError(errors, `onExhausted.${key}`, '"advance" | "await-human" | "stop" | "drain"');
       }
     }
     if (Object.keys(parsed).length > 0) onExhausted = parsed;

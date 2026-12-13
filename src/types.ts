@@ -443,6 +443,29 @@ export interface StageExitRefusal {
 // ─── Session Metadata ────────────────────────────────────────────────────────
 
 /**
+ * 240 Phase 3 (Goal 6): a strategy-layer DRAIN intent for a frozen pipeline.
+ *
+ * Semantics: the in-flight stage may finish and be consumed (one verify pass +
+ * feedback), the next stage is NEVER dispatched, and the pipeline stays frozen
+ * waiting for the decision menu. Visit-bound and idempotent: `completedAt` /
+ * `outcome` form a tombstone rather than a deletion.
+ */
+export interface DrainIntent {
+  /** Freeze reason that started the drain (diagnostics). */
+  reason: string;
+  /** The stage being drained. */
+  stage: PipelineStage;
+  /** Visit identity — the drain only applies to this stage visit. */
+  stageStartTime: number;
+  /** When the intent was created. */
+  requestedAt: number;
+  /** Set once the drain consumed the stage (tombstone). */
+  completedAt?: number;
+  /** The verification outcome the drain consumed. */
+  outcome?: "verified" | "verify_failed";
+}
+
+/**
  * 218 Q23-A: One owner-routed pending-spawn queue entry (217 D4③ lineage).
  *
  * The authorization lifecycle (stall → one-shot manual dispatch) is OWNED BY
@@ -833,6 +856,19 @@ export interface SessionMeta {
 
   /** Human-readable reason when the pipeline is in "blocked" flow state. */
   blockedReason?: string;
+
+  /**
+   * 240 Phase 3 (Goal 6): the ONE-shot drain intent of the current visit.
+   *
+   * Written by the freeze autopilot when the job policy resolves the freeze to
+   * the `drain` action: the in-flight stage is allowed to finish and be
+   * consumed (verify + feedback) while the pipeline STAYS frozen, and no
+   * next-stage dispatch may happen. Visit-bound (`stage` + `stageStartTime`) so
+   * it can never leak into another visit; a completed drain keeps the marker as
+   * a TOMBSTONE (`completedAt`/`outcome`) so the same visit stays idempotent and
+   * the audit trail can be replayed.
+   */
+  freezeDrain?: DrainIntent;
 
   /** Session-level allowed commands (user-approved for destructive command bypass) */
   sessionAllowedCommands?: string[];

@@ -49,6 +49,9 @@ import { resolveAgentMention, spawnStageSubagent, isChildRuntimeCtx } from "../u
 // 240 Phase 1 (Goal 1/2/5): the settle-tail queue consumption lives in its own
 // module (agent-settled is a >1000-line file — new logic must not land here).
 import { consumePendingSpawnsAtSettleEnd } from "./settle-tail-consume";
+// 240 Phase 3 (Goal 6): the strategy-layer drain sub-path of the frozen branch.
+import { isDrainActive } from "./auto-pipeline/drain-policy";
+import { consumeDrainedStage } from "./drain-consume";
 import { scanActiveSpawnEvidence, hasQueuedExecutor } from "../utils/spawn-evidence";
 // Phase 0 (182) G5: name-probe for advance liveness guard
 // 218 P0 (T0.6): `findLiveAgentByName` import dropped — same-stage liveness
@@ -242,6 +245,16 @@ export function createAgentSettled(
               error: err instanceof Error ? err.message : String(err),
             }, "warn");
           }
+        }
+        // 240 Phase 3 (Goal 6, R2-Q4=A): the DRAIN strategy sub-path. When the
+        // job policy resolved this freeze to `drain`, the in-flight stage is
+        // allowed to finish and be consumed (verify + feedback) while the
+        // pipeline STAYS frozen; the decision menu follows. With NO drain marker
+        // this insertion is a zero-effect no-op: the frozen audit, notify,
+        // requestDecision and `isFrozen` semantics below are byte-identical.
+        if (isDrainActive(meta)) {
+          await consumeDrainedStage(ctx, config, meta);
+          return;
         }
         // Phase 3 (170) ②: enriched frozen audit with flowState + frozenReason
         const flowState = getFlowState(meta);

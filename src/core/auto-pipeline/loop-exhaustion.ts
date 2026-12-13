@@ -214,10 +214,15 @@ export function resolveLoopOwnership(
 export function resolveExhaustedAction(
   job: AutoJobConfig,
   loop: ExhaustionLoop,
-): "advance" | "await-human" | null {
+): "advance" | "await-human" | "drain" | null {
   const configured = loop === "designReview" ? job.onExhausted?.designReview : job.onExhausted?.reviewFix;
   if (configured === "stop") return null;
   if (configured === "await-human") return "await-human";
+  // 240 Phase 3 (Goal 6, DR-1-6): vocabulary alignment with the approved
+  // decision set. NOTE (honest scope): `resolveExhaustedAction` has NO consumer
+  // in `src/` today — the live drain seam is the freeze-autopilot, so this
+  // branch is a parser/menu vocabulary alignment, NOT a second exit.
+  if (configured === "drain") return "drain";
   const explicitTarget = loop === "designReview"
     ? job.onExhaustedTarget?.designReview
     : job.onExhaustedTarget?.reviewFix;
