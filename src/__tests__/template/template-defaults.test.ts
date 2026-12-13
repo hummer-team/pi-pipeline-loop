@@ -113,15 +113,26 @@ describe("Phase 5 (173) C14: guide drift coverage", () => {
     expect(fs.existsSync(guidePath)).toBe(true);
   });
 
-  it("guide.md has 5 new chapters (§11-§15)", () => {
+  it("guide.md ships the task-oriented skeleton (5 parts + appendix A)", () => {
     const guidePath = path.join(__dirname, "../../template/guide.md");
     const content = fs.readFileSync(guidePath, "utf-8");
-    // Check for new chapter headings
-    expect(content).toContain("## 11. 插件架构总览");
-    expect(content).toContain("## 12. Stage 流转与状态机");
-    expect(content).toContain("## 13. 冻结与决策模型");
-    expect(content).toContain("## 14. 会话生命周期与静默模型");
-    expect(content).toContain("## 15. 断点恢复路径汇总");
+    // 241: the guide was restructured from a feature-list layout into a
+    // task-oriented one. The structure lock now pins the six canonical part
+    // titles plus the named sub-sections that inherited the user-visible
+    // content of the former §12/§13/§15 chapters (flow / freeze / resume).
+    for (const part of [
+      "## 1. 快速上手",
+      "## 2. 日常使用",
+      "## 3. 配置参考",
+      "## 4. 自动托管模式",
+      "## 5. 排障",
+      "## 附录 A. 升级与迁移",
+    ]) {
+      expect(content).toContain(part);
+    }
+    expect(content).toContain("### 2.1 8 阶段流转与 confirm 确认门");
+    expect(content).toContain("### 2.2 冻结与决策菜单");
+    expect(content).toContain("### 2.3 断点恢复");
   });
 });
 
@@ -426,7 +437,9 @@ describe("Phase 4 / 176: guide.md groups reference", () => {
   const content = fs.readFileSync(guidePath, "utf-8");
 
   it("contains the groups configuration reference section", () => {
-    expect(content).toContain("#### 9.4.B");
+    // 241: the groups reference moved from the old §9.4.B to the configuration
+    // reference part; the heading follows the x.y.z → `####` convention.
+    expect(content).toContain("#### 3.5.2 groups 声明体系");
     expect(content).toContain("groups 声明体系");
     expect(content).toContain("三层布尔求值序");
   });

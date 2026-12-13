@@ -16,10 +16,11 @@ const GUIDE = readFileSync(
 
 describe("template guide.md audit-event contracts (211 Phase 2)", () => {
   it("documents the child-suppression → owner-representation contract in the event table", () => {
-    // The suppressed-child row names the defer stamp + one-shot arm broadcast.
+    // 241: the row now states the USER-VISIBLE semantics (the child's gate is
+    // represented by the owner) instead of the internal defer stamp + one-shot
+    // arm broadcast. The event name is still the drift lock.
     expect(GUIDE).toContain("confirm_gate_suppressed_child");
-    expect(GUIDE).toContain("deferredAt");
-    expect(GUIDE).toContain("一次性 arm 广播");
+    expect(GUIDE).toContain("owner 承接");
   });
 
   it("lists the 211 owner-representation escalation event family", () => {
