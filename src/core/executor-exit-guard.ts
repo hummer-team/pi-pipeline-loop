@@ -62,8 +62,11 @@ export function checkExecutorExitLiveness(
   if (expectedAgent) {
     const hit = scanActiveSpawnEvidence(meta.activeSpawns, expectedAgent);
     if (hit) return { live: true, basis: hit.basis };
+    // A queued dispatch is only evidence while the stage HAS a configured
+    // executor — otherwise there is nobody to wait for and the entry is residue
+    // the queue consumer will attempt (and fail) to deliver.
+    if (hasQueuedExecutor(meta, stage)) return { live: true, basis: "queued" };
   }
-  if (hasQueuedExecutor(meta, stage)) return { live: true, basis: "queued" };
   if (stage === "review" && meta.reviewDispatchedAt?.stageStartTime === meta.stageStartTime) {
     return { live: true, basis: "dispatch_marker" };
   }

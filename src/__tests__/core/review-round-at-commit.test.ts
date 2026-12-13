@@ -145,11 +145,13 @@ describe("commit point 1 — the verify pass that enters review", () => {
     } as never);
 
     const afterFirst = ctx1.session.getMeta()!;
-    // A later visit of the review stage, coming back through develop.
+    // A later visit of the review stage, coming back through develop. The prior
+    // round is pinned to a DISTINCT clock so the outcome cannot depend on the
+    // millisecond two commits land in.
     const second = meta({
       currentStage: "develop",
       stageStartTime: afterFirst.stageStartTime + 1000,
-      reviewRound: afterFirst.reviewRound,
+      reviewRound: { ...afterFirst.reviewRound!, stageStartTime: 1760000000000 },
     });
     const ctx2 = ctxFor(second);
     await applyVerifyPass(ctx2 as never, second, "develop", "review" as PipelineStage, PASS_RESULT, {

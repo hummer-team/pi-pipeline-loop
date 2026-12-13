@@ -33,6 +33,10 @@ import {
   __resetOwnerDeliveryRegistry,
 } from "../../core/owner-delivery-registry";
 import { createPipeline } from "../../index";
+// The composition root installs the fix-executor handler on the shared module —
+// a file-local plugin instance must unregister it so later files see a clean
+// registry (subagent-rpc's "initially handler is null" contract).
+import { setFixExecutorCompletedHandler } from "../../utils/subagent-rpc";
 import { PIPELINE_META_CUSTOM_TYPE } from "../../core/session-state";
 import { initAuditLog } from "../../utils/auditLog";
 import { makeTestConfig, makeTestMeta } from "../helpers";
@@ -100,6 +104,7 @@ beforeEach(async () => {
 afterEach(() => {
   __resetPendingSpawnStall();
   __resetOwnerDeliveryRegistry();
+  setFixExecutorCompletedHandler(null);
   rmSync(projectRoot, { recursive: true, force: true });
 });
 

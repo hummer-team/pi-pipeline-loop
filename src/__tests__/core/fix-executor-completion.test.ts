@@ -81,12 +81,12 @@ describe("Phase 3 (189): Fix-complete auto-unfreeze", () => {
     const { config, tmpDir } = makeFixConfig();
     await initAuditLog(config);
 
+    // 240 Phase 0 interlock: the fixture starts RUNNING (a frozen pipeline never
+    // dispatches) and the freeze is applied right after the spawn below.
     const meta = makeTestMeta({
       currentStage: "fix",
       pipelineId: "pipe-phase3-a",
-      flowState: "blocked",
-      blockedReason: "max_loop_cycles",
-      loopCount: 5,
+      flowState: "running" as SessionMeta["flowState"],
     });
 
     const bus = createMockEventBus();
@@ -112,6 +112,13 @@ describe("Phase 3 (189): Fix-complete auto-unfreeze", () => {
 
     expect(result.spawned).toBe(true);
     expect(result.fallback).toBe(false);
+
+    // 240 Phase 0 interlock: a FROZEN pipeline never dispatches, so the executor
+    // is spawned first and the pipeline freezes AFTER the dispatch — the real
+    // incident timeline (the 189 unfreeze path is unchanged).
+    meta.flowState = "blocked" as SessionMeta["flowState"];
+    meta.blockedReason = "max_loop_cycles";
+    meta.loopCount = 5;
 
     // Simulate fix executor completion
     bus.trigger("subagents:completed", { id: "sa-fix-completed" });
@@ -319,12 +326,12 @@ describe("Phase 3 (189): Fix-complete auto-unfreeze", () => {
     const { config, tmpDir } = makeFixConfig();
     await initAuditLog(config);
 
+    // 240 Phase 0 interlock: start RUNNING (frozen pipelines never dispatch);
+    // the freeze is applied right after the spawn below.
     const meta = makeTestMeta({
       currentStage: "fix",
       pipelineId: "pipe-phase3-f",
-      flowState: "blocked",
-      blockedReason: "max_loop_cycles",
-      loopCount: 5,
+      flowState: "running" as SessionMeta["flowState"],
     });
 
     const bus = createMockEventBus();
@@ -354,6 +361,12 @@ describe("Phase 3 (189): Fix-complete auto-unfreeze", () => {
       ui: { notify: () => {} },
       session: session as any,
     });
+
+    // 240 Phase 0 interlock: dispatch happens while running; the freeze follows
+    // (a frozen pipeline never dispatches).
+    meta.flowState = "blocked" as SessionMeta["flowState"];
+    meta.blockedReason = "max_loop_cycles";
+    meta.loopCount = 5;
 
     // Simulate completion
     bus.trigger("subagents:completed", { id: "sa-fix-error" });

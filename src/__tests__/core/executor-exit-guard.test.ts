@@ -130,13 +130,15 @@ describe("checkExecutorExitLiveness — evidence synthesis", () => {
     expect(checkExecutorExitLiveness(noAgentConfig, meta(), "develop").live).toBe(false);
   });
 
-  it("an absent config (in-process fix-executor ctx) still judges the queued tier", () => {
+  it("an absent config (in-process fix-executor ctx) has no executor to scan ⇒ not live", () => {
     const m = meta({
       pendingSpawns: { develop: { agentName: "test-agent", requestedAt: 1, attempts: 0 } },
     });
+    // No config ⇒ no resolvable agent mention ⇒ the queued tier has nobody to
+    // wait for (the fix-executor completion ctx shape).
     expect(checkExecutorExitLiveness(undefined, m, "develop")).toEqual({
-      live: true,
-      basis: "queued",
+      live: false,
+      basis: null,
     });
   });
 });

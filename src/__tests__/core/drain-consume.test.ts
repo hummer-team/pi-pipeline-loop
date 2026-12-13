@@ -19,14 +19,18 @@ import { consumeDrainedStage } from "../../core/drain-consume";
 import { beginDrain } from "../../core/auto-pipeline/drain-policy";
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
 import { __resetMemoryThrottle } from "../../utils/audit-throttle";
-import { makeTestConfig, makeTestMeta } from "../helpers";
+import { deployDispatchAssets, makeTestConfig, makeTestMeta } from "../helpers";
 import type { PipelineConfig, SessionMeta } from "../../types";
 
 let projectRoot: string;
+let baseConfig: PipelineConfig;
 let audits: Array<{ event: string; payload: Record<string, unknown> }>;
 
 beforeEach(() => {
   projectRoot = fs.mkdtempSync(join(tmpdir(), "drain-consume-"));
+  baseConfig = makeTestConfig({ projectRoot });
+  // Stage executor definitions so the liveness guard can resolve a mention.
+  deployDispatchAssets(baseConfig);
   audits = [];
   __setSafeWriteAuditLogOverride(async (event, payload) => {
     audits.push({ event, payload: (payload ?? {}) as Record<string, unknown> });
@@ -66,7 +70,7 @@ function makeCtx(initial: SessionMeta) {
 }
 
 function config(): PipelineConfig {
-  return makeTestConfig({ projectRoot });
+  return baseConfig;
 }
 
 function drainMeta(overrides?: Partial<SessionMeta>): SessionMeta {

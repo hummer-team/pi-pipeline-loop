@@ -497,22 +497,23 @@ export function createAgentSettled(
           // have dispatched or cleared queue entries after this handler captured
           // `meta`, so liveness must be judged on the freshest read.
           const gateMeta = (ctx.session.getMeta() as SessionMeta | undefined) ?? meta;
-          // 240 Phase 0 (Goal 1/2): a QUEUED executor for the current stage is
-          // first-class defer evidence — never advance while a dispatch is owed.
-          // NOT counted (no probeDeferralCount mutation): boundedness comes from
-          // the settle-tail consume, PENDING_SPAWN_MAX_ATTEMPTS and the stall
-          // watchdog, so a counter cap here would only strand the queue.
-          if (hasQueuedExecutor(gateMeta, gateMeta.currentStage)) {
-            await writeAuditLog("advance_deferred_stage_agent_live", {
-              pipelineId: gateMeta.pipelineId,
-              stage: gateMeta.currentStage,
-              basis: "queued",
-              agentName: gateMeta.pendingSpawns?.[gateMeta.currentStage]?.agentName ?? "",
-            });
-            return;
-          }
           const expectedAgent = resolveAgentMention(config, meta.currentStage);
           if (expectedAgent) {
+            // 240 Phase 0 (Goal 1/2): a QUEUED executor for the current stage is
+            // first-class defer evidence — never advance while a dispatch is
+            // owed. NOT counted (no probeDeferralCount mutation): boundedness
+            // comes from the settle-tail consume, PENDING_SPAWN_MAX_ATTEMPTS and
+            // the stall watchdog, so a counter cap here would only strand it.
+            // A stage without a configured executor has nobody to wait for.
+            if (hasQueuedExecutor(gateMeta, gateMeta.currentStage)) {
+              await writeAuditLog("advance_deferred_stage_agent_live", {
+                pipelineId: gateMeta.pipelineId,
+                stage: gateMeta.currentStage,
+                basis: "queued",
+                agentName: gateMeta.pendingSpawns?.[gateMeta.currentStage]?.agentName ?? "",
+              });
+              return;
+            }
             // 218 P0 (T0.6): the 182 name-probe is deleted. The event ledger
             // covers manual dispatches (`subagents:started` → source:"event"),
             // so `scanActiveSpawnEvidence` alone is authoritative and `basis`

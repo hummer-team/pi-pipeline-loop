@@ -19,6 +19,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentSettled } from "../../core/agent-settled";
 import { consumePendingSpawnsAtSettleEnd } from "../../core/settle-tail-consume";
+// The frozen-settle fixtures below reach `requestDecision`, which arms the
+// decision retry scheduler — clear it so no timer leaks into another file.
+import { clearAllDecisionTimers } from "../../core/flow-state";
 import {
   __resetSubagentsReady,
   markSubagentsReady,
@@ -49,6 +52,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   __resetSubagentsReady();
+  clearAllDecisionTimers();
   rmSync(projectRoot, { recursive: true, force: true });
 });
 

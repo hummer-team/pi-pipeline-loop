@@ -197,9 +197,9 @@ describe("211 Phase 3: child suppression → owner release incident chain", () =
     expect(repromptLine).toContain("deferred=false");
 
     // Step 3: the follow-up owner chat settle (no new user input about the
-    // gate) runs consumePendingSpawns again — this is THE next consume of the
-    // plan: the stale entry is discarded, and the G2 defer guard never fires
-    // again for it (the stamp was cleared BEFORE the advance).
+    // gate) reaches the settle-TAIL consume — this is THE next consume of the
+    // plan: the stale entry is discarded there (the settle no longer dispatches
+    // before its judgement, so the G2 defer guard cannot fire mid-settle).
     const owner2 = makeSelectingCtx(meta);
     installChatMessage(owner2.ctx);
     await settle(config, owner2.ctx);
@@ -210,10 +210,12 @@ describe("211 Phase 3: child suppression → owner release incident chain", () =
     expect(log2).toContain("confirm_gate_suppressed_child ");
     expect(log2).toContain("confirm_gate_escalation_armed ");
     expect(log2).toContain("confirm_gate_owner_reprompt ");
-    // Interlock ①: exactly ONE confirm_gate_deferred skip exists (produced by
-    // the pre-approve consume while the stamp was still armed) — the NEXT
-    // consume did not repeat it.
-    expect((log2.match(/reason=confirm_gate_deferred/g) ?? []).length).toBe(1);
+    // Interlock ① (240 Phase 1 ordering): the consumption now runs at the settle
+    // TAIL, so NO settle ever attempts a dispatch while the gate stamp is armed
+    // — the old `confirm_gate_deferred` skip is structurally impossible (zero,
+    // not one). The interlock is therefore stronger, not weaker: nothing can
+    // double-dispatch the stale entry before the release.
+    expect((log2.match(/reason=confirm_gate_deferred/g) ?? []).length).toBe(0);
     // Interlock ②: the stale plan entry was cleaned by the existing discard
     // channel (not re-dispatched for the develop visit).
     expect(log2).toContain("pending_spawn_discarded");

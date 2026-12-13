@@ -81,16 +81,25 @@ export function anyActiveSpawnEvidence(
  *
  * A queue entry is first-class defer evidence: the settle must not advance (or
  * re-verify) while an executor for the current stage is still owed a dispatch.
- * "In flight" therefore ends at `dispatchConsumedAt` (a manual dispatch already
- * consumed the authorization, 218 Q23-A) or when the entry is cleared.
+ * "In flight" therefore ends when:
+ * - `dispatchConsumedAt` is set (a manual dispatch consumed the authorization,
+ *   218 Q23-A);
+ * - the entry belongs to ANOTHER pipeline (ownership residue the consumer
+ *   discards);
+ * - the stage was ALREADY dispatched for THIS visit
+ *   (`spawnedStages[stage] === stageStartTime`) — the consumer's own
+ *   duplicate-spawn guard clears that entry, so it is not a dispatch still
+ *   owed (the 211 chain-A incident residue is exactly this shape).
  *
  * @param meta - Current session metadata
  * @param stage - Stage whose queue slot is judged
- * @returns true when a queued, not yet consumed executor entry exists
+ * @returns true when a queued, not yet dispatched executor entry exists
  */
 export function hasQueuedExecutor(meta: SessionMeta, stage: PipelineStage): boolean {
   const entry = meta.pendingSpawns?.[stage];
-  return entry !== undefined && entry.dispatchConsumedAt === undefined;
+  if (entry === undefined || entry.dispatchConsumedAt !== undefined) return false;
+  if (entry.pipelineId && meta.pipelineId && entry.pipelineId !== meta.pipelineId) return false;
+  return meta.spawnedStages?.[stage] !== meta.stageStartTime;
 }
 
 /**
