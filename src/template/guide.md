@@ -1350,699 +1350,588 @@ clarify 支持两种启动方式，两者都会创建 fork 子会话并触发插
 
 ## 4. 自动托管模式
 
-
-
-自动托管让插件在**无人值守**下跑完 `clarify → plan → design-review → develop → review → fix`：用户只维护任务文件，插件按文档队列逐份执行、每份完成后清理会话级资源并按配置起新 session，全部结束后产出汇总。
-
+自动托管让插件在**无人值守**下跑完 `clarify → plan → design-review → develop → review → fix`：你只维护任务文件，插件按文档队列逐份执行，每份完成后清理会话级资源并按配置起新 session，全部结束产出汇总。
 
 ### 4.1 job YAML 键参考
 
+任务文件放在 `docs/jobs/`（只扫描该目录、**不递归**），文件名必须是 `<name>_loop.yaml` 或 `<name>_loop.yml`。插件对 job 文件**只读**：进度写在 sidecar（`.pi/auto_pipeline/{jobId}/state.json`），永不回写 job 文件。
 
+| 键 | 取值域 | 默认值 | 说明 / 什么时候需要改它 |
+| --- | --- | --- | --- |
+| `version` | 数字 | 无（必配） | 固定为 `1`，其他值解析失败 |
+| `enabled` | boolean | `true` | 非 boolean → 视为 `false` 并拒绝执行（fail-closed） |
+| `tier` | `"rule"` \| `"assisted"` | `"assisted"` | `assisted` = 强制 design-review 通过 + 全量比对（无人值守更安全）；`rule` = 只跑规则化流程 |
+| `unattended` | boolean | `true` | `true` = 任务存活期间压掉两个交互闸门（受保护写不再弹窗、确认门溢出直接中止）；`false` = 完全回到交互语义。想「托管但仍可被人打断」时设 `false` |
+| `docs.list[].doc` | 项目相对路径 | 无 | 必须是项目内相对路径、以 `.md` 结尾、不含 `..` |
+| `docs.list[].startStage` | 阶段名 \| `"auto"` | 取 `defaults.startStage` | 单文档起点；仅接受可恢复阶段。显式 `plan` 起点要求需求文档已有 `## 模型确认`（缺 → 文档失败） |
+| `docs.skipCompleted` | boolean | `true` | 命中「已完成」特征（如已存在 `*_Develop_Commit.md`）的文档视为已完成并跳过。想强制重跑时设 `false` |
+| `docs.onFailure` | `"stop"` \| `"continue"` | `"stop"` | 文档失败后终止 job 还是跳过继续下一份。**硬停无视本键** |
+| `clarify.strategy` | `"self-answer"` | `"self-answer"` | v1 只有这一种策略（模型自问自答并把答复写进文档）。写 `mode` 会解析报错 |
+| `clarify.maxRounds` | 正整数 | `5` | clarify **真实派发次数**预算：每次成功派发 +1，派发失败回滚不计数；同 agent 孪生在飞时按「同一轮已预留」计费。与 design-und「约 5 轮」一致 |
+| `clarify.onExhausted` | `"stop"` \| `"self-confirm"` | `"stop"` | 轮次耗尽后：冻结（`clarify_budget_exhausted`）还是强制自确认一次再进入下一阶段 |
+| `confirm.plan` / `confirm.review` | `"auto"` \| `"smart"` | `"auto"` | **不接受 `manual`**（无人值守没人回答 TUI 门，解析期直接报错） |
+| `confirm.design-review` | `"auto"` \| `"smart"` \| `"manual"` | `"smart"` | design-review 的确认策略；`manual` 在托管下等于「FAIL 即停并上报」 |
+| `designReview.enabled` | boolean | 未设置（不改拓扑） | `true` 强制加 `plan → design-review` 支线；`false` 移除该支线（plan 指向 design-review 的后继） |
+| `designReview.mode` | 同 `confirm.design-review` | 未设置 | **deprecated 别名**：两者都显式且冲突 → 报错；只写别名 → 生效并给一条 deprecation 告警。新配置请用 `confirm` |
+| `designReview.maxRounds` | 正整数 | `3` | design-review 独立轮次预算：第 N 轮 PASS 照常推进，第 N+1 次**派发**才冻结 |
+| `designReview.onFail` | `"auto-revise"` \| `"stop"` | `"auto-revise"` | 评审 FAIL 后自动修订还是直接终止本文档（旧的 `failAction` 已改名，写旧键报错） |
+| `reviewFix.maxRounds` | 正整数 | `6` | 覆盖 `pipeline_loop.json` 的 `maxLoopCycles` |
+| `reviewFix.maxLoopsPerStage` | 正整数 | `6` | 覆盖 `pipeline_loop.json` 的 `maxLoops`（同一阶段的重试/校验上限，不是文档级上限） |
+| `onExhausted.designReview` / `onExhausted.reviewFix` | `"advance"` \| `"await-human"` \| `"stop"` \| `"drain"` | 未设置（消费处按回环默认 `advance`） | 回环预算耗尽时的出口，见 4.3 |
+| `onExhaustedTarget.designReview` / `.reviewFix` | `"nextStage"` \| `"awaiting_human"` | `"nextStage"` | `advance` 的目标；写 `awaiting_human` 会把 `advance` 降级为等人（解析期给 warning） |
+| `verify.maxAttempts` | 正整数 | `3` | 验证失败次数上限，达到即硬停。**继承口径**：任务未配置时沿用 `pipeline_loop.json` 的 `maxVerifyAttempts` |
+| `hardStop.defaultAction` | `"stop"` | `"stop"` | 硬停默认动作；v1 只接受 `stop`（重试只能按原因配置） |
+| `hardStop.byReason.<原因>` | `{ action: "stop"\|"retry", budget: 0..3 }` | 未设置（恒硬停） | 按原因给硬停「重试预算」。四个合法原因：`design_review_entry_failed`、`design_review_manual_fail`、`ask_reprompt_exhausted`、`completion_gate_unsatisfied`（写错原因名是解析错误，并列出合法值）。`budget` 上限 3，避免无人值守变成无限唤醒 |
+| `writePolicy.whitelistMiss` | `"ask"` \| `"deny"` \| `"allow"` | `"deny"`（模板发货） | 本任务对越界写的最终口径（会**移除**阶段级覆盖，否则会被更具体的配置静默压过）；回滚时按键还原 |
+| `writePolicy.protectedPath` | `"deny"` \| `"ask"` | `"deny"` | 受保护路径写的策略；托管下 `ask` 也不弹窗，一律拦截 |
+| `writePolicy.destructiveCommand` | `"deny"` \| `"ask"` | `"deny"` | 危险命令策略；系统路径安全网永不放宽 |
+| `writePolicy.allowGlobs` | glob 数组 | `[]` | 映射到 `protect.whitelistAllow`（**不是** `protect.allow`）：只豁免「未命中白名单」，不放开受保护路径 |
+| `writePolicy.gitModify` | `"allow"` \| `"block"` | `"block"` | 是否允许 agent 改 git 状态。**继承口径**：未配置时不覆盖，沿用 `pipeline_loop.json` 的 `protect.gitModify` |
+| `freezePolicy.onFreeze` | `"resume"` \| `"abort"` \| `"stop-and-report"` \| `"drain"` | `"resume"` | 冻结默认动作。**job 私有**，永不写进 `pipeline_loop.json`（那里的 `decisionPolicy` 是规则对象，语义不同）。`drain` 见 4.4 |
+| `freezePolicy.maxAutoResumes` | 非负整数 | `2` | 跨文档累计的自动恢复次数；用尽后 `resume` 降级为 `stop-and-report` |
+| `freezePolicy.byReason.<冻结原因>` | 同 `onFreeze` 取值 | `{}` | 按原因给冻结动作；与 `stopConditions.stopOnBlockedReasons` 同时命中时**硬停优先** |
+| `audit.autoDecisions` | boolean | `true` | 只控制 `pipeline_auto_decision` 事件 |
+| `defaults.startStage` | 阶段名 \| `"auto"` | `"clarify"` | job 级起点；逐文档 `startStage` 优先。`auto` 按磁盘证据（设计文档 / 计划确认 / 代码提交）推导起点，证据不足回落 clarify |
+| `stopConditions.maxTotalFreezes` | 非负整数 | `0`（不限） | 历史冻结总次数上限。若把它设得很小，clarify 的失败重试（默认走 `resume`）可能先耗光冻结预算；建议 `0` 或 ≥ clarify 停顿次数 |
+| `stopConditions.maxTotalLoops` | ≥ 1 | `20` | job 级循环软熔断；触发后当前文档仍有 `finalLoopGrace` 次完成机会 |
+| `stopConditions.wallClockMs` | 非负整数 | `0`（不限） | 墙钟上限（循环内部也会随时检查，硬停） |
+| `stopConditions.stopOnBlockedReasons` | 字符串数组 | `[]` | 命中即硬停的冻结原因 |
+| `stopConditions.finalLoopGrace` | `0..3` | `1` | 软熔断触发后给当前文档的额外循环次数；`0` 关闭 |
+| `chain.newSession` | boolean | `true` | 一份完成后是否起新 session 续跑下一份（失败则退回同 session 串行） |
+| `chain.onSessionFail` | `"same-session"` \| `"stop"` | `"same-session"` | 起新 session 失败后的退路：同 session 串行继续，还是直接停 job |
 
-- 位置：只扫描 `docs/jobs/`（**不递归**），且只认 `*_loop.yaml` 与 `*_loop.yml`（两者等价）；按 mtime 取最新的 ≤5 份。其他 `*.yaml`/`*.yml` 不会被读取，菜单会给出忽略清单（改名提示）。该目录**不在** `archive.dirs` 的默认归档范围，任务文件不会随设计文档被归档移动。若同名 `.yaml` 与 `.yml` 并存，按 `.yaml` 启动并给出歧义告警（菜单行追加 `both .yaml and .yml present`），不阻断。
-- 只读：插件**永不**回写 job 文件；进度状态写入 `.pi/auto_pipeline/{jobId}/state.json`（sidecar）。`.pi/auto_pipeline/` 与 `.pi/audit/` 同级，属于运行期产物，**不随任务归档**。
-- `jobId` = 文件名去掉 `.yaml`/`.yml`（**含 `_loop` 后缀**，如 `demo_loop.yaml` → `demo_loop`），只允许 `[A-Za-z0-9._-]`；含路径分隔符/`..` 一律拒绝。`--job` 收 `<name>_loop`，并容忍尾部 `.yaml`/`.yml`（`--job demo_loop`、`--job demo_loop.yaml`、`--job demo_loop.yml` 等价）；`.YAML`/`.YML` 大写不支持。
-- 缺省值在解析期填满（下游永远看不到 `undefined`）：`tier: assisted`、`confirm: { plan: auto, review: auto, design-review: smart }`、`clarify.maxRounds: 5`、`clarify.onExhausted: stop`、`verify.maxAttempts: 3`、`writePolicy.gitModify: block`、`defaults.startStage: clarify`、`finalLoopGrace: 1`（上限 3，`0` 关闭）、`maxTotalLoops: 20`、`designReview.maxRounds: 3`、`reviewFix.maxRounds: 6`、`reviewFix.maxLoopsPerStage: 6`、`maxAutoResumes: 2`、`wallClockMs: 0`、`maxTotalFreezes: 0`（不限制）。**唯一例外**：回环耗尽键 `onExhausted` / `onExhaustedTarget` 保留 `undefined`（见下条与 §19.4.1）。
-- **`clarify.maxRounds` 口径（226）**：`maxRounds` 是**真实派发次数**预算 —— 每次成功的 clarify 执行者派发 +1（startup 轮与 settle 轮同租），派发失败**回滚**不计数（`clarify_round_refund`）。`deferred`（同 agent 孪生在飞）按「**同一轮已预留**」计费：defer 时刻即计入 `maxRounds`（`pendingSpawns` 会派发**同一轮**，dequeue 侧不再重复计费），不产生退款行；若该队列条目在真正派发前丢失，预留回滚并在下一次 settle 重派（与「一次成功派发 = 一次计数」等价）。消耗上限后按 `clarify.onExhausted` 分流。clarify 的失败重试会经 `freezePolicy`（默认 `resume`）**重复占用 `totalFreezes`**：若把 `maxTotalFreezes` 设得很小，clarify 重派可能先耗光冻结预算；建议 `maxTotalFreezes: 0`（不限）或 ≥ `clarifyStalls`（+1）；`maxAutoResumes` 对 clarify 重试偏紧（默认 2），建议 ≥ 3。
-- fail-fast（**不接受**静默降级）：`tier` 只允许 `rule` / `assisted`；`confirm` 是**唯一决策源**，键集合固定为 `plan` / `review` / `design-review`（未知键**报错**），值只允许 `auto` / `smart` / `manual`（未知 mode 报错），且 `confirm.plan` / `confirm.review` **不接受 `manual`**（无人值守无法回答 TUI 门）；`designReview.mode` 是 **deprecated 别名**（等价于 `confirm.design-review`，两者都显式且不同 → 报错；只写别名 → 生效并给一条 deprecation 告警）；`designReview.enabled` 只接受 boolean；`designReview.onFail` 只允许 `auto-revise` / `stop`；`writePolicy.gitModify` 只允许 `allow` / `block`；`defaults.startStage` 只允许可恢复阶段或 `auto`；`freezePolicy.byReason` 的值只能是 `resume` / `abort` / `stop-and-report`；`onExhausted.{designReview,reviewFix}` 只允许 `advance` / `await-human` / `stop`；`onExhaustedTarget.{designReview,reviewFix}` 只允许 `nextStage` / `awaiting_human`。未知顶层键只告警。
-- **回环耗尽键的缺省**：`onExhausted` / `onExhaustedTarget` 未配置时保留 `undefined`（不是填默认值），消费处按回环默认 `advance` / `nextStage` 解析；因此"未写"与"显式写 `advance`"在优先级上不同（见 §19.4.1）。`onExhaustedTarget.*: awaiting_human` 与显式 `onExhausted: advance` 同时出现时，解析期给一条 warning（`advance` 降级为 await-human）。
-- **已移除的键（写入即报错，绝不静默降级）**：`clarify.mode`、`clarify.fallback`、`clarify.answerStrategy`、`designReview.failAction`（改名 `onFail`）、`decisionPolicy`（改名 `freezePolicy`）、`audit.recordAutoDecisions`（改名 `autoDecisions`）、`stopConditions.maxConsecutiveVerifyFailures`（改用 `verify.maxAttempts`）。
-- 继承口径：`verify.maxAttempts` 与 `writePolicy.gitModify` 在 job **未配置**时不 overlay（沿用 `pipeline_loop.json`）；其余键均为 job 必填默认。
-- `writePolicy.allowGlobs` 映射到 `protect.whitelistAllow`，与 `protect.allow` **不同**：前者只豁免 `whitelist_miss`，后者只豁免 gitignore 动态保护。
-- `freezePolicy` 是 **job 私有**：只由冻结自动驾驶消费，**不会**写进 `pipeline_loop.json`（那里是 210 provider 链的 `decisionPolicy`，语义不同：`FreezeAction` 字符串 vs 规则对象）。
-- `onFailure`：`stop`（默认，出错的文档记失败后终止 job）/ `continue`（跳过继续下一份）。**硬停无视该值**。
-- 示例见模板 `auto_job_loop_template.yaml`（`/pipeline-init` 安装到 `.pi/auto_job_loop_template.yaml`；复制到 `docs/jobs/` 并改名为 `<name>_loop.yaml` 或 `<name>_loop.yml` 即可被扫描到）。
+**已移除的键（写入即报错，绝不静默降级）**：`clarify.mode`、`clarify.fallback`、`clarify.answerStrategy`、`designReview.failAction`（改 `onFail`）、`decisionPolicy`（改 `freezePolicy`）、`audit.recordAutoDecisions`（改 `autoDecisions`）、`stopConditions` 里的「连续 verify 失败次数」键（改用 `verify.maxAttempts`）。未知顶层键只告警。
+
+**缺省值在解析期填满**，下游永远看不到 `undefined`；**唯一例外**是 `onExhausted` / `onExhaustedTarget`，未配置时保留「未设置」状态，由消费处按回环默认解析——所以「没写」与「显式写 `advance`」在优先级上不同（见 4.3）。
+
+最小可用任务文件：
+
+```yaml
+version: 1
+enabled: true
+docs:
+  list:
+    - doc: docs/design/241_Feat.md
+```
 
 ### 4.2 /pipeline-auto 用法与任务连续性
 
-
-
 | 用法 | 面向 | 说明 |
-|---|---|---|
-| `/pipeline-auto` | 用户 | 打开 job 菜单（≤5 行，`{文件名}（{已完成}/{总数} 已完成）`；running 追加 `续跑 {i}/{N}`；hash 漂移追加 `（job 已变更）`；存在非 `*_loop.yaml`/`*_loop.yml` 时标题追加忽略数量） |
-| `/pipeline-auto --job <jobId>` | 用户/内部 | 直接启动（或续跑）指定 job；jobId 即 `<name>_loop.yaml` / `<name>_loop.yml` 的完整 stem（`--job` 亦容忍尾部 `.yaml`/`.yml`），**不需要 token**；job 文件必须存在（首次启动无需先跑过一次，sidecar 会自动创建） |
-| `/pipeline-auto --next` | 内部（链式续跑） | 一条极简命令：jobId 与锁 token 只在 `.pi/auto_pipeline/lock.json` 内流转，新 session 由 `session_start` 自动启动下一份文档 |
+| --- | --- | --- |
+| `/pipeline-auto` | 你 | 打开任务菜单（最多 5 行，形如 `{文件名}（{已完成}/{总数} 已完成）`；运行中追加 `续跑 {i}/{N}`；job 内容变更追加 `（job 已变更）`；目录里有不合命名规则的文件时标题追加忽略数量） |
+| `/pipeline-auto --job <jobId>` | 你 / 内部 | 直接启动或续跑指定任务。`jobId` = 文件名去掉 `.yaml`/`.yml`（**含 `_loop` 后缀**，如 `demo_loop`），容忍尾部 `.yaml`/`.yml`；不需要 token。文件不存在则拒绝 |
+| `/pipeline-auto --next` | 内部（链式续跑） | 极简命令：任务与锁 token 只在锁文件内流转，新 session 的启动自检会接着跑下一份文档 |
 
-- 菜单拒绝的情形：无 `docs/jobs/*_loop.yaml` 或 `*_loop.yml`（提示创建 + 模板位置 + 被忽略的 `*.yaml`/`*.yml` 清单）、宿主无 `ui.select`、sidecar 损坏/`schemaVersion` 不识别（要求人工清理）、另一个 job 正持有进程级锁。
-- `jobHash` 漂移三选一：`按新 job 续跑`（按 doc 路径重新对齐进度）/ `重新开始`（进度重置）/ `取消`。
-- 已完成（`status=completed`）的 job 选中后二次确认 `重新开始 / 取消`。
-- **起点派发（224）**：非 `clarify` 起点（plan/design-review/develop/review/fix）在起跑的同一命令回合内由插件把该阶段的执行者派发出去；派发结果写入启动消息后缀（含 agent 名），auto 轨不再提示"手动 `@agent`"。两种不可执行形态的处置**不同**：
-  - **起跑前预检失败**（agent 映射缺失 `no_agent` / 派发通道不可用 `no_channel`）：**文档失败** `start_stage_unexecutable`，绝不半启动；
-  - **起跑后会话 meta 不可读**（`no_meta`）：**fail-open，不失败文档**——文档保持 `running`，只写 1 条审计 `start_stage_unexecutable` 并在启动消息后缀说明；用 `/pipeline-resume` 继续（此时再次 `/pipeline-auto` 只会命中 running 守卫）。
-- **running 守卫（224）**：sidecar 已有 `running` 文档时再次运行 `/pipeline-auto` 是 no-op——既不把它收尾成假 `job_completed`，也不在同一 session 里启动第二份文档；写 `pipeline_auto_already_running` 并提示等待或 `/pipeline-resume`。
-- `docIndex` 语义 = **正在执行的文档**序号；它只在「启动下一份文档」时推进，收尾（`finalizeCurrentDoc`）**不**推进。
+菜单会拒绝的情形：`docs/jobs/` 下没有合规任务文件（提示创建 + 模板位置 + 被忽略文件清单）、宿主没有选择菜单能力、sidecar 损坏或版本不可识别（要求人工清理）、另一个任务正持有进程级锁。
 
-**任务连续性**
+`jobId` 只允许 `[A-Za-z0-9._-]`，含路径分隔符或 `..` 一律拒绝；`.YAML`/`.YML` 大写不支持。同名 `.yaml` 与 `.yml` 并存时按 `.yaml` 启动并给歧义告警（不阻断）。
 
-`session_start` 用纯函数 `decideContinuity` 硬判定「继续 / 重跑 / 无中断」，结论写入 `meta.continuity` 并审计 `pipeline_auto_continuity`；提示词新增「任务连续性」section（`{{task_continuity}}`）只陈述结论：
+两个交互细节：
 
-1. `flowState=blocked` → `resume`（`stage` 取 `meta.currentStage`，缺失时回落 sidecar `lastStage`）
-2. sidecar running 且本 session 未 settle → `resume`（新 session 先由 §19.11 末段的「身份认领」播种 meta，`stage` 同样回落 `lastStage`）
-3. meta 无 `currentStage` → `none`
-4. sidecar completed 且已存在 commit 文档 → `none`（供 runner 跳过）
-5. 其余 → `none`
+- **job 内容漂移**：三选一——按新 job 续跑（按文档路径重新对齐进度）/ 重新开始（进度重置）/ 取消；
+- **已完成任务**再次选中时二次确认「重新开始 / 取消」。
 
-无判定（`none`）时不注入该 section，人机模式提示词与改动前逐字一致。
+**起点派发**：非 clarify 起点（plan / design-review / develop / review / fix）会在起跑的同一回合内由插件派发该阶段执行者，派发结果写进启动消息。两种失败形态处置不同：
 
-**崩溃后重开（身份认领）**：提示词注入受 dormant 零注入守卫约束（无 `meta` / 无 `pipelineId` 时插件完全不注入），因此 `session_start` 在「本 session 无 `pipelineId` 与 `currentStage`，且 sidecar 恰好一个 `running` job」时，用该 job **当前文档**的 `pipelineId` / `doc` / `lastStage` 认领身份：写入 `meta`（`lastStage → currentStage`，`completed` 不认领）并置 `continuity: "resume"`，审计 `pipeline_auto_meta_seeded`（`reason=crash_adoption`）。这是认领而非新建——不生成新 `pipelineId`、不写 `stageStartTime`、不注册 session；本进程正在跑该 job（`/pipeline-auto` runner）或锁被存活的他进程持有时不认领。
+- **起跑前预检失败**（找不到 agent 映射 / 派发通道不可用）→ **文档失败**，绝不半启动；
+- **起跑后会话状态不可读** → fail-open：文档保持 `running`，只写一条审计并在消息里说明，用 `/pipeline-resume` 继续。
 
+**运行中守卫**：sidecar 已有 `running` 文档时再次 `/pipeline-auto` 是 no-op——既不把任务收尾成假的「已完成」，也不在同一 session 里起第二份文档；只写审计并提示等待或 `/pipeline-resume`。一份文档 `running` 时绝不并发启动第二份。
+
+**任务连续性**（`/pipeline-auto` 之外同样生效）：会话启动时会硬判定「继续 / 重跑 / 无中断」，结论写入会话状态并入提示词：
+
+1. 流水线处于冻结态 → 继续（阶段取当前阶段）；
+2. sidecar 有运行中文档且本会话未 settle → 继续；
+3. 没有当前阶段 → 无中断；
+4. sidecar 已完成且已存在交付记录 → 无中断（runner 据此跳过）；
+5. 其余 → 无中断。
+
+「无中断」时不注入这段提示词，人机模式的提示词与改动前逐字一致。
+
+**崩溃后重开（身份认领）**：本会话没有流水线身份、而 sidecar 恰好只有一个运行中任务时，插件用该任务**当前文档**的身份认领会话（写会话状态、置为继续），审计记 `pipeline_auto_meta_seeded`。这是认领而非新建：不生成新的 `pipelineId`、不写阶段起始时间、不注册会话；本进程正在跑该任务或锁被存活的其他进程持有时不认领。
 
 ### 4.3 三套预算与耗尽出口
 
-**三套独立预算**
-
 | 预算 | 来源 | 落点 | 触发时的行为 |
-|---|---|---|---|
-| `reviewFix.maxRounds` | job | `maxLoopCycles`（overlay） | 既有 `recordStageVisit` 冻结语义（`max_loop_cycles`） |
-| `designReview.maxRounds` | job | `meta.autoJob.designReviewRounds` | 只在**派发前**（`review_ready` / FAIL 后重派）冻结；第 N 轮 PASS 照常推进到 develop，第 N+1 次派发才冻结（`design_review_budget_exhausted`） |
-| `stopConditions.maxTotalLoops` | job | sidecar `counters.totalLoops`（settle 时按 `loopCycleCount` 增量派生） | 只在「发起新 develop/fix 循环」处软停（`budget_exhausted`），当前文档仍可拿到 `finalLoopGrace` 次完成机会 |
-| `clarify.maxRounds` | job | sidecar 每文档 `clarifyRounds`（每次**成功派发** +1，失败回滚并审计 `clarify_round_refund`） | 达限按 `clarify.onExhausted` 分流：`stop` → 冻结（`clarify_budget_exhausted`），`self-confirm` → 强制一次 `full-und?` 收尾轮 |
+| --- | --- | --- | --- |
+| `reviewFix.maxRounds` | job | `maxLoopCycles`（overlay） | 既有返工轮次冻结语义（`max_loop_cycles`） |
+| `designReview.maxRounds` | job | 会话状态里的 design-review 轮次 | 只在**派发前**冻结：第 N 轮 PASS 照常推进，第 N+1 次派发才冻结（`design_review_budget_exhausted`） |
+| `stopConditions.maxTotalLoops` | job | sidecar 的 `totalLoops` 计数 | 只在「发起新 develop/fix 循环」处软停（`budget_exhausted`），当前文档仍可拿到 `finalLoopGrace` 次完成机会 |
+| `clarify.maxRounds` | job | sidecar 每文档的 clarify 轮次 | 达限按 `clarify.onExhausted` 分流：`stop` → 冻结（`clarify_budget_exhausted`），`self-confirm` → 强制一次 `full-und?` 收尾轮 |
 
-> 预算互不影响：`designReviewRounds` 达限不会冻结循环预算，`totalLoops` 达限也不会冻结 design-review 轮次。结果消费路径（`review_running` / `update_ready` / `update_running`）**永不**因轮次预算冻结。
+预算互不影响：design-review 轮次达限不会牵连循环预算，循环软熔断也不会冻结 design-review 轮次；结果消费路径永不因轮次预算冻结。
 
-**耗尽出口：`onExhausted` / `advance` / `reset_loop_budget`**
+**耗尽出口：`onExhausted` / `onExhaustedTarget`**
 
-两个回环的预算耗尽与「无进展」判定都以冻结告终，并可选择走**降级放行**出口。回环身份优先：同一份 job 里 design-review 与 review/fix 的策略互不串用。
+两个回环的预算耗尽与「无进展」判定都以冻结告终，并可选走**降级放行**出口。回环身份优先：同一份 job 里 design-review 与 review/fix 的策略互不串用。
 
 | 回环 | 预算 / 判据 | 冻结原因 |
-|---|---|---|
+| --- | --- | --- |
 | design-review | `designReview.maxRounds` | `design_review_budget_exhausted` |
-| review/fix | `reviewFix.maxRounds`（overlay → `maxLoopCycles`） | `max_loop_cycles` / `review_loop_budget_exhausted` |
-| review/fix 无进展 | 连续 2 轮阻断数未下降且 `openIds` 未收缩 | `no_progress_detected` |
-
-**job 键**（顶层，v1 只有这两个回环键；解析期保留 `undefined`，取值走枚举白名单）：
+| review/fix | `reviewFix.maxRounds`（→ `maxLoopCycles`） | `max_loop_cycles` / `review_loop_budget_exhausted` |
+| review/fix 无进展 | 连续 2 轮阻断数未下降且 open 列表未收缩 | `no_progress_detected` |
 
 ```yaml
-onExhausted:            # advance | await-human | stop
-  designReview: advance # 缺省（不写）= 回环默认 advance
+onExhausted:              # advance | await-human | stop | drain（缺省 = 回环默认 advance）
+  designReview: advance
   reviewFix: advance
-onExhaustedTarget:      # nextStage | awaiting_human；缺省 nextStage
-  designReview: nextStage
-  reviewFix: nextStage
+onExhaustedTarget:        # nextStage | awaiting_human（缺省 nextStage）
+  designReview: nextStage   # = design-review 的 nextStage（默认 develop）
+  reviewFix: nextStage      # = fix 的 nextStage（默认 completed）
 ```
 
-- `advance`：design-review → 其配置的 `nextStage`（默认 `develop`），并写 `degradedPass`（`scope: "loop-exit"`，条目 `status: "carry-over"`）供下游 develop-handoff 提示；review/fix → `fix` 的 `nextStage`（默认 `completed`），仅当阻断数（Blocker+High）为 0 时保留 `completed`，否则降级为 `awaiting_human`。目标不得回指本回环入口（`fix → review` 被运行期拓扑校验拒绝，冻结保持 + 审计 `exhaustion_target_loops_back`）。
-- `await-human`：保持冻结，只写审计 `loop_exhausted_await_human`；`onExhaustedTarget: awaiting_human` 与之等价，且会把 `advance` 降级为它。
-- `stop`：既有 stop-and-report；`freeze_unresolvable(<reason>)` **只**由该出口与真实不可解冻结产生，`advance`/`await-human` 走 `exhausted(<reason>)`。
-- 显式 `onExhausted` 覆盖 `onFreeze`；**回环默认 `advance` 只在没有显式 `onFreeze` 时生效**——旧 job 写了 `freezePolicy.onFreeze: stop-and-report`（或 `resume`）时行为逐字不变。
+四个出口的含义：
 
-**优先级**（`freeze-autopilot` 对每个冻结原因逐次求值）：
+- **`advance`**：降级放行到回环出口。design-review → 其配置的 `nextStage`（默认 `develop`），并写一条「降级放行」记录供下游提示；review/fix → `fix` 的 `nextStage`（默认 `completed`），**仅当阻断数（Blocker+High）为 0** 时保留 `completed`，否则自动降级为 `awaiting_human`。出口目标不得回指本回环入口（`fix → review` 会被运行期拓扑校验拒绝，冻结保持并记审计）。
+- **`await-human`**：保持冻结，只写审计；`onExhaustedTarget: awaiting_human` 与它等价，且会把 `advance` 降级为它。
+- **`stop`**：既有 stop-and-report（记为不可解冻结）。
+- **`drain`**：让在制阶段收尾后停等人工，见 4.4。
 
-```
+**优先级**（每个冻结原因逐次求值）：
+
+```text
 byReason[reason] → 显式 onExhausted[loop] → onFreeze → 回环默认 advance → stop-and-report
 ```
 
-`maxAutoResumes` 只约束 `resume`：`byReason` / `onFreeze` 解析为 `resume` 且跨文档自动解冻次数用尽时降级为 `stop-and-report`。
+`maxAutoResumes` 只约束 `resume`：`byReason` / `onFreeze` 解析为 `resume` 且跨文档自动解冻次数用尽时降级为 `stop-and-report`。**回环默认 `advance` 只在没有显式 `onFreeze` 时生效**——旧任务写了 `onFreeze: stop-and-report`（或 `abort`）时行为逐字不变。
 
-**决策菜单**（owner-only；宿主无 `ui.input` 时隐藏数值输入项）：
+**决策菜单的耗尽附加项**（所有者会话可见；宿主没有数值输入能力时隐藏数值项）：
 
 | 菜单项 | 决策 | 语义 |
-|---|---|---|
-| `Degraded pass (advance)` | `advance` | 人类轨道的降级放行；目标同样由 `loop-exhaustion` 解析，完成闸（§19.12）仍必须通过 |
-| `Reset loop budget (raises the cap)` | `reset_loop_budget` | 只抬高上限、不清零计数（design-review 基线 = `designReviewRounds`，review/fix 基线 = `loopCycleCount`），并清除该回环的 `exhaustedLoops` 条目以解除再入封禁 |
+| --- | --- | --- |
+| `Degraded pass (advance)` | `advance` | 人工轨道的降级放行；目标同样按耗尽解析，完成闸仍必须通过 |
+| `Reset loop budget (raises the cap)` | `reset_loop_budget` | 只抬高上限、不清零计数，并清除该回环的「已耗尽」条目以解除再入封禁 |
 
-耗尽类冻结（`max_loop_cycles`）走专用菜单：`Set round budget` → `Degraded pass (advance)` → `Reset loop budget` →（可选）`Rewind last_round` → `Restart & New` → `Abort & Exit` → `Resume`；其余耗尽原因在原 6 项菜单末尾追加 `advance` 与 `reset_loop_budget`。`exhaustedLoops` 命中时进入该回环的新一轮派发会被拒绝（冻结 + 审计 `loop_reentry_blocked`），必须先 `reset_loop_budget`。
-
+`max_loop_cycles` 走专用菜单顺序：`Set round budget` → `Degraded pass (advance)` → `Reset loop budget` →（可选）`Rewind last_round` → `Restart & New` → `Abort & Exit` → `Resume`；其余耗尽原因在原六项之后追加 `advance` 与 `reset_loop_budget`。已耗尽的回环再次派发会被拒绝并冻结（`loop_reentry_blocked`），必须先 `reset_loop_budget`。
 
 ### 4.4 drain：让在制阶段收尾后停等人工
 
-（Phase 2 填充）
+**一句话定位**：`drain` 是冻结策略的一个动作——「别打断正在干活的执行者，让它把这一阶段做完，然后**停住等你**」。它是 **auto job 专属**能力（人工轨道的冻结永远不会 drain），而且**必须显式配置才启用**：`pipeline_loop.json` 里没有、也不会有 drain 相关键（冻结策略是 job 私有配置）。
+
+**启用方式（三个入口，任选其一即可触达）**
+
+```yaml
+# ① 所有冻结都走 drain
+freezePolicy:
+  onFreeze: drain            # resume | abort | stop-and-report | drain
+
+# ② 只让某类冻结走 drain（优先于 ①）
+freezePolicy:
+  onFreeze: stop-and-report
+  byReason:
+    verify_budget: drain
+    max_loop_cycles: drain
+
+# ③ 只让回环耗尽走 drain（优先于 ①，与 ② 同级互不干扰）
+onExhausted:
+  designReview: drain        # advance | await-human | stop | drain
+  reviewFix: drain
+```
+
+优先级链不变：`byReason[reason]` → 显式 `onExhausted[loop]` → `onFreeze` → 回环默认 `advance` → `stop-and-report`。drain 是**无目标的出口**（「停在这里等人」），因此不与 `onExhaustedTarget` 组合使用——写了 `onExhaustedTarget` 也不会改变 drain 的结局。
+
+**行为时间线（你会依次看到什么）**
+
+1. 冻结原因解析为 `drain`（审计 `freeze_drain_started`）；
+2. 执行者还活着时：插件**只等待**——不弹决策菜单、不派发下一阶段、不写失败（同一阶段内重复的等待合并为一条节流审计 `drain_waiting_executor`）；
+3. 执行者退出后：插件对它的产出做**一次**规则验证；
+4. 验证结束后：流水线**保持冻结**并弹出决策菜单，由你决定下一步。全程**绝不自动推进、绝不派发下一阶段、绝不自动恢复**。
+
+**三种验证结果**（都记 `freeze_drain_completed`，附带结局）：
+
+| 结果 | 审计 | 你会看到 |
+| --- | --- | --- |
+| 通过 | `drain_stage_verified` | 该阶段产出符合规则；流水线仍冻结，等你决策 |
+| 不通过 | `drain_stage_verify_failed` | 失败明细走既有的验证失败反馈通道（下一次会话就能看到具体缺什么），便于你决定「继续修」还是「回退」 |
+| 验证配置错误（跳过） | `drain_stage_verify_skipped` | **中性态，不算失败**：规则文件本身有问题时不会冤枉这一阶段的产出，只给出配置错误提示 |
+
+**每个阶段访问只 drain 一次**：同一阶段访问（「阶段 + 阶段起始时间」这一对身份）至多一个 drain 意图；重复触发是 no-op；drain 完成后保留一条「已完成」墓碑（含完成时刻与结局），因此同一访问再怎么触发都保持幂等。
+
+**review 阶段的局限**：review 上 drain 只做**规则验证**，**不宣称评审结论**（不产出 PASS/FAIL 判定）。「这次评审到底过没过」仍由既有的评审出口判定，drain 不参与、也不替代它。
+
+**没配 drain 的旧任务**：相对当前版本行为不变。当回环耗尽而该阶段执行者仍在运行时，`advance` 会被 fail-closed **降级为 `await-human`**（审计 `loop_exhausted_advance_downgraded`），不会自动推进。「执行者还在跑就宣布通过」这种自相矛盾的情况因此不会发生——这条降级与是否配置 drain 无关，始终生效。
+
+**收尾状态**：drain 结束后冻结原因记为 `drain_completed`，流水线保持冻结 + 决策菜单；由你选 Resume / Skip / Rollback / Restart & New / Abort & Exit / Choose stage… 决定下一步。
 
 ### 4.5 配置 overlay 与单实例锁
 
+托管开始时会按 job 内容**在内存里覆盖**一部分 `pipeline_loop.json` 配置（磁盘上的文件**从不被改写**），结束或进程退出时回滚。
 
+**会被 overlay 的键**（只有这些）：
 
-- overlay 在 **JSON 层**计算 → 重新 `resolvePipelineConfig` → **原地写回**共享 config（7 个 hook 在加载期捕获同一对象引用，因此零改造即生效）。磁盘上的 `pipeline_loop.json` **从不被写**。
-- 映射键只有：`confirm.<stage>`（遍历映射，含 `design-review`）→ `stages.<stage>.confirm.mode`；`designReview.enabled` → `stages.plan.nextStage`（`true` 加 `plan → design-review` 支线；`false` 指向 design-review 的**后继**；缺省不改写拓扑）；`reviewFix.maxLoopsPerStage` → `maxLoops`；`reviewFix.maxRounds` → `maxLoopCycles`；`writePolicy.*` → `protect.*`（含 `writePolicy.gitModify` → `protect.gitModify`）；`verify.maxAttempts` → `maxVerifyAttempts`；`audit.autoDecisions` → `audit.autoDecisions`。`tier` / `clarify.*` / `docs.*` / `chain.*` / `stopConditions.*` / `designReview.maxRounds|onFail` / `defaults.*` / `freezePolicy` **永不**进入 config（`designReview.enabled` 的拓扑改写是唯一例外）。
-- 子会话只读采纳：JOIN 成功、继承 `meta.autoJob.jobId` 之后，子会话按身份**只读**采纳同一份 `overlaySnapshot`（写入 resolve 后的值），不抢锁、不写 sidecar；job 文件 hash 漂移 → 不采纳并告警。
-- `writePolicy.whitelistMiss` 是「本任务的最终口径」：阶段级 `stages.<stage>.protect.whitelistMiss` 会被**移除**，否则 Tier 1 会静默压过 job 值；回滚时按键还原。
-- `applyOverlay` 按 `jobHash` **幂等**：同 hash 的重复应用只重放已记录的 `to` 值，不重算 `before`，「session_start 重放 + `--next`」不会把 auto 值烤进回滚快照。
-- 锁是**进程级**（`.pi/auto_pipeline/lock.json`）：`jobA` / `jobB` 不能同时 active。僵尸锁（pid 已死）会被自动接管并审计 `pipeline_auto_lock`（`stale_reclaimed`）；存活但 token 不符 → `stale_token`，绝不抢占。
-- 回滚只发生在两处且互斥：`finalizeJob`（job 结束）与 `session_shutdown` 的 `shouldRestoreOnShutdown` 门控（sidecar 非 running 且存在快照）。
+| job 键 | 覆盖到 |
+| --- | --- |
+| `confirm.<stage>`（含 `design-review`） | `stages.<stage>.confirm.mode` |
+| `designReview.enabled` | `stages.plan.nextStage`（拓扑改写，唯一例外） |
+| `reviewFix.maxLoopsPerStage` | `maxLoops` |
+| `reviewFix.maxRounds` | `maxLoopCycles` |
+| `writePolicy.*`（含 `gitModify`） | `protect.*` |
+| `verify.maxAttempts` | `maxVerifyAttempts` |
+| `audit.autoDecisions` | `audit.autoDecisions` |
+
+**永不进入配置**的 job 键：`tier`、`clarify.*`、`docs.*`、`chain.*`、`stopConditions.*`、`designReview.maxRounds` / `onFail`、`defaults.*`、`freezePolicy`（拓扑改写之后的 `designReview.enabled` 是唯一例外）。
+
+三条配套规则：
+
+- **子会话只读采纳**：加入父流水线的子会话按身份**只读**采纳同一份快照，不抢锁、不写 sidecar；job 内容漂移时不采纳并告警。
+- **`writePolicy.whitelistMiss` 是本任务的最终口径**：阶段级 `stages.<stage>.protect.whitelistMiss` 会被移除，否则更具体的配置会静默压过 job 值；回滚时按键还原。
+- **overlay 幂等**：同一份 job（内容哈希相同）重复应用只重放已记录的「覆盖后值」，不重算「覆盖前值」，所以「会话重启重放 + `--next`」不会把托管值烤进回滚快照。
+
+**单实例锁**：锁是**进程级**的（`.pi/auto_pipeline/lock.json`），两个任务不能同时 active。僵尸锁（持锁进程已死）会被自动接管并审计；锁存活但令牌不匹配 → 只报 `stale_token`，绝不抢占。回滚只发生在两处且互斥：任务结束、以及会话关闭时的「该恢复」门控。
 
 ### 4.6 完成闸、人类闸门与失败处理
 
 **软停与硬停**
 
-| 函数 | 调用位置 | 判定 |
-|---|---|---|
-| `evaluateHardStop` | settle seam（`handleAutoSettle`）与冻结裁决 | 墙钟 `wallClockMs` / `stopOnBlockedReasons` / 连续验证失败（`meta.verifyAttempts >= resolveVerifyMaxAttempts(config, job)`，job 未配置 `verify.maxAttempts` 时沿用 json 的 `maxVerifyAttempts`，与验证链同源） / 冻结不可解 / 历史冻结预算；命中即**文档失败**并走收尾 |
-| `evaluateLoopBrake` | 5 个「发起新 develop/fix 循环」位（`verify-advance`、`develop-transition`、`stage-advancer`×2、`pipeline-handoff`） | `totalLoops` 达限且当前文档未完成 → 先给 `finalLoopGrace`（默认 1，逐文档独立），再软停 |
+| 判定 | 调用位置 | 判据 |
+| --- | --- | --- |
+| 硬停 | settle 与冻结裁决 | 墙钟超限 / 命中 `stopOnBlockedReasons` / 连续验证失败达上限 / 冻结不可解 / 历史冻结次数超限；命中即**文档失败**并走收尾 |
+| 软停（循环刹车） | 5 个「发起新 develop/fix 循环」的位置 | `maxTotalLoops` 达限且当前文档未完成 → 先给 `finalLoopGrace`（默认 1，逐文档独立），再软停 |
 
-- **完成态优先**：已 `completed` 的文档永不会被硬停改判为失败。
-- 硬停无视 `onFailure`；软失败由 `onFailure` 决定停或继续。
-- `recordStageVisit` 保持纯工具语义：所有 sidecar 写点都在 `stop-policy` / `settle-seam`，软停**不**伪装成 `visit.ok=false`。
+- **完成态优先**：已 `completed` 的文档永远不会被硬停改判为失败；
+- 硬停**无视** `docs.onFailure`；软失败才由 `onFailure` 决定停或继续；
+- 软停不会伪装成「阶段访问失败」，计数语义保持干净。
 
 **收尾、失败降级与链式续跑**
 
-- `releaseSessionResources`（`/pipeline-quit` 与自动任务共用）：使 design-review 授权与执行器绑定失效、清 `sessionAllowed*`/`verify*`/`stageExitRefusal`/`pendingOwnerApprovals`/`blockedReason`、清状态栏；不写 `flowState` / `terminateReason`。
-- 文档收尾 `finalizeCurrentDoc`：sidecar（含幂等凭据 `finalizeKey`）→ release → 审计 `pipeline_auto_cleanup` → notify。**不**回滚 overlay、**不**释放锁。
-- job 收尾 `finalizeJob`：sidecar 终态 → release → `pipeline_auto_cleanup` + `pipeline_auto_stop` → **回滚 overlay** → **释放锁** → 汇总。
-- 成功链：完成一份后仍有待跑文档 → `chain.newSession` 为真则起新 session（只派发一条 `/pipeline-auto --next`，**无 job/token 参数**；新 session 的 `session_start` 通过 sidecar 的 pending 记录自动启动下一份），被取消/抛错则**同 session 串行**，再失败才 `session_fail`；无待跑文档 → `job_completed`。串行不变量（一份文档 `running` 时绝不并发启动第二份，且不会被误判为「没活干」）由 §19.2 的 running 守卫统一保证。
-- 冷启动（锁 pid 已死且残留 pending）**不会**被 `session_start` 自动回收：只提示人工执行 `/pipeline-auto --next`；`session_start` 只认「锁属于本进程」的 pending。`lock.json` 被删除或损坏（解析失败按「无锁」处理）且 sidecar 仍 `running` + pending 时同样**只提示、不动作**（`pending_lock_foreign`，`holder=none`，每个 job 只提示一次）。
-- 失败链（三段降级）：① 文档收尾 → ② 硬停直接 `finalizeJob` → ③ `onFailure:stop` 终止 → ④ `onFailure:continue` 起下一份（新 session → 同 session → `session_fail`）。
-- 幂等：进程内键集 + sidecar `finalizeKey` 两层，连续多次 settle 只收尾一次，且与 `docIndex` 无关。
+- **文档收尾**：写 sidecar 终态（含幂等凭据）→ 释放会话级资源 → 记 `pipeline_auto_cleanup` → 提示。**不**回滚 overlay、**不**释放锁。
+- **任务收尾**：写终态 → 释放资源 → 记 cleanup 与 stop → **回滚 overlay** → **释放锁** → 汇总。
+- 释放会话级资源做这些事：失效 design-review 授权与执行者绑定、清空写审批/验证状态/退出拒绝/待批队列/冻结原因、清状态栏；不影响流水线状态字段。
+- **成功链**：还有待跑文档时，`chain.newSession` 为真则起新 session（只派发一条 `--next`，不带任务与令牌参数，新 session 的启动自检自动启动下一份）；起新 session 被取消或抛错则**同 session 串行**，再失败才判会话失败；没有待跑文档 → 任务完成。
+- **冷启动**：持锁进程已死但残留「待续跑」记录时，插件的启动自检**不会**自动回收，只提示你执行 `/pipeline-auto --next`（每个任务只提示一次）；锁文件被删或损坏且 sidecar 仍有运行中文档时同样只提示、不动作。
+- **失败链（三段降级）**：① 文档收尾 → ② 硬停直接收尾任务 → ③ `onFailure: stop` 终止 → ④ `onFailure: continue` 起下一份（新 session → 同 session → 会话失败）。
+- **幂等**：进程内键集 + sidecar 幂等凭据两层，连续多次 settle 只收尾一次，且与文档序号无关。
 
 **人类闸门的自动应答**
 
-| 闸门 | 自动应答 |
-|---|---|
-| clarify 完成标记 | job 指令只要求自答并写 `答：`（不写 marker）；完成标记只由派发 `full-und?` 的那一轮写入。收尾事实（226）：`full-und?` **成功派发后**落盘 `clarifyFinalisationRound` —— 下一次 settle 走 `await-finalisation`，**不再派发**，把 settle 交还给 marker 门禁。同 agent 孪生在飞时该轮被 `pendingSpawns` **排队**：defer 时刻只记 `clarifyFinalisationQueuedRound`（同样触发 `await-finalisation`），队列真正派发成功后才提升为 `clarifyFinalisationRound`；若队列条目丢失，marker 门禁回滚预留并重派，绝不以 `clarify_marker_missing` 结案。未产出按 `clarify.onExhausted` 分流：`stop`（默认）→ 文档失败 `clarify_marker_missing`，`self-confirm` → 记 `clarifyFallbackUsed` 并经统一派发通道（`dispatchClarifyRound`）强制再派一次 `full-und?`（派发失败先复位该标记再走 `clarify_dispatch_failed` 失败路由），再次未产出 → `clarify_marker_missing` |
-| plan/review confirm | 由 overlay 写 `confirm.mode: auto`，既有 confirm 守卫（先读 config 再决定是否弹窗）因此不再弹窗 |
-| design-review 入口授权 | 第 4 参 `{ autoPipeline: { jobId } }`：保留 child 拒绝与前置校验，跳过 TUI 检测与确认，审计 `authorised_auto` |
-| manual FAIL | auto job 下 `manual` FAIL **无菜单**：`revise-plan` 声明按 `onFail`（`auto-revise` 修订 / `stop` 硬停），`request-human` 声明一律 **stop-and-report**（`design_review_manual_fail`）；绝不伪造人工裁决（见 §19.10） |
-| 写/命令对话框 | auto 活跃时：受保护路径、危险命令一律 `block`（`ask` 也**不放行**）；`whitelist_miss` 按解析后的模式：`allow` 放行，`deny`/`ask` 拦截 |
-| 冻结决策 | `byReason[reason]` → 显式 `onExhausted[loop]` → `onFreeze` → 回环默认 `advance` → `stop-and-report`（§19.4.1）；`stop-and-report` **永不**回落 210 provider 链；`maxAutoResumes` 用尽即停；`set_budget` 直接按取消处理（不追加预算）；auto 活跃但 job 文件/锁记录不可读（`readActiveJobContext` 为空）时按 `stopReason: job_drift` 收尾，同样不回落 provider |
+| 闸门 | 托管下的自动行为 |
+| --- | --- |
+| clarify 完成标记 | job 指令只要求模型自答并写 `答：`（不写标记）；完成标记只由派发 `full-und?` 的那一轮写入。该轮真正派发成功后，下一次 settle 把控制权交还完成标记门禁、不再重复派发；若该轮被排队且队列条目丢失，门禁会回滚并重派，绝不以「缺标记」结案。始终产不出标记时按 `clarify.onExhausted` 分流 |
+| plan / review 确认门 | overlay 写入 `confirm.mode: auto`，确认守卫读到 auto 后不再弹窗 |
+| design-review 入口授权 | 由插件携带任务身份发起：保留 child 拒绝与前置校验，跳过 TUI 检测与确认，审计 `authorised_auto` |
+| 人工轨道的 FAIL 声明 | 托管下**没有菜单**：`revise-plan` 按 `onFail` 处理，`request-human` 一律停并上报（绝不伪造人工裁决） |
+| 写/命令对话框 | 受保护路径、危险命令一律拦截（`ask` 也不放行）；越界写按解析后的模式处理：`allow` 放行，`deny` / `ask` 拦截 |
+| 冻结决策 | 按 4.3 的优先级自动决策；`stop-and-report` **永不**回落人工决策链；自动恢复次数用尽即停；「设置预算」在托管下按取消处理（不追加预算）；任务文件或锁记录读不到时以「任务漂移」收尾，同样不回落人工决策 |
 
-**confirm 决策矩阵（auto / smart / manual）**
-
-`confirm` 是**唯一决策源**：`confirm.plan` / `confirm.review` / `confirm["design-review"]`。
-缺省 `{ plan: auto, review: auto, design-review: smart }`；`designReview.mode` 仅为 deprecated 别名。
+**`confirm` 决策矩阵**（`confirm` 是**唯一决策源**，`designReview.mode` 只是 deprecated 别名）：
 
 | 阶段 / FAIL 归属 | `auto` | `smart` | `manual` |
-|---|---|---|---|
-| `plan` / `review` PASS | 自动推进 | 自动推进（复杂时可要求确认） | **解析期拒绝**（无人值守无法回答） |
-| `design-review` PASS | 直接进入 develop | 直接进入 develop | 直接进入 develop |
-| design-review FAIL（reviewer 声明 `revise-plan`） | 授权自动修订 plan 后重评 | 授权自动修订 plan 后重评 | 按 `onFail`：`auto-revise` 修订 / `stop` 硬停 |
-| design-review FAIL（`request-human`） | —（auto 不产生该声明） | 按 `onFail`：`auto-revise` 回 plan 修订；`stop` 硬停 | **stop-and-report**（无菜单，`design_review_manual_fail`） |
+| --- | --- | --- | --- |
+| plan / review PASS | 自动推进 | 自动推进（复杂时可要求确认） | **解析期拒绝**（无人值守无法回答） |
+| design-review PASS | 直接进入 develop | 直接进入 develop | 直接进入 develop |
+| design-review FAIL（`revise-plan`） | 授权自动修订计划后重评 | 授权自动修订计划后重评 | 按 `onFail`：修订或硬停 |
+| design-review FAIL（`request-human`） | —（auto 不产生该声明） | 按 `onFail`：回 plan 修订或硬停 | **停并上报**（无菜单） |
 
-> 219 的键名 `failAction` 已改名 `onFail`；旧键写入即解析报错。
-> `enabled: true` 却拿不到可用的 `stages["design-review"]`（disabled / `verify.require:false` / 无 `agentPath`）→ 启动前拒绝（配置冲突，绝不静默跳过）；`tier: assisted` 不能 `enabled: false`。
+> `enabled: true` 却拿不到可用的 design-review 阶段（被禁用 / `verify.require: false` / 无 `agentPath`）→ 启动前直接拒绝（配置冲突，绝不静默跳过）；`tier: assisted` 不能配 `enabled: false`。
 
-> **226 终态标签口径**：`onFailure: stop` 的文档失败终止 job 时 `stopReason=doc_failed`（不再误用 `budget_exhausted`；loop brake 的软停仍是 `budget_exhausted`）；冻结终态的 job 级 `stopReason` 保持 `freeze_unresolvable`，**文档级** `failReason` 携带来源（两个硬停入口一致）：settle seam `freeze_unresolvable(<blockedReason>)`，freeze autopilot `freeze_unresolvable(<reason>)`。
->
-> **归因细分**：只有 `stop-and-report` 产生 `freeze_unresolvable(<reason>)`（真实不可解）；走耗尽出口的冻结改记 `exhausted(<reason>)`（`advance` / `await-human` 共用），回环预算耗尽另写审计 `loop_budget_exhausted`（`loop` / `round` / `maxRounds` / `reason`）。`no_progress_detected` 不是预算原因，保留自己的审计。
+**终态标签口径**：`onFailure: stop` 导致文档失败并终止任务时，任务级原因记 `doc_failed`（不再误用「预算耗尽」标签；循环刹车的软停仍是预算耗尽）；冻结终态记「不可解冻结」，**文档级**失败原因携带来源（settle 一侧带冻结原因，自动驾驶一侧带解析原因）。只有 `stop-and-report` 产生「不可解」；走耗尽出口的冻结记为「已耗尽」（`advance` / `await-human` 共用），回环预算耗尽另记 `loop_budget_exhausted`；「无进展」不是预算原因，保留自己的审计。
 
 **完成闸与 ASK 承接**
 
-**完成闸（五项链路）**：`completed` 只由插件在**五项硬证据**齐备时写入（三个写入点 `stage_advance` / verify 前向 / `pipeline_handoff` 同闸）：
+`completed` 只在**五项硬证据**齐备时由插件写入（三个写入点同一闸门）：
 
-1. **本轮 review PASS**：`evaluateReviewExitGate` 判定 `conclusion` 且 `pass`；缺失 `reviewRound` 时不接受"历史最新报告"；
-2. **design-review 已闭环**：已访问时要求 `designReview.phase === "finished"` 且存在 `approval`；
-3. **无 To-Fix 债**：`reviewPendingFail` 为空且 `flowState !== "blocked"`；
-4. **fix 提交 git 对账**：已访问 fix 时，summary 的 `commit_ids` 逐一对账（`checkCommitProof`），基线为 `stageStats.fix.startedAt ?? pipelineStartedAt`；无 execFn / 非 git 仓库 / 基线为 0 → **拒绝**（此处不放行）；
-5. **交付摘要 valid**：已访问的 develop/review/fix 摘要 hash 必须匹配（review 额外绑定当前 `reviewRound`）；`pending` 在 auto 轨道由插件代 validate（审计 `summary_auto_validated`），人类轨道必须自行 `validate_summary`。
+1. **本轮评审 PASS**：必须存在本轮结论且为通过（缺本轮轮次标记时不接受「历史最新报告」）；
+2. **design-review 已闭环**：访问过该阶段时要求它已结束且存在批准记录；
+3. **没有待修债**：没有挂起的评审失败，且流水线未处于冻结态；
+4. **fix 提交可对账**：访问过 fix 时，交付记录里的提交 id 必须逐一与 git 对账（基线取本次 fix 起始时间）；无执行能力 / 非 git 仓库 / 基线为 0 → **拒绝**（此处不放行）；
+5. **交付摘要有效**：访问过的 develop / review / fix 摘要哈希必须匹配（review 还绑定当前轮次）；托管下由插件代做校验，人工轨道必须自行调用校验工具。
 
-闸失败：auto 轨道 **hard stop** `completion_gate_unsatisfied`（无视 `onFailure`）；人类轨道返回可执行修复提示，绝不写 `completed`。
+闸门失败：托管轨道直接**硬停**（无视 `onFailure`）；人工轨道返回可执行的修复提示，**绝不**写 `completed`。
 
-**ASK 承接（D-3）**：auto job 的提示词固定注入 `# UNATTENDED AUTO JOB` 段（合法下一跳 + 完整 seq + 自决 + stop-and-report）。若模型"说完就停"（同一次 stage 访问内未推进、无 gate / 无 pending 派发 / 无 live executor），owner 侧最多重提示 `CONFIRM_GATE_REASK_MAX`（3）次，第 4 次 **hard stop** `ask_reprompt_exhausted`；阶段推进后预算重置。
+**ASK 承接**：托管任务的提示词固定注入「无人值守」段（合法下一跳、完整序号、自决、停并上报）。若模型「说完就停」（同一阶段访问内没有推进、没有闸门、没有待派发、没有活着的执行者），所有者侧最多重提示 3 次，第 4 次硬停（`ask_reprompt_exhausted`）；阶段推进后预算重置。
 
-| 审计事件 | 含义 |
-|---|---|
-| `completion_gate_blocked` | 完成闸拒绝（`code` = `review_not_passed` / `design_review_not_closed` / `pending_debt` / `fix_commit_unproven` / `summary_not_valid`） |
-| `summary_auto_validated` | auto 轨道由插件代 validate 的交付摘要 |
-| `auto_ask_reprompt` | owner 侧第 N 次有界重提示（`stage` / `count`） |
-| `auto_ask_reprompt_exhausted` | 重提示预算耗尽 → hard stop |
-| `design_review_entry_pending_stale` | 子会话延迟建域标记失效被清理（stage 已变 / 域已建 / sidecar 非 running / pipelineId 不符） |
-| `auto_stop_pending_consumed` | owner 消费了子会话转交的 hard stop |
-| `design_review_disabled_by_job` | `designReview.enabled: false` 的支线移除（`from` / `to`） |
+相关审计：`completion_gate_blocked`（原因区分评审未通过 / 设计评审未闭环 / 待修债 / 提交未证实 / 摘要无效）、`summary_auto_validated`、`auto_ask_reprompt`、`auto_ask_reprompt_exhausted`、`completion_gate_deferred`（子会话转交评估权）、`auto_stop_pending_consumed`、`design_review_disabled_by_job`。
 
-**人机完成退出**
-
-- 人机流水线进入 `completed` 时，插件**自动执行一次**共享 `releaseSessionResources`（与 `/pipeline-quit`、自动任务收尾同一实现）：失效 design-review 授权与执行器绑定、清 `sessionAllowed*` / `verify*` / `stageExitRefusal` / `pendingOwnerApprovals` / `blockedReason`、清状态栏，并写入一次性标记 `meta.terminalCleanupAt`。
-- TUI 提示：`Pipeline completed. Run /pipeline-start <doc> to start a new round.`；审计 `pipeline_human_cleanup`。
-- `completed` 仍是终态（`/pipeline-status` 显示 `completed`），不写 `aborted` / `terminateReason`；重复 settle / tool advance 不会重复清理。
-- 自动任务的文档完成**不走**该路径（`finalizeCurrentDoc` 拥有它的收尾）。
-
----
+**人机完成退出**：人工流水线进入 `completed` 时，插件自动执行一次与 `/pipeline-quit`、托管收尾同一份的资源释放，并写一次性清理标记；提示 `Pipeline completed. Run /pipeline-start <doc> to start a new round.`，审计 `pipeline_human_cleanup`。`completed` 仍是终态（不写 `aborted`），重复 settle 或推进不会重复清理。托管任务的文档完成**不走**这条路径（由文档收尾负责）。
 
 ## 5. 排障
 
 ### 5.1 常见问题 FAQ
 
+#### 流水线卡在 awaiting_human（所有工具调用被拦）
 
+看审计 `.pi/audit/{pipelineId}/log/` 里的冻结原因，然后 `/pipeline-resume` 选决策（或用 `/pipeline-start <doc>` 起新一轮）。
 
-#### 流水线卡在 awaiting_human
+#### 返工循环到上限被终止
 
-**现象**：所有工具调用被阻止，Agent 无法执行操作。
+先修根因（测试为什么一直红），再按需调大 `maxLoops`（单阶段重试）或 `maxLoopCycles`（返工轮次，默认 5），最后 `/pipeline-start <doc>` 重开。已经冻结的话可以在菜单里用 `Reset loop budget` 抬高上限，不必重开。
 
-**解决**：
+#### 受保护路径写入被拒（`FORBIDDEN`）
 
-- 查看审计日志（`.pi/audit/{pipelineId}/log/`）了解冻结原因
-- 重新开始流水线（运行 /pipeline-start REQUIREMENT.md 开启新流水线），或手动修改会话元数据恢复
+先确认命中的是哪一层：
 
-#### loop-breaker 导致终止
-
-**现象**：流水线在 develop → review → fix 之间循环达到上限后终止。
-
-**解决**：
-
-- 检查测试失败原因，修复根本问题
-- 调高 `maxLoops`（单阶段测试重试上限）或 `maxLoopCycles`（返工轮次上限，默认 5）配置
-- 使用 /pipeline-start REQUIREMENT.md 重新开始流水线
-
-#### 受保护路径写入被拒
-
-**现象**：Agent 在 develop/fix 阶段尝试修改受保护路径时报错 `FORBIDDEN`。受保护路径包括：
-
-- 内置硬编码路径：`.pi/`、`.git/`、`AGENTS.md`
-- `.gitignore` 中匹配的动态路径
-
-**解决**：
-
-- 内置硬编码路径无法放开，请在非循环阶段（clarify/plan/review）修改
-- 动态保护路径如需编辑，将其加入 `protect.allow` 配置：
-
-  ```jsonc
-  "protect": {
-    "allow": ["docs/design/", "src/template/"]
-  }
-  ```
-- 注意：`allow` 仅放开编辑权限，git add/commit 仍会拦截
-
-**典型案例：docs 被业务 .gitignore 覆盖**
-
-当业务 `.gitignore` 包含 `docs/**` 时，`docs/` 下的文件会被 gitignore 保护机制拦截。
-正确做法是将 `docs/` 加入 `protect.allow`（前缀匹配豁免 gitignore）：
+- 内置硬编码（`.pi/`、`.git/`、`AGENTS.md`）与 `protect.paths` 追加项**无法放开**，需要改这些文件时请到人工阶段做；
+- `.gitignore` 命中的动态保护，把它加进 `protect.allow`：
 
 ```jsonc
 "protect": {
-  "allow": ["docs/"]
+  "allow": ["docs/design/", "src/template/"]
 }
 ```
 
-此时 Agent 可以编辑 `docs/` 下的文件，但 `git add docs/**` 仍被 git 保护拦截（符合 `.gitignore` 不入库的原意）。
+注意 `allow` 只放开**编辑**，`git add` / `commit` 仍会拦。
 
-**⚠️ 反例警示：不要用 allowedWritePaths 作为豁免通道**
+**典型案例：业务 `.gitignore` 写了 `docs/**`**，导致 agent 改不了设计文档。把 `docs/` 加进 `protect.allow` 即可编辑；`git add docs/**` 仍被拦（符合「gitignore 里的东西不该入库」的原意）。
 
-`stages.*.allowedWritePaths` 是 stage 写入白名单，不是保护豁免通道。
-给 develop 配置 `allowedWritePaths: ["docs/"]` 会导致 develop 阶段只能写 `docs/`，无法写 `src/` 等业务代码。
-正确做法：`allowedWritePaths` 控制"该阶段允许写什么路径"，`protect.allow` 控制"哪些路径从 gitignore 保护中豁免"。
+**⚠️ 反例：不要用 `allowedWritePaths` 当豁免通道**。它是阶段写白名单，不是保护豁免：给 develop 配 `allowedWritePaths: ["docs/"]` 会让 develop 只能写 `docs/`、写不了 `src/`。写什么用 `allowedWritePaths`，从 gitignore 豁免用 `protect.allow`。
 
 #### 破坏性命令被拦截
 
-**现象**：Agent 尝试执行危险命令（如 `sudo`、`rm -rf /`、`mkfs` 等）时被拦截。
+插件对危险命令（`sudo`、`rm -rf /`、`mkfs`、`dd of=/dev/…` 等）有黑名单 + 系统路径启发式。`protect.ask: true` 时弹三选一（按默认规则拦截 / 仅本次放行 / 本会话放行该命令）；`protect.destructiveCommand: "deny"` 可强制「不弹窗直接拦」；托管任务下一律拦截。**系统路径安全网任何配置都不能放宽**。被拦时改用安全替代方案，或确认目标在 `allowedWritePaths` 范围内。
 
-**拦截机制**：
+#### `git add` / `git commit` 被拦截
 
-- 插件维护破坏性命令黑名单，匹配的命令会触发用户确认对话框
-- 对话框提供三个选项：
-  1. **Follow default rules (block, default)** — 按默认规则拦截
-  2. **Allow this command once** — 仅本次放行
-  3. **Allow this command for session** — 本次会话放行该命令
-- 若 `protect.ask: false`（默认），破坏性命令直接拦截，需修改命令或启用 `protect.ask: true`
+- `git add`：插件用 `git add --dry-run` 预演，命中保护路径就拦；
+- `git add -f`（force）：剔除 `-f` 标志后复演 dry-run——若 git 因 gitignore 拒绝该路径且路径受保护，同样拦截并提示 `protect.allow` 豁免方式。**`force` 暂存不能绕过保护**；
+- `git commit`：检查已暂存文件；带 `-a` / `--all` 时连未暂存改动一起看。
 
-**解决**：
-
-- 启用 `protect.ask: true` 以允许用户确认对话框
-- 避免使用危险命令，改用安全的替代方案
-- 对于项目内文件操作，确保路径在 `allowedWritePaths` 范围内
-
-#### git add / git commit 被拦截
-
-**现象**：Agent 执行 `git add` 或 `git commit` 时报错 `FORBIDDEN`。
-
-**拦截机制**：
-
-- `git add`：使用 `git add --dry-run` 预览将被暂存的文件，命中保护路径则拦截
-- `git add -f`（force）：绕过 gitignore 的强制暂存也会被检测——插件剔除 `-f` 标志后复跑 dry-run，若 git 因 gitignore 拒绝该路径且路径受保护，则同样拦截并提示 `protect.allow` 豁免方式
-- `git commit`：检查 `git diff --cached`（staged 文件）；若带 `-a`/`--all` 还检查 unstaged 文件
-
-**解决**：
-
-- ⚠️ `allow` **不放开** git 通道 — gitignore 中的路径本不应提交
-- 若确需将 gitignore 中的文件纳入版本管理，先在 `.gitignore` 中移除对应条目
-- `git add -f` 不能绕过保护——force 暂存 gitignore-protected 路径会被拦截
-- 内置硬编码路径（`.pi/`、`AGENTS.md`、`.git/`）始终不可提交
+解决：`allow` 不放开 git 通道（gitignore 里的路径本不该提交）。确需入库就先从 `.gitignore` 移除该条目；内置硬编码路径（`.pi/`、`AGENTS.md`、`.git/`）永远不可提交。
 
 #### clarify 已确认后重启仍停在 clarify
 
-**现象**：需求文档末尾已写入 `## 模型确认`（full-und? 已确认），但 `/pipeline-start` / `/pipeline-auto` 重启后仍停在 clarify。
+`## 模型确认` 是**文档态**判定，不是一次性事件。启动回合按宿主分流：
 
-**机制**：clarify 的「已确认」是一个**文档态**判定，不是一次性事件。启动回合按宿主分流：
+- `/pipeline-auto`：启动时先落任务契约，并在**同一回合内**推进，不再多等一次 settle（审计 `clarify_startup_advanced`；推迟期间先留 `clarify_startup_advance_pending`）；
+- `/pipeline-resume`：续跑分支自己在 clarify 停靠点完成同一次推进；
+- 人机 `/pipeline-start`：**不推进**，只提示「已确认」，何时推进由你决定（用 `stage_advance`）。
 
-- `/pipeline-auto`（自动任务）：启动先把 `meta.autoJob` 契约落盘，随后在**同一个命令回合内**调用推进，不再等待一次多余的 settle。审计记录 `clarify_startup_advanced`（含 `toStage`）；推迟期间会先留一条 `clarify_startup_advance_pending`。
-- `/pipeline-resume`（自动任务续跑）：恢复期不携带 `meta.autoJob`，续跑分支自己在 clarify 停靠点完成同一次推进。
-- 人机协同的 `/pipeline-start`：**不推进**。它只是不派发 clarify 执行器并提示「已确认」，何时推进由人决定（与人机协同模式既有的冻结/决策语义一致）。
+自动推进只发生在存在活跃托管任务锁时；人机模式行为逐字不变。若没推进：确认 `## 模型确认` 是独立一节的原始文本（不是引用块/代码块），且没被裁掉。
 
-**边界**：自动推进仅发生在存在活跃 auto 任务锁时；人机协同模式行为逐字节不变。若推进未发生，先确认文档中 `## 模型确认` 是独立一节的原始文本（不是引用块/代码块内），且未被裁掉。
+#### clarify 卡死、轮次耗光
 
-**解决**：
+脱困命令——直接给 clarify 执行者补一次「完全理解确认」派发：
 
-- 自动任务：保持文档中的 `## 模型确认` 节存在，重新执行 `/pipeline-auto --job <jobId>` 或 `/pipeline-auto --next`
-- 人机协同：用 `stage_advance` 工具推进（与其它阶段一致），不要指望重跑 `/pipeline-start`
-- 查审计 `.pi/audit/{pipelineId}/log/`：出现 `clarify_startup_advanced` 说明推进已生效；出现 `clarify_startup_advance_blocked` 则按记录中的 reason 处理（`marker_missing` / `no_next_stage` / bound-exit 拒绝）
-
-#### clarify 卡死的脱困命令与唤醒标记
-
-**现象**：自动任务在 clarify 反复停顿、把澄清轮次耗光（`clarify-stalled` / `clarify_budget_exhausted`），或 settle 后流水线不动。
-
-**脱困命令**：直接对 clarify 执行者补一次「完全理解确认」派发，让模型把最终确认写入文档：
-
-```
+```text
 @<clarify agent> <doc_path> full-und?
 ```
 
-该命令等价于流水线内部派发最后一轮 `full-und?`：模型会在文档末尾写入 `## 模型确认`，随后由 `agent_settled` 的 clarify 验证推进；自动任务里同一条通道由插件自行派发，无需人工输入。
+模型会在文档末尾写入 `## 模型确认`，随后由 settle 验证推进；托管任务里这条通道由插件自己派发。
 
-**唤醒标记**：自动任务结束时插件发给主会话的唤醒文案带固定前缀 `[plugin auto-settle] `，该前缀是「这一轮属于流水线回合」的可信标记。缺少前缀的唤醒文案会被当作普通聊天（不验证、不推进），这是 clarify 曾被误判为纯聊天并卡死的根因，已在 223 修复：前缀只在 `meta.autoJob` 存在时添加，人机协同模式的唤醒文案逐字节保持不变。
+唤醒标记：托管结束时发给主会话的唤醒文案带固定前缀 `[plugin auto-settle] `，这是「这一轮属于流水线回合」的可信标记；缺前缀的唤醒按普通聊天处理（不验证、不推进）。该前缀只在托管状态下添加，人机模式文案逐字不变。
 
-**解决**：
+失败审计的配对口径：settle 通道的派发失败成对出现「预留回滚 + 派发失败」；启动/续跑通道只有派发失败（这两个通道从不预留轮次，没有回滚行）；同 agent 孪生在飞只产出一条「已排队」审计，不 stall、不冻结。
 
-- 手工脱困用上面的 `full-und?` 命令；若模型仍不写确认标记，检查 `.pi/skills/design/SKILL.md` 与 `.pi/references/clarify_template.md` 的确认标记是否被改过（见 §19.7）
-- 自动任务中若审计出现 `agent_settled_non_pipeline_turn` 而 stage 未动，说明唤醒文案没带前缀：确认 `meta.autoJob` 存在且 job 锁属于本进程
-- **失败审计配对口径（226）**：**settle 通道**的派发失败成对出现 `clarify_round_refund`（预留回滚）+ `clarify_dispatch_failed`（带 `channel: settle`）；**startup / resume 通道**只有 `clarify_dispatch_failed`（带 `channel: startup|resume`）——这两个通道从未预留轮次，没有回滚行可写。`deferred`（同 agent 孪生在飞）只产出 `clarify_dispatch_deferred`，不计 stall、不冻结；该轮**预留已保留**（`pendingSpawns` 稍后派发的是**同一轮**，不再重复计费）。`spawn-full-und` 的**收尾事实**分两步落盘：defer 时刻只记「已入队」（`clarifyFinalisationQueuedRound`，下一次 settle 仍走 `await-finalisation`、不再派发），队列**真正派发成功**后才提升为 `clarifyFinalisationRound`（去队列入参 `extraArgs` 携带 `full-und?` 与收尾指令，故收尾问题一定送达）；若队列条目在真正派发前丢失（`stale_stage_mismatch` / 重投上限 / `conflict_blocked`），预留回滚（`clarify_round_refund` 口径）并由 marker 门禁**重派**，绝不直接把文档判 `clarify_marker_missing`。
+#### 交付物验证失败和行为违规有什么区别
 
+| 类型 | 计数 | 达到上限 | 怎么恢复 |
+| --- | --- | --- | --- |
+| 交付物不达标（缺文件、内容不匹配、命令失败） | `maxVerifyAttempts`（默认 3） | 冻结 + 决策菜单 | 看失败明细修完再来 |
+| 写域违规（design-review 写域 / 只读路径 / 白名单未命中） | 每桶 3 次 | **默认不冻结**（节流审计 + 一行提示） | 换目标即可；`protect.blockedWriteBreaker: "freeze"` 可恢复冻结 |
+| git 策略 / 历史条目违规 | 每桶 3 次 | 冻结 + 决策菜单 | 决策菜单 |
+| 破坏性命令 | 独立桶 | **永不冻结**（只提示） | 换命令 |
 
+计数器彼此独立：验证失败不涨违规计数，违规也不涨验证失败计数。
 
+#### 项目外写入被拒（`/tmp` 突然不能写了）
 
-The pipeline distinguishes two categories of failures, each with its own escalation path:
+若你配置过 `protect.allowOutsideRoot`，**非空值会替换默认的临时根**（`/tmp` 不再隐含）。排障顺序：先看审计里有没有 `scratch_roots_replaced`（确认配置已替换默认根），再看 `scratch_root_config_invalid`（确认配置值本身是否非法：相对路径、含 glob 元字符、无法规范化）。
 
-#### 格式验证失败（交付物不达标）
+#### 提交被判定「未证实」或「不变量被破坏」
 
-Format failures occur when the stage deliverable doesn't meet structural requirements:
+- **提交未证实**：完成闸要求 fix 的提交 id 能被 git 对账；无执行能力 / 非 git 仓库 / 基线为 0 一律拒绝（此处不放行）；
+- **`branch_drift`**：阶段中途切了分支 → 验证失败，按提示切回原分支并重新提交；
+- **`stash_hidden`**：阶段中途 `stash` 把工作树「藏干净」→ 验证失败，按提示 `git stash pop` 后提交恢复。
 
-- `requiredFiles`: expected files not found
-- `fileContentPattern`: file content doesn't match expected patterns
-- `requiredCommands`: build/test commands fail
-- `keywords`: expected keywords not found in output
+#### 感觉插件「什么都没做」
 
-**Escalation path:**
-
-1. First failure → `verify_fail_wake` — model is woken via `sendUserMessage` with failure details
-2. Repeated failures → `verifyAttempts` counter increments
-3. Cap reached (`maxVerifyAttempts`, default 3) → `verify_attempt_overflow` freeze + decision menu
-
-**Key behavior:** Format failures do NOT count as violations. They are handled through the verify feedback loop, allowing the model to self-correct without triggering the behavioral violation breaker.
-
-#### 行为违规（写域 / git 策略 / 破坏性命令）
-
-Behavioral violations are bucketed by `guardSource` — each bucket counts independently:
-
-| Bucket (`guardSource`) | Source of the rejection | At `DEFAULT_MAX_VIOLATIONS` (3) |
-| --- | --- | --- |
-| `dynamic_write_scope` | design-review write-domain rejection | **`notify` by default** (235 D6) — counts keep growing, one throttled `protect_breaker_notify` audit + one actionable hint, pipeline stays `running` |
-| `read_only_path` | stage read-only / whitelist rejection | same as above |
-| `git_policy` | git write commands in protected stages | `violation_overflow` freeze + decision menu (**unaffected** by the new key) |
-| `legacy` | items without a `guardSource` (pre-195 history) | `violation_overflow` freeze + decision menu |
-| `bash_destructive` | destructive shell commands | **never freezes** (advisory-only; bucket limit is `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX`) |
-
-**Escalation path (write-domain buckets):**
-
-1. Each violation → `recordViolation` appends to `meta.violations` and audits `pipeline_violation` with `guardSource` / `bucketCount` / `bucketLimit`
-2. Reaching the limit → `resolveBreakerAction` decides freeze-vs-notify (the ONE decision point)
-3. `notify` → one throttled `protect_breaker_notify` audit (`{ stage, guardSource, bucketCount, bucketLimit, hostRole, pipelineId }`) + one hint reusing the same `formatWriteRefusal` structure the guard emits. **All** full buckets are reported in one pass (no early return)
-
-**`protect.blockedWriteBreaker`** (the switch):
-
-- `"notify"` (default) — see above; the pipeline never freezes on a write-domain bucket
-- `"freeze"` — restores the pre-235 `violation_overflow` freeze for those two buckets only
-- **Child sessions are ALWAYS `notify`** — the role check runs BEFORE the config read, so the key cannot open a child freeze (D7). A child that hits the bucket 3 times keeps `flowState: "running"`, gets `{block, reason}` per call and can change route
-- **Not the same thing as `confirmOverflow`**: `confirmOverflow` governs the **confirmation gate** overflow (`maxConfirmRejections` → ask/terminate), it never reads violation buckets; `blockedWriteBreaker` governs violation buckets only
-
-**Key behavior:** Behavioral violations are counted separately from format failures. The write-domain buckets stay observable (counting + audit) but are no longer terminal — the model can always self-correct by changing the target. `git_policy` and `legacy` remain the hard stop that a model cannot self-correct from. `/pipeline-auto`'s `unattended` (default true) pins `blockedWriteBreaker: "notify"` because nobody is present to adjudicate the menu.
-
-#### 两类失败的对照
-
-| Category | Counter | Cap | At the cap | Recovery |
-| --- | --- | --- | --- | --- |
-| Format failures | `verifyAttempts` | `maxVerifyAttempts` (default 3) | `verify_attempt_overflow` freeze | Decision menu |
-| Write-domain violations (`dynamic_write_scope` / `read_only_path`) | per-bucket `meta.violations` | `DEFAULT_MAX_VIOLATIONS` (3) | `protect_breaker_notify` audit + hint (**no freeze** by default) | Change the target; `blockedWriteBreaker: "freeze"` opts back in |
-| Git/legacy violations (`git_policy` / `legacy`) | per-bucket `meta.violations` | `DEFAULT_MAX_VIOLATIONS` (3) | `violation_overflow` freeze | Decision menu |
-| Bash destructive | `bash_destructive` bucket | `DEFAULT_BASH_DESTRUCTIVE_PROMPT_MAX` | nothing (advisory-only, never freezes) | — |
-
-The counters are independent — format failures do not increment violations, and behavioral violations do not increment verifyAttempts.
-
-**234 风险登记（R1/R2/R4）**：
-
-- **R1 —— `allowOutsideRoot` 非空后 `/tmp` 静默失效**：处置为三件套 —— ① 启动期审计 `scratch_roots_replaced`（配置替换默认根时写一次，60s 进程内节流）+ 同时发一条一次性通知；② 三条 whitelist-miss FORBIDDEN 文案统一携带 `allowed outside roots: <roots>` 摘要（配置非法时回显错误原因而非空列表）。**排障口径**：`/tmp` 写被拒时**先看 `scratch_roots_replaced`**（确认配置已替换默认根）**再看 `scratch_root_config_invalid`**（确认配置值本身是否非法）。
-- **R2 —— 非引号兼容层吞并**：`section:A，B，说明` 整段进标题，**不静默通过** —— 多出的 key 必然触发 `declared_but_unchanged` 噪声；提示词以引号形式为主推（§18.2 R3）。
-- **R4 —— `deferred_to_owner` 期间闸门不落审计**：已由 `completion_gate_deferred`（234 新增事件，见 §7.5）补齐；**排障口径** = `completion_gate_deferred`（child 已转交）+ 4 个既有 `evaluateCompletionGate` 调用点（stage-advancer / flow-state / verify-advance / pipeline-handoff）；owner 侧过期 marker 的丢弃证据为 `auto_stop_pending_obsolete`。
-
-**提交契约与 git 策略**
-
-**提交契约判定**：部署的 `{stage}_spec/verify.md`（`.pi/references/…`）里存在 `requiredGit` 规则的阶段即"提交契约阶段"（develop / fix 默认模板已内置，Q8-A：不限于 `cleanWorkingTree`，只有 `branch` 也算）。插件为此在**内存中**为该阶段写入 `stages[stage].protect.gitModify: "allow"`（加载期注入，不改项目文件），每次提升写一条 `git_policy_contract_elevated` 审计（stage / verifySpec / from / to / globalValue / matrixDefault，同 config 同 stage 只写一次）。
-
-**语义变化（发布说明）**：全局 `protect.gitModify: block`（或 auto job 的 `writePolicy.gitModify`）**不再约束提交契约阶段**——被要求"必须提交"的阶段必须真正具备提交能力；plan / review / clarify 等非契约阶段完全不受影响（仍为 block）。job 覆盖生效时被拦截的 git 写命令会明确提示 "Policy comes from the active auto job (writePolicy.gitModify)"。
-
-**显式关闭**：`verify.requireCommitContract: false`（顶层全局或 `stages.<stage>.verify` 级，阶段级优先；非 boolean 会 warn 并丢弃）。契约阶段被显式关闭后，插件在下一次 prompt 注入时冻结流水线（blockedReason 精确 token `commit_contract_capability_disabled`、`pipeline_blocked` 审计、决策菜单弹出），提示解除方式：移除该开关，或从 verify 规格中删掉 `requiredGit`。
-
-**审计事件**：`git_policy_contract_elevated` / `commit_contract_capability_disabled` / `git_write_allowed`（放行的 git 写命令）/ `git_remote_write`（放行的 push/fetch/pull，R3 处置 = 接受 + 可审计）/ `git_write_unobserved`（HEAD 变化但无放行记录，仅告警）。
-
-**R1/R2 提交不变量（Q9-A）**：提交契约阶段的**每次 visit 首次 git 写**时采样基线（branch / HEAD / stash 数量），verify 时断言：
-- `branch_drift`：阶段中途切分支 ⇒ verify 失败，纠偏文案"切回 `<branch>` 并重新提交"；
-- `stash_hidden`：阶段中途 stash 导致树被"藏干净" ⇒ verify 失败，纠偏文案"`git stash pop` 后提交恢复"。
-开关 `verify.requireGitInvariants`（阶段级 > 全局级 > 契约默认开）。采样 fail-open：命令失败/无 exec 不产生基线也不误判。manual 模式与 auto 同一契约判定，R1/R2 同样生效。
+**没有 `/pipeline-start`，插件等同不存在**：不注入提示词、不做写保护、不推进阶段，命令只回「无活跃管道」。这是设计行为，不是故障。
 
 ### 5.2 审计事件速查
 
+审计日志在 `{auditDir}/{pipelineId}/log/YYYYMMDD_audit.log`（无归属事件落 `{auditDir}/system/log/`）。下面按场景列事件名 + 一句话含义：**先按事件名定位问题，再回 5.1 找处置**。
 
-
-所有管线推进/查询事件通过 `writeStageAudit` 统一写入审计日志（`.pi/audit/{pipelineId}/log/YYYYMMDD_audit.log`）。
-
-| 事件                                   | 触发时机                                                        | 关键字段                                                           |
-| -------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `stage_advance`                        | 成功推进到下一阶段                                              | pipelineId, stage, sequence, fromStage, toStage, override          |
-| `stage_advance_failed`                 | 推进失败（非法 nextStage/同 stage/verify 失败）                 | fromStage, reason                                                  |
-| `pipeline_completed`                   | 进入 completed 终态                                             | finalStage, loopCycleCount, stageVisitOrder                        |
-| `pipeline_start`                       | /pipeline-start 成功                                            | file, previousStage, command, mode (fresh/resume/spec), startStage |
-| `pipeline_start_launch`                | clarify 子 agent 自动注入成功                                   | agentName, requirementDoc, pipelineId                              |
-| `pipeline_start_launch_skipped`        | 无 pi SDK，降级 notify 提示                                     | agentName, reason                                                  |
-| `pipeline_state`                       | 每次 pipeline_state 查询                                        | snapshot (完整状态 JSON；其中 `spawnQueue` 视图：`stage`、`agentName`、`attempts`、`requestedAt` 与 `stalledAt`/`dispatchAuthorizedAt`/`dispatchConsumedAt` 生命周期时刻，ISO 字符串、未发生为 `null`；`dispatchAuthorizedAt` 与 `stalledAt` **同刻**落盘，仅为 Q23-A「授权时刻」的语义命名，非独立测量值) |
-| `loop_check`                           | 每次 loop_check 调用                                            | action (advance/retry/halt), loopCount, summary                    |
-| `review_auto_route_fix`                | review 声明 `reviewConclusion: "fail"` 自动路由至 fix           | stage, toStage, confirmRejections, reason                          |
-| `review_declaration_missing`           | review settle 未声明 reviewConclusion，退回 verify + confirm 门 | stage, reason                                                      |
-| `review_conclusion_ignored`            | 非 review 阶段传入 reviewConclusion 参数，被忽略                | stage, reviewConclusion                                            |
-| `review_auto_route_overflow_terminate` | review fail 声明连续超限触发终止                                | stage, confirmRejections                                           |
-| `confirm_rejected`                     | confirm 门人工拒绝（plan/review）                               | stage, toStage, confirmRejections                                  |
-| `confirm_approved`                     | confirm 门人工批准                                              | stage, toStage                                                     |
-| `confirm_pending`                      | confirm 门无 UI 可用（无 `ui.select`）而等待交互                | stage, reason                                                      |
-| `confirm_gate_dismissed`               | confirm 门被真实用户 Esc 取消（elapsedMs ≥ 1500）               | stage, mode, action, elapsedMs, reaskCount, source                 |
-| `confirm_gate_dismiss_interrupted`     | confirm 门 <1500ms 被连带取消（collateral suspect）             | stage, mode, action, elapsedMs, reaskCount, source                 |
-| `confirm_defer_to_stage_advance`       | pipeline_verify 对 confirm 非 auto 阶段返回 pending             | stage, confirmMode                                                 |
-
-**通用字段**：所有 `writeStageAudit` 事件自动携带 `pipelineId`、`stage`、`sequence`（沿 nextStage 链到 completed）、`loopCount`、`maxLoops`。
-
-**Phase 0-4 / 179 新增审计事件**（G2~G9 修复引入）：
-
-| 事件                                    | 触发时机                                                                                                  | 关键字段                                              |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `agent_settled_bare_turn_matched`       | settle gate 以「裸文本（无 @ 前缀）+ 绑定需求文档路径」判定为 pipeline turn                               | stage, messagePreview                                 |
-| `subagents_mention_model_detected`      | session_start / pipeline-init 只读探测到 `.pi/subagents.json` `agentMentions:"model"`                     | projectRoot                                           |
-| `stage_spawn_deferred`                  | 同名 agent 在另一 stage 仍 live，新 spawn 挂起等待其 settle                                               | stage, agentName, oldChildId, evidenceStage           |
-| `pending_spawn_wait_timeout`            | 挂起等待超过 `spawnWaitTimeoutMs`，转人工（不消耗重试次数）                                               | stage, agentName, waitedMs, oldChildId, evidenceStage |
-| `chain_terminal_wake`                   | 自动推进链到达终态（completed / 无下一 stage），向 owner 注入链摘要                                       | fromStage, terminalStage, stageVisitOrder             |
-| `chain_terminal_wake_skipped`           | 链未真正终止（有未消费 pendingSpawns / pi 不可用）而跳过唤醒                                              | fromStage, reason                                     |
-| `chain_terminal_wake_failed`            | 链尾唤醒 `sendUserMessage` 抛错（warn 级别）                                                              | fromStage, error                                      |
-| `confirm_gate_deferred`                 | 确认弹窗因存在顶层子代理 live 而后置                                                                      | stage, reason                                         |
-| `confirm_gate_defer_timeout`            | 后置等待超过 `spawnWaitTimeoutMs`，照常弹窗 + hint                                                        | stage, waitedMs                                       |
-| `confirm_gate_defer_repeat`             | 同一后置窗口内再次 defer（节流审计，不 notify）                                                           | stage, waitedMs, source                               |
-| `confirm_gate_suppressed_child` | child/subagent 会话触达真实确认门：抑制 child 弹窗，记为待处理并由 owner 代表确认门（`owner 承接`）；child 自身不弹窗、不记账 | pipelineId, stage, source, sessionFile, deferredAt |
-| `confirm_gate_owner_reprompt`           | owner 非 pipeline 轮重呈现 child 抑制的确认门（177/180 账务）                                              | pipelineId, stage, action, toStage, reask, deferred, source |
-| `confirm_gate_owner_reprompt_skipped`   | 重呈现被拒：`child` / `not_bound` / `predicate_mismatch` / `reask_exhausted`                               | pipelineId, stage, reason                             |
-| `confirm_gate_owner_reprompt_error`     | 重呈现抛错（fail-open，warn）                                                                             | pipelineId, stage, error                              |
-| `confirm_gate_escalation_armed`         | child 抑制后一次性 arm 唤醒凭证并广播 `confirm_gate_pending`                                               | pipelineId, stage, visitOrder                         |
-| `owner_wake_escalation`                 | **218 语义变更**：升级唤醒**直投成功**（owner-delivery 注册表解析 owner 句柄，`deliverOwnerWakeOnce` 去重后投递；不再是「广播被收到」）。去重粒度 = owner turn（`pipelineId:stage:ownerTurnSeq`），同 turn 重复唤醒记 `owner_wake_deduped`。确认门 211 通道保持 `sendFollowUp` 不变 | pipelineId, stage, reason, at                         |
-| `owner_wake_escalation_skipped`         | 升级事件被拒（`child_session`/`no_meta`/`predicate_mismatch`/`delivery_failed`）                           | reason, pipelineId, stage                             |
-| `owner_wake_escalation_failed`          | 唤醒 `sendUserMessage` 投递失败（warn，伴随一次 `ui.notify` 指引 `/pipeline-resume`）                       | pipelineId, stage, error                              |
-| `out_of_stage_spawn_allowed_review_fix` | review→fix 合法人工推进放行（3e 唯一例外路径）                                                            | stage, tool, subagentType, targetStage                |
-| `out_of_stage_spawn_blocked`            | 当前 stage 直接 spawn 其他 stage 执行体，被拦截并给路由提示                                               | stage, tool, subagentType, targetStage                |
-| `pipeline_resume_deferred`              | `/pipeline-resume` 因同名 agent 在另一 stage 仍 live 而挂起（等待旧子 settle 后自动出队）                 | stage, requirementDoc, reason                         |
-| `pipeline_handoff_deferred`             | handoff 工具因同名 agent 在另一 stage 仍 live 而挂起（等待旧子 settle 后自动出队）                        | stage, reason                                         |
-| `duplicate_spawn_suspect`               | 带外 spawn（`spawnTrigger=manual_or_external`）且当前 stage 已有 probe-live 的 spawn 记录（仅提示不阻断） | stage, existingAgentId, joiningSessionFile            |
-
-**Phase 0-6 / 182 新增审计事件**（5 项缺陷修复引入）：
-
-| 事件                                               | 触发时机                                                                                 | 关键字段                             |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------ |
-| `advance_deferred_stage_agent_live`                | owner settle 触发 auto-advance 前检测到 stage executor 仍 live（事件台账证据，218 起 basis 仅 probe_live/reserved） | stage, expectedAgent, basis, agentId |
-| `stage_advance_failed.reason=fix_terminal_blocked` | fix 阶段尝试直接推进至 completed/awaiting_human，被硬守卫拦截                            | fromStage, target                    |
-| `spawn_suppressed.basis=probe_live`                 | 模型 spawn 调用被抑制，因事件台账中同名 agent 探活为 live（218：name-probe 已下线，同 stage 证据只来自台账）  | stage, agentId, evidenceStage        |
-| `on_stage_changed_error`                           | choose_stage 善后回调（dispatch 执行体）抛错（fail-open，不影响 choose_stage 结果）      | stage, error                         |
-| `pipeline_resume_dispatch_skipped`                 | dispatchAfterResume 因台账探活命中而跳过 spawn（避免同名双开；218 reason=ledger_live）    | stage, agentId, reason               |
-
-**Phase 0-2 / 183 新增审计事件**（`<available_skills>` 重复块去重引入）：
-
-| 事件                          | 触发时机                                                         | 关键字段                                                                 |
-| ----------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `prompt_skills_dedup`         | 拦截时刻检测到一致重复 `<available_skills>` 块并完成切除（info） | stage, pipelineId, removed_pairs, removed_bytes, hash_before, hash_after |
-| `prompt_skills_dedup_skipped` | 内容不一致或结构异常时的 fail-open 跳过记录（warn）              | stage, pipelineId, reason (mismatch/malformed)                           |
-
-**218 新增审计事件**（事故 20261028 修复；spawn 台账 / 写审批 / 升级投递 / 解冻派发）：
-
-*台账三源（Phase 0）*：
-
-| 事件                                 | 触发时机                                                                                       | 关键字段                                           |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `spawn_ledger_event_written`         | `subagents:started` 事件为台账补写/刷新同 stage 条目（`source="event"` 为唯一 live 证据源）     | stage, agentId, agentName, source, kind, refreshed |
-| `spawn_ledger_cleared`               | 终端生命周期事件清账（settle/error/aborted/stopped），live 证据不越过执行器存活期                | stage, agentId                                     |
-| `spawn_ledger_reconciled`            | owner hook 桥的 TTL/重启对账扫描（probe live→keep，settled→clear，unknown→TTL）                 | kept, cleared, total                               |
-| `spawn_type_fallback_detected`       | started 事件的 agentName 与台账记录不一致（仅观察，不迁移条目）                                  | stage, agentId, agentName, ledgerAgentName, kind   |
-| `spawn_queued_blocked`               | 模型 spawn 被 3f 接管门禁挂起（同名执行器仍 live，入队 `pendingSpawns`）                         | stage, tool, subagentType, requestedAt             |
-| `spawn_queue_authorization_consumed` | 解冻/出队获得单次派发授权后消费队列条目（授权位一次性，消费即清）                                | stage, subagentType, stalledAt                     |
-| `pending_spawn_authorized_consumed`  | 插件消费路径发现该条目已被授权手动派发（Q23-A 防双开）：清账且不重复派发孪生 executor             | stage, agentName, stalledAt, consumedAt            |
-| `pending_spawn_wake_delivered`       | 入队即唤醒 owner（owner-turn 去重后的直投成功）                                                  | stage, delivered, via, deduped                     |
-| `pending_spawn_wake_unavailable`     | 入队唤醒不可用（hook 未注册/owner 不可解析）——fail-open 不阻断入队                               | stage, delivered, via, deduped                     |
-| `owner_wake_deduped`                 | 同一 owner turn（`pipelineId:stage:ownerTurnSeq`）内重复唤醒被去重，零二次投递                    | stage, reason                                      |
-
-*越界写三态与写审批（Phase 2）*：
-
-| 事件                             | 触发时机                                                                          | 关键字段                           |
-| -------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------- |
-| `whitelist_miss_allowed`         | `whitelistMiss="allow"` 或菜单 Allow 放行的越界写（每 stage+类别 60s 节流）              | stage, pathClass, targets          |
-| `whitelist_miss_no_ui_fallback`  | 无可用菜单时，需人工决策的批次（`ask` 越界写 / `allow` 含 protected 混合）退化为可见 deny（warn） | stage, targets, classes            |
-| `whitelist_miss_denial_overflow` | 同阶段连续 Deny 达上限 → 升级冻结（`violation_overflow` 菜单）                     | stage, classes                     |
-| `write_approval_queued`          | 越界写进入 owner 审批队列（child 会话或 settle 前排队；批量目标 `… +N` 折叠）        | stage, fingerprint, count, targets |
-| `write_approval_approved`        | owner 菜单批准（会话级授权写入 `sessionAllowedWritePaths`）                             | stage, count, targets              |
-| `write_approval_denied`          | owner 菜单**明确 Deny**（仅 `"Deny (block)"`；计入连续 Deny 熔断）                | stage, count, targets, fingerprints, classes |
-| `write_approval_dismissed`       | 审批菜单被取消（Esc / 流式自动 dismiss / select 抛错 / 未知选项）：条目**保留队列**、不计数、不冻结（warn；select 抛错为 error） | stage, count, targets, fingerprints, reason, error? |
-| `pipeline_write_ask`             | 越界写一次性合并菜单（出根 file-arg 的审计由 `pipeline_command_ask` 改记本事件）     | stage, action, count, categories, paths |
-| `pipeline_write_ask_denied`      | 菜单选择 Deny（含默认项）                                                           | stage, count, paths                |
-| `pipeline_write_ask_select_error` | owner 直弹合并菜单的 `ui.select` 抛错（error 级；按 noUi→dismissed 处理：block、不计数、不冻结） | stage, count, error               |
-| `owner_approval_consume_error`   | settle 消费审批抛错（warn，fail-open 不吞冻结菜单）                                 | stage, error                       |
-
-*冻结升级与解冻派发（Phase 3）*：
-
-| 事件                                    | 触发时机                                                                                     | 关键字段              |
-| --------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------- |
-| `menu_escalation_selfheal`              | owner hook 桥自愈：`menuEscalationPending` 持续为真 + blocked → 每个 owner turn 重投一次（`agent_settled` 除外） | stage, delivered, reason |
-| `decision_menu_deferred_for_approval`   | 冻结 settle 中 pending 审批优先占用交互槽（approved/denied 才消费；no_ui/dismissed/none 落回决策菜单）    | stage, kind, outcome  |
-| `frozen_read_allowed`                   | `blocked`（未 aborted）期间 read/grep/glob/list 只读探针放行（每 pipeline+工具 60s 节流）       | stage, tool, flowState |
-| `resume_dispatch_invoked`               | flow-state resume 分支派发 stage executor（三入口唯一派发点；owner 角色）                       | stage, source         |
-| `resume_dispatch_skipped_live`          | 派发被同 stage live 证据抑制（菜单 resume 探活 / 命令层 skip-rollback-restart 兜底）             | stage, basis?         |
-| `resume_dispatch_unavailable`           | 组合根未接线时 resume 成功但无派发通道（warn + 一次可见提示）                                    | stage, source, error? |
-
-**pendingSpawns 条目新增字段**（⑥）：`stalledAt`（3f 挂起时刻）、`dispatchAuthorizedAt`（解冻授权时刻，与 `stalledAt` **同刻**写入——仅为 Q23-A「持久化授权时刻」的语义命名，非独立测量值）、`dispatchConsumedAt`（授权派发消费时刻）；旧条目缺省即「未 stall / 未授权 / 未消费」，行为不变。
-
-**218 行为变更说明**（供复盘对照）：
-
-1. `protect.whitelistMiss` 默认 `ask`：「只读阶段越界写」从硬阻断变为人工决策；需要旧行为请配置 `"deny"`（`deny` 模式的 violation 桶归属与 218 之前完全一致，均为 `read_only_path`）。
-2. 出根 `file-arg`（bash rm/mv/cp 等目标在项目根外）的审计由 `pipeline_command_ask` 改为 `pipeline_write_ask` / `whitelist_miss_*` 家族。
-3. 写审批菜单 Allow 后**不会**自动恢复执行器：需要再跑 `/pipeline-resume`（解冻派发已统一至 flow-state 单一入口）。
-4. `owner_wake_escalation` 语义由「广播被收到」变为「**直投成功**」；去重粒度 = owner turn（`ownerTurnSeq`），同 turn 重复唤醒记 `owner_wake_deduped`。
-5. `pendingSpawns` 条目新增 `stalledAt` / `dispatchAuthorizedAt` / `dispatchConsumedAt` 三个生命周期字段（见上）。
-6. `pipeline-resume` 三处命令级派发（策略解冻 / 菜单 decided-resume / `--force-resume`）已全部移除，派发收敛到 `executeDecision("resume")` 的 flow-state 分支（见 `resume_dispatch_*`）。
-
-**存量项目迁移提示**：`/pipeline-init` 不覆盖已有 `stage_executor_*` Scheduling 段。存量 `.pi/prompts/` 中的阶段提示词需**手动**把「## Stage Executor Scheduling」段落替换为「插件拥有派发」措辞（参考模板 `src/template/references/pipeline-stage-prompt.yml`），否则模型仍会尝试自行 @mention 派发。
-
-**234 新增审计事件**（项目外临时目录 / 章节声明语法 / 完成闸假阴性引入）：
-
-| 事件                            | 触发时机                                                                                                                                                    | 关键字段                                        |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
-| `scratch_write_allowed`         | 白名单模式阶段（只读阶段 + auto 作业）的 write/edit 命中允许外根**严格子路径**并被放行（每 stage 60s 节流）                                                    | pipelineId, stage, path, root                     |
-| `scratch_destructive_allowed`   | 白名单模式阶段 bash `rm`/`mv` 的目标命中允许外根严格子路径并被放行（每 stage 60s 节流；`chmod`/`chown`/根本身/glob 恒不写此事件）                              | pipelineId, stage, path, root                     |
-| `scratch_roots_replaced`        | `protect.allowOutsideRoot` 非空（**替换**了 OS 临时默认根）时的**启动期一次性**审计 + 同时发一条一次性通知（60s 进程内节流）；`source:"default"` 时**不写不提示** | roots, droppedDefaults (os.tmpdir,/tmp,/private/tmp), source=config |
-| `scratch_root_config_invalid`   | LIVE 配置解析出的允许根非法（非绝对 / 含 glob 元字符 / 无法 canonicalize），运行期安全解析失败（warn；节流一次性，不 crash 工具调用）                          | reason, source=config                             |
-| `design_review_update_feedback` | UPDATE 收据格式缺陷触发域纠正反馈渲染（verify-advance 注入；与 `report/plan_doc/git_delivery_feedback` 同族）                                                  | pipelineId, stage, method, receiptDoc, defectCount, defects(截断 500) |
-| `completion_gate_deferred`      | child 子会话判 `completion_gate_unsatisfied` 时不写 hard-stop marker，只转交评估权（8b-B；owner 在其 settle 重跑闸门）                                        | pipelineId, stage, reason, result=deferred_to_owner |
-| `auto_stop_pending_obsolete`    | owner 消费过期 marker：管线已 `completed`（result=completed）或同 reason 闸门复评通过（result=gate_satisfied）——否定结论被证据落地追认过期的显式丢弃（8a-A） | pipelineId, reason, result                        |
-
-
-**Agent 速查表**：
-
-| Agent                       | 阶段         | 文件名                                    | 职责                     |
-| --------------------------- | ------------ | ----------------------------------------- | ------------------------ |
-| `feat-design-plan-agent`    | clarify/plan | `.pi/agents/feat-design-plan-agent.md`    | 方案设计与规划           |
-| `develop-agent`             | develop      | `.pi/agents/develop-agent.md`             | 功能开发                 |
-| `code-review-agent`         | review       | `.pi/agents/code-review-agent.md`         | 代码审查                 |
-| `code-review-withfix-agent` | fix          | `.pi/agents/code-review-withfix-agent.md` | 修复 Blocker/High/Medium |
-
-**会话生命周期事件**
-
-| 事件    | 行为                                  |
-| ------- | ------------------------------------- |
-| startup | 仅 running 僵尸 → stale_startup abort |
-| reload  | frozen → 重放菜单                     |
-| quit    | aborted + user_quit → dormant         |
-| fork    | 新流（不继承父流）                    |
-| resume  | 恢复模型 + frozen notify              |
-| new     | dormant（不建流）                     |
-
-**子会话 JOIN 的证据标记**（`session_join_parent` 审计）：
-
-| 证据 | 审计取值 | 含义 |
-| --- | --- | --- |
-| 运行时父子关系 | `via=parent_session` | 强证据：由会话注册表给出，手写消息无法伪造；命中即停 |
-| 首条消息的流水线标记 | `via=first_message` | 弱证据：格式合法且父流水线元数据可读才采纳；能挡住无标记的误触发，但不能识别手写标记 |
-| 无任何证据 | `reason=no_evidence` | 保持 dormant（不代建流水线） |
-
-
-**自动任务事件**
-
-| 事件 | 是否受 `audit.autoDecisions` 控制 |
-|---|---|
-| `pipeline_auto_decision` | **是**（`false` → 不写） |
-| `pipeline_auto_start` / `pipeline_auto_job_overlay` / `pipeline_auto_overlay_replay` / `pipeline_auto_overlay_restore` / `pipeline_auto_overlay_kept` / `pipeline_auto_cleanup` / `pipeline_auto_stop` / `pipeline_auto_chain` / `pipeline_auto_continuity` / `pipeline_auto_meta_seeded` / `pipeline_auto_meta_seed_rejected` / `pipeline_auto_lock` / `whitelist_allow_exempt` | 否（**恒写**，生命周期与安全相关） |
-| `pipeline_auto_start_stage_rejected`（`missing` 取值：`requirement` / `clarify-confirmation` / `plan` / `plan-confirmed` / `commit` / `review-verdict`） | 否 |
-| `pipeline_auto_already_running`（224：running 守卫拒绝启动；固定含 `jobId`/`doc`/`stage`/`mode`，`mode` 为证据分类 `running`/`stalled`） | 否 |
-| `pipeline_auto_start_stage_unexecutable`（224：agent 映射/派发通道缺失、会话 meta 不可读或最终派发结果证实无人执行。`reason` 取 `no_agent`/`no_channel`/`no_meta`：前两者为起跑前失败，**文档失败**；`no_meta` 为 fail-open，文档保持 `running`、仅写 1 条审计，靠 `/pipeline-resume` 恢复。后置失败另附 `outcome`） | 否 |
-
-回环耗尽相关事件（不受 `audit.autoDecisions` 控制，安全/终态语义）：
+**阶段推进与确认门**
 
 | 事件 | 含义 |
-|---|---|
-| `loop_budget_exhausted` | 回环轮次/循环预算耗尽（`loop` / `round` / `maxRounds` / `reason`） |
-| `no_progress_detected` | review/fix 连续 2 轮阻断数未下降且 `openIds` 未收缩 |
-| `no_progress_loop_mismatch` | 台账的 loop 身份与当前阶段不一致（身份优先，不串用计数） |
-| `degraded_pass_written` / `degraded_pass_duplicate` | 降级放行记录写入 / 幂等命中复用既有记录 |
-| `degraded_pass_blocked_by_severity` | 目标 `completed` 但阻断数（Blocker+High）> 0 → 目标降级为 `awaiting_human` |
-| `degraded_release_unbound` | 放行所需的 open 集/身份不可得 → fail-closed 拒绝放行 |
-| `loop_exhausted_await_human` | `advance` 被解析为 await-human，冻结保持 |
-| `loop_budget_reset` | `reset_loop_budget` 抬高上限并解除再入封禁 |
-| `loop_reentry_blocked` | 已耗尽回环被再次派发 → 拒绝并冻结 |
-| `exhaustion_target_loops_back` | 出口目标回指本回环入口 → 拒绝，冻结保持 |
-| `review_pending_fail_released_by_advance` | `advance` 到终态时释放 `reviewPendingFail` |
-| `fix_report_edit_violation` | fix 阶段越界改动 review 报告的受保护内容 |
+| --- | --- |
+| `stage_advance` | 成功推进到下一阶段 |
+| `stage_advance_failed` | 推进失败（非法目标 / 同阶段 / 验证未过）；`reason=fix_terminal_blocked` 表示 fix 试图直跳终态被拦 |
+| `pipeline_start` | `/pipeline-start` 成功（含启动模式与起始阶段） |
+| `pipeline_start_launch` | clarify 执行者自动注入成功 |
+| `pipeline_start_launch_skipped` | 无 pi SDK，降级为提示 |
+| `pipeline_state` / `loop_check` | 状态查询 / 循环检查 |
+| `pipeline_completed` | 进入终态 |
+| `pipeline_blocked` | 进入冻结（含契约能力被关时的原因） |
+| `pipeline_human_cleanup` | 人机流水线完成后的一次性资源清理 |
+| `review_auto_route_fix` | review 声明 fail，自动路由到 fix |
+| `review_declaration_missing` | review 未声明结论，退回验证 + 确认门 |
+| `review_conclusion_ignored` | 非 review 阶段传了结论参数，被忽略 |
+| `review_auto_route_overflow_terminate` | review 连续 fail 超限触发终止 |
+| `review_pending_fail_released_by_advance` | 降级放行到终态时释放挂起的评审失败 |
+| `confirm_rejected` / `confirm_approved` / `confirm_pending` | 确认门拒绝 / 批准 / 无 UI 等待 |
+| `confirm_gate_dismissed` | 确认门被真实用户 Esc 取消（≥1.5 秒） |
+| `confirm_gate_dismiss_interrupted` | 确认门被连带取消（<1.5 秒，多是流式输出打断） |
+| `confirm_defer_to_stage_advance` | 非 auto 阶段由验证工具返回 pending，引导模型显式交卷 |
+| `confirm_smart_skip` | smart 模式判定非复杂，自动推进 |
+| `confirm_gate_deferred` / `confirm_gate_defer_timeout` / `confirm_gate_defer_repeat` | 确认弹窗因顶层子代理存活而后置 / 后置超时照常弹 / 同一窗口内重复后置（节流） |
+| `confirm_gate_suppressed_child` | child/subagent 触达真实确认门：抑制 child 弹窗，记为待处理并由 owner 代表确认门（`owner 承接`） |
+| `confirm_gate_owner_reprompt` | owner 重呈现被 child 抑制的确认门 |
+| `confirm_gate_owner_reprompt_skipped` | 重呈现被拒：`child` / `not_bound` / `predicate_mismatch` / `reask_exhausted` |
+| `confirm_gate_owner_reprompt_error` | 重呈现抛错（fail-open） |
+| `confirm_gate_escalation_armed` | child 抑制后一次性布防唤醒凭证 |
+| `owner_wake_escalation` | 升级唤醒**直投成功**（按 owner 回合去重） |
+| `owner_wake_escalation_skipped` | 升级唤醒被拒：`child_session` / `no_meta` / `predicate_mismatch` / `delivery_failed` |
+| `owner_wake_escalation_failed` | 唤醒投递失败（伴随一次提示） |
+| `owner_wake_deduped` | 同一 owner 回合内重复唤醒被去重 |
+
+**冻结、决策与解冻**
+
+| 事件 | 含义 |
+| --- | --- |
+| `menu_escalation_selfheal` | 决策菜单升级状态卡住时自愈重投 |
+| `decision_menu_deferred_for_approval` | 待批写审批优先占用交互槽 |
+| `frozen_read_allowed` | 冻结期间只读探针放行（节流） |
+| `resume_skipped_no_menu` | 无 UI / 子会话时保持冻结，不静默解冻 |
+| `resume_dispatch_invoked` | 解冻后唯一派发点派发了阶段执行者 |
+| `resume_dispatch_skipped_live` | 派发被「同阶段仍存活」证据抑制 |
+| `resume_dispatch_unavailable` | 解冻成功但无派发通道（提示一次） |
+| `freeze_drain_started` | drain 意图已登记（一次冻结 = 一个意图） |
+| `freeze_drain_completed` | drain 结束（附带结局：通过 / 失败 / 跳过） |
+| `drain_waiting_executor` | drain 等待在制执行者退出（节流） |
+| `drain_stage_verified` | drain 的一次规则验证通过 |
+| `drain_stage_verify_failed` | drain 验证失败，明细走验证失败反馈通道 |
+| `drain_stage_verify_skipped` | drain 因规则配置错误跳过（中性态，不算失败） |
+| `loop_exhausted_advance_downgraded` | 回环耗尽且执行者仍存活，advance 被降级为等人 |
+| `loop_exhausted_await_human` | 耗尽出口解析为等人，冻结保持 |
+| `loop_budget_exhausted` / `loop_budget_reset` / `loop_reentry_blocked` | 预算耗尽 / 抬高上限 / 已耗尽回环被再次派发而拒绝 |
+| `no_progress_detected` / `no_progress_loop_mismatch` | 连续两轮阻断未下降 / 回环身份不匹配（不串用计数） |
+| `degraded_pass_written` / `degraded_pass_duplicate` | 降级放行记录写入 / 幂等复用 |
+| `degraded_pass_blocked_by_severity` | 目标是终态但仍有阻断项，自动降级为等人 |
+| `degraded_release_unbound` | 放行所需的 open 集/身份不可得，fail-closed 拒绝 |
+| `exhaustion_target_loops_back` | 出口目标回指本回环入口，拒绝 |
+
+**写保护与写审批**
+
+| 事件 | 含义 |
+| --- | --- |
+| `pipeline_protect_ask` | 受保护写入/危险命令的三选一决策 |
+| `pipeline_violation` | 一次违规入桶（含桶名、计数、上限） |
+| `protect_breaker_notify` | 写域桶满额后的节流提示（默认不冻结） |
+| `violation_overflow` | 桶满触发冻结（git 策略 / 历史条目） |
+| `whitelist_miss_allowed` | 越界写被放行（节流） |
+| `whitelist_miss_no_ui_fallback` | 无菜单时退化为可见拒绝（fail-closed） |
+| `whitelist_miss_denial_overflow` | 同阶段连续拒绝超限 → 升级冻结 |
+| `whitelist_allow_exempt` | 命中 `protect.whitelistAllow` 豁免（节流） |
+| `write_approval_queued` / `write_approval_approved` / `write_approval_denied` / `write_approval_dismissed` | 越界写进入审批队列 / 批准 / 明确拒绝 / 取消（保留队列、不计数） |
+| `pipeline_write_ask` / `pipeline_write_ask_denied` / `pipeline_write_ask_select_error` | 越界写合并菜单 / 选择拒绝 / 菜单抛错 |
+| `owner_approval_consume_error` | 消费审批抛错（fail-open） |
+| `readonly_exempt_applied` | 交付记录等豁免路径跳过了只读拦截 |
+| `scratch_write_allowed` / `scratch_destructive_allowed` | 命中允许外根严格子路径的写 / 删被放行（节流） |
+| `scratch_roots_replaced` | `allowOutsideRoot` 非空替换了默认临时根（启动一次性） |
+| `scratch_root_config_invalid` | 允许根配置非法（运行期节流告警） |
+| `git_policy_contract_elevated` | 提交契约阶段被提升 git 写能力（每配置一次） |
+| `commit_contract_capability_disabled` | 契约阶段被显式关闭 → 冻结并要求处置 |
+| `git_write_allowed` / `git_remote_write` / `git_write_unobserved` | 放行的 git 写 / 放行的远端写 / 观测到 HEAD 变化但无放行记录（仅告警） |
+| `fix_report_edit_violation` | fix 阶段越界改动评审报告的受保护内容 |
+
+**verify 与交付摘要**
+
+| 事件 | 含义 |
+| --- | --- |
+| `verify_fail_wake` | 验证失败唤醒模型（附失败明细） |
+| `verify_attempt_overflow` | 验证失败次数达上限 → 冻结 |
+| `verify_completion_marker_pending` | 完成标记未落盘，跳过验证且不计数 |
+| `verify_config_skip` | 规则静态诊断失败 → 跳过验证（视为通过） |
+| `verify_frontmatter_parse_error` | 规则解析失败（如节点无任何 path 来源） |
+| `verify_md_repair` | init 自动修复了损坏的 frontmatter 分隔符 |
+| `summary_auto_validated` | 托管下由插件代做的交付摘要校验 |
+| `completion_gate_blocked` | 完成闸拒绝（原因：评审未通过 / 设计评审未闭环 / 待修债 / 提交未证实 / 摘要无效） |
+| `completion_gate_deferred` | child 把完成闸评估权转交 owner |
+| `auto_stop_pending_consumed` / `auto_stop_pending_obsolete` | owner 消费了转交的硬停 / 过期硬停被证据追认作废 |
+| `auto_ask_reprompt` / `auto_ask_reprompt_exhausted` | 有界重提示 / 重提示预算耗尽 → 硬停 |
+| `design_review_update_feedback` | 修订回执格式缺陷触发纠正反馈 |
+| `design_review_entry_pending_stale` | 子会话延迟建立的入口标记失效被清理 |
+| `design_review_disabled_by_job` | 任务配置关闭了 design-review 支线 |
+| `design_review_manual_fail` | 人工轨道 FAIL 声明在托管下按停并上报处理 |
+| `design_review_operation_liveness_escape` | 修订操作超过等待界后降级（同一操作只报一次） |
+
+**自动任务**
+
+| 事件 | 含义 |
+| --- | --- |
+| `pipeline_auto_decision` | 每个自动决策一条（唯一受 `audit.autoDecisions` 控制的事件） |
+| `pipeline_auto_start` / `pipeline_auto_cleanup` / `pipeline_auto_stop` / `pipeline_auto_chain` / `pipeline_auto_continuity` | 启动 / 文档收尾 / 任务收尾 / 链式续跑 / 任务连续性判定 |
+| `pipeline_auto_job_overlay` / `pipeline_auto_overlay_replay` / `pipeline_auto_overlay_restore` / `pipeline_auto_overlay_kept` | overlay 应用 / 重放 / 回滚 / 保留 |
+| `pipeline_auto_meta_seeded` / `pipeline_auto_meta_seed_rejected` | 崩溃后身份认领 / 认领被拒 |
+| `pipeline_auto_lock` | 锁接管与令牌校验 |
+| `pipeline_auto_start_stage_rejected` | 起点文档不满足前置证据（缺需求 / 缺确认 / 缺计划等） |
+| `pipeline_auto_start_stage_unexecutable` | 起点无法执行（无 agent 映射 / 无通道 / 会话状态不可读） |
+| `pipeline_auto_already_running` | 运行中守卫拒绝重复启动 |
+
+**会话、子代理与提示词**
+
+| 事件 | 含义 |
+| --- | --- |
+| `session_join_parent` | 子会话加入父流水线：`via=parent_session`（强证据）/ `via=first_message`（弱证据）/ `reason=no_evidence`（保持 dormant） |
+| `agent_settled_skipped_frozen` | 冻结期间 settle 被短路（附冻结原因） |
+| `agent_settled_bare_turn_matched` | 裸文本 + 绑定需求文档路径被判定为流水线回合 |
+| `agent_settled_non_pipeline_turn` | 本轮不算流水线回合（不验证、不推进） |
+| `stage_spawn_deferred` / `pending_spawn_wait_timeout` | 同名执行者仍存活 → 挂起等待 / 等待超时转人工 |
+| `spawn_queued_blocked` / `spawn_queue_authorization_consumed` / `pending_spawn_authorized_consumed` | 派发入队 / 授权消费 / 已授权条目不重复派发 |
+| `pending_spawn_wake_delivered` / `pending_spawn_wake_unavailable` | 入队即唤醒 owner（去重后直投）/ 唤醒不可用（fail-open） |
+| `spawn_ledger_event_written` / `spawn_ledger_cleared` / `spawn_ledger_reconciled` / `spawn_type_fallback_detected` | 存活台账写入 / 清账 / 对账 / 类型回退观察 |
+| `spawn_suppressed.basis=probe_live` | 重复派发被抑制（依据：台账探活） |
+| `advance_deferred_stage_agent_live` | 自动推进前发现执行者仍存活，暂缓 |
+| `out_of_stage_spawn_allowed_review_fix` / `out_of_stage_spawn_blocked` | review→fix 合法越阶段派发放行 / 其它越阶段派发被拦 |
+| `duplicate_spawn_suspect` | 带外派发且已有同阶段存活记录（仅提示） |
+| `chain_terminal_wake` / `chain_terminal_wake_skipped` / `chain_terminal_wake_failed` | 链到尾注入摘要 / 跳过 / 投递失败 |
+| `pipeline_resume_deferred` / `pipeline_handoff_deferred` / `pipeline_resume_dispatch_skipped` | 同名执行者仍存活导致挂起 / 交接挂起 / 派发被存活证据抑制 |
+| `on_stage_changed_error` | 选阶段后的善后派发抛错（fail-open） |
+| `prompt_snapshot` / `prompt_snapshot_base` / `prompt_snapshot_plugin` | 提示词快照（完整 / 基础 / 插件段） |
+| `prompt_skills_dedup` / `prompt_skills_dedup_skipped` | 重复 skills 块切除 / fail-open 跳过 |
+| `subagents_mention_model_detected` | 探测到 `agentMentions: "model"` 并提示改 `"direct"` |
+| `clarify_startup_advanced` / `clarify_startup_advance_pending` | 托管启动时当场推进 clarify / 推进推迟 |
+| `clarify_round_refund` / `clarify_dispatch_failed` / `clarify_dispatch_deferred` | clarify 预留回滚 / 派发失败 / 因孪生在飞推迟 |
+| `pipeline_archive_scan` / `pipeline_archive_executed` / `pipeline_archive_error` / `pipeline_archive_no_ui` | 归档扫描 / 执行 / 失败 / 无交互中止 |
 
 ### 5.3 恢复命令速查
 
-**`/pipeline-resume` 使用边界**
-
-- 仅解冻 blocked/awaiting_human
-- 不唤醒 dormant（completed/aborted/无 meta）
-- completed 唤醒需 `/pipeline-start`（D2）
-
-
 | 你的处境 | 该做什么 |
 | --- | --- |
-| 冻结在某个阶段，想继续 | `/pipeline-resume` 选 Resume |
-| 想换阶段继续 | `/pipeline-resume` → Choose stage… |
+| 冻结了，想继续当前阶段 | `/pipeline-resume` → Resume |
+| 想换阶段继续 | `/pipeline-resume` → Choose stage…（默认选项按推断链给出） |
 | 冻结在 fix，想进终态 | 先过 review（fix 不允许直跳终态） |
+| 预算耗尽但想再给一次机会 | 菜单 `Reset loop budget (raises the cap)` 或 `Degraded pass (advance)` |
 | 流水线已 completed，想再跑一轮 | `/pipeline-start <doc>` |
-| 会话被杀掉后重开 | 直接 `/pipeline-resume`（或 auto 任务 `/pipeline-auto --next`） |
+| 会话被杀掉后重开 | `/pipeline-resume`（托管任务用 `/pipeline-auto --next`） |
 | clarify 卡住，需要补一次确认 | `@<clarify agent> <doc_path> full-und?` |
+| 托管任务疑似卡住 | 先看 sidecar（`.pi/auto_pipeline/{jobId}/state.json`）与审计，再 `/pipeline-resume` |
+| 想彻底退出当前流水线 | `/pipeline-quit` |
+
+**`/pipeline-resume` 的边界**：只解冻 `blocked` / `awaiting_human`；不唤醒 dormant（`completed` / `aborted` / 无流水线状态）；`completed` 要重开用 `/pipeline-start`。
 
 ---
 
 ## 附录 A. 升级与迁移
 
-升级到本版本时，按下面顺序处理；每一步都只涉及已初始化项目里的资产。
+升级到本版本时按下表逐项处理；每项只涉及已初始化项目里的资产。
 
 **提示词 yml 迁移**
 
-已初始化项目升级到新版本后：
-
-1. 重跑 `/pipeline-init 0` 复制新文件 `pipeline-stage-prompt.yml`
-2. 旧文件 `prompt-injector.yml` 不再被读取，插件自动回退到内置默认提示词
-3. 如用户自定义过旧 yml 内容，需手动将自定义内容迁移到新文件 `pipeline-stage-prompt.yml`
-4. 新文件包含 25 个 key（5 stage + 5 stage_executor_{stage} + 3 stage_deliverable_{stage} + 5 verify_{stage} + 5 verify_extract_{stage} + 1 全局 verify_extract + 1 conflict_check_prompt）
+1. 重跑 `/pipeline-init 0` 复制新文件 `pipeline-stage-prompt.yml`；
+2. 旧文件 `prompt-injector.yml` 不再被读取（自动回退内置默认提示词）；
+3. 自定义过旧 yml 的内容需手工迁移到新文件；
+4. 新文件含 34 个 key（6 阶段提示词 + 6 执行者调度 + 2 design-review 专用 + 6 交付项 + 6 验证提示词 + 6 提取提示词 + 1 全局提取 + 1 冲突检测），清单见 3.6.1。
 
 **质量环拓扑迁移（review ⇄ fix）**
 
-新版模板使用 7 阶段形态，质量环路径为 **review ⇄ fix**（review 拒绝→fix，fix 复验后回 review），由 review 确认门收敛到 completed：
-
 ```text
-clarify → plan → develop → review ⇄ fix → review (loop) → completed (confirm approved)
+clarify → plan → design-review → develop → review ⇄ fix → review (loop) → completed
 ```
 
-老项目迁移步骤：
+老项目按顺序改 `pipeline_loop.json`：
 
-1. 确认 `pipeline_loop.json` 的 `review.nextStage` 为 `"completed"`（163 收敛：通过→completed；fail 由 `reviewConclusion` 声明自动路由至 fix）
-2. 更新 `fix.nextStage` 从 `"completed"` 改为 `"review"`（修复后回 review 复验，完成由 review 确认门收敛）
-3. （可选）更新 review `verify.md` 规则：`结论：通过` → `结论：(通过|不通过)`（163 规则放宽，verify 仅校验结论存在）
-4. 重跑 `/pipeline-init 0` 刷新模板文件
-5. 重跑 `/pipeline-init 1` 合并重建 verify.md（旧 bun 命令将被补入正确的项目命令）
-6. （可选）启用 `llmExtract: true` 让 LLM 提取更贴合项目技术栈的 verify 规则
-7. review 模型需按 SKILL 声明协议调用 `stage_advance({ reviewConclusion: "pass" | "fail" })` 声明结论
-
+1. `review.nextStage` 为 `"completed"`（通过即完成；fail 由模型声明的结论自动路由到 fix）；
+2. `fix.nextStage` 从 `"completed"` 改成 `"review"`（修复后回 review 复验，完成由 review 确认门收敛）；
+3. （可选）review 的 `verify.md` 规则从「结论：通过」放宽为「结论：(通过|不通过)」——只校验结论存在；
+4. 重跑 `/pipeline-init 0` 刷新模板文件；
+5. 重跑 `/pipeline-init 1` 合并重建 `verify.md`（旧命令会被补成项目实际命令）；
+6. （可选）开启 `llmExtract: true`，让提取出的规则贴合项目技术栈；
+7. review 模型需按 SKILL 声明协议调用 `stage_advance({ reviewConclusion: "pass" | "fail" })` 声明结论。
 
 **agents / agentPath / SKILL frontmatter 迁移**
 
-**agents 目录平铺迁移**
-
-新版本将 agents 从子目录平铺到 `.pi/agents/*.md`（pi agent 可正确识别 subagent）。
-
-**迁移步骤**（已初始化项目手动执行）：
+`agents` 目录平铺（pi agent 才能正确识别 subagent）：
 
 ```bash
 # 移动 agent 文件到平铺目录
@@ -2055,19 +1944,16 @@ mv .pi/agents/fix/code-review-withfix-agent.md .pi/agents/
 rmdir .pi/agents/clarify .pi/agents/develop .pi/agents/review .pi/agents/fix
 ```
 
-**注意**：`/pipeline-init` 不会自动迁移已有的 agents 目录结构（避免覆盖用户自定义 agent）。新项目初始化天然使用平铺结构。
+`/pipeline-init` **不会**自动迁移已有的 agents 目录结构（避免覆盖自定义 agent）；新项目天然是平铺结构。
 
-**agentPath 配置迁移**
-
-`agentFile` 字段已重命名为 `agentPath`（可选字段，无默认回退）。`/pipeline-start` 启动时校验所有 5 个 active stage 均配置了 `agentPath`，缺失则阻止启动。
-
-**迁移步骤**：在 `pipeline_loop.json` 中为每个 active stage 添加 `agentPath`：
+`agentFile` 字段已改名为 `agentPath`（必配、无默认回退）。为每个启用阶段补上：
 
 ```jsonc
 {
   "stages": {
     "clarify": { "agentPath": ".pi/agents/feat-design-plan-agent.md", ... },
     "plan":    { "agentPath": ".pi/agents/feat-design-plan-agent.md", ... },
+    "design-review": { "agentPath": ".pi/agents/design-review-agent.md", ... },
     "develop": { "agentPath": ".pi/agents/develop-agent.md", ... },
     "review":  { "agentPath": ".pi/agents/code-review-agent.md", ... },
     "fix":     { "agentPath": ".pi/agents/code-review-withfix-agent.md", ... }
@@ -2075,31 +1961,22 @@ rmdir .pi/agents/clarify .pi/agents/develop .pi/agents/review .pi/agents/fix
 }
 ```
 
-**stage SKILL frontmatter 同步**
+stage SKILL 的 frontmatter 需要 `disable-model-invocation: true`（pi 不再把它们列进 `<available_skills>`，注入通道成为唯一入口，详见 3.6.5）。重跑 `/pipeline-init 0` 默认「跳过已存在文件」，不会自动同步；二选一：
 
-新版本为 5 个 stage SKILL 模板（`design`/`plan`/`develop`/`review`/`fix`）的 frontmatter 新增 `disable-model-invocation: true`，使 pi 不再将这些 SKILL 列入 `<available_skills>` 元数据列表（详见 §7.9.1 设计取舍）。
-
-**影响**：已初始化项目重跑 `/pipeline-init 0` 时，默认 skip 策略不覆盖 `.pi/skills/` 已有文件，因此不会自动同步此变更。
-
-**迁移方式**（二选一）：
-
-1. **强制覆盖**：运行 `/pipeline-init 0` 时选择 "Force overwrite"，全部模板（含 SKILL.md）将被覆盖为最新版本。
-2. **手动补键**：为 `.pi/skills/{design,plan,develop,review,fix}/SKILL.md` 的 frontmatter 各补一行 `disable-model-invocation: true`（放在 `userInvocable: false` 之后、`---` 闭合行之前）。
-
+1. **强制覆盖**：`/pipeline-init 0` 时选 Force overwrite；
+2. **手动补键**：给 `.pi/skills/{design,plan,develop,review,fix}/SKILL.md` 的 frontmatter 各补一行 `disable-model-invocation: true`（放在 `userInvocable: false` 之后、闭合 `---` 之前）。
 
 **会话模型迁移：未 start = 不工作**
 
-**"未 start = 不工作"**：Phase 2b 删除了自动建流（V1 废除）。新开会话不再有 clarify 状态，需显式 `/pipeline-start <doc>` 唤醒。
+新开会话不再自动建流水线：需显式 `/pipeline-start <doc>` 唤醒。未启动时插件的保护链也不生效（危险命令只靠 pi 权限层兜底）——这是有意的取舍，知情后自行选择是否先启动流水线再干活。
 
-**🔴-1 残余风险**：dormant 下危险命令仅靠 pi SDK 权限层兜底。用户知情选择。回退单点：`DORMANT_KEEP_PROTECTION = true`（仅恢复保护链，静默面不回退）。
-
-**配置生效方式**
-
-配置修改后 `/reload` 即可生效（reload 重建扩展即重读配置，无需重启进程）。
+配置改完 `/reload` 即可生效（重载扩展会重读配置，不必重启进程）；`piWorkDir` 与目录类改动例外，需要重跑 `/pipeline-init` 并重启。
 
 **评审回环契约迁移**
 
-1. **旧 `sop_CN.md` 需手动删除**：`/pipeline-init` 只 copy 不 delete，升级不会自动清理 `references/sop_CN.md`（该文件已从模板移除，不再维护）。建议直接 `rm .pi/references/sop_CN.md`，或重跑 `/pipeline-init 0` 后手动删除残留。
-2. **新增契约文件**：`/pipeline-init 0` 会把 `references/review-loop-contract.md` 复制到 `.pi/references/`；跳过已存在文件的策略下需手动复制或强制覆盖。
-3. **旧评审报告视为 legacy**：无 id / ledger 的历史报告不迁移，也不参与新的门计算；新一轮评审从 `DR-<new round>-1` / `CR-<new round>-1` 重新建账。门读取失败时按"契约非法"退回 1 次，第二次升级人工，不会静默放行。
-4. **开发仓库的漂移提示属预期**：在插件自身的开发仓库中，`references/pipeline-stage-prompt.yml`、`references/clarify_template.md`、`guide.md` 由人工维护（`.pi` 是开发资产而非部署副本），`checkTemplateDrift` 报出这些文件的漂移是预期行为，不要据此重跑 `/pipeline-init`。`references/review-loop-contract.md` 未纳入漂移检查清单（三线同源身份由 parity 测试保证）。
+1. **删除旧的中文 SOP**：`/pipeline-init` 只复制不删除，`references/sop_CN.md` 已从模板移除、不再维护，建议 `rm .pi/references/sop_CN.md`（或重跑 init 后手工清理）；
+2. **新增契约文件**：`/pipeline-init 0` 会把 `references/review-loop-contract.md` 复制到 `.pi/references/`；用「跳过」策略时需手工复制或强制覆盖；
+3. **旧评审报告视为 legacy**：没有 issue id / 台账的历史报告不迁移、也不参与新的门计算；新一轮评审重新建账。门读取失败时按「契约非法」退回一次，第二次升级人工，不会静默放行；
+4. **开发仓库的漂移提示属预期**：在插件自身的开发仓库里，`pipeline-stage-prompt.yml`、`clarify_template.md`、`guide.md` 由人工维护（`.pi` 是开发资产而非部署副本），漂移检查报出这几个文件属预期现象，不要据此重跑 `/pipeline-init`。
+
+> 历史章节号对照（仅用于读旧文档）：旧指南 `§7.8` → 本附录「提示词 yml 迁移」；旧指南 `§9.6` → 「质量环拓扑迁移」；旧指南 `§10` → 「agents / agentPath / SKILL frontmatter 迁移」；旧指南 `§14.5` → 「会话模型迁移」；旧指南 `§21.3` → 「评审回环契约迁移」。

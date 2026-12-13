@@ -89,13 +89,17 @@ designReview:
 #                 时降级为 awaiting_human）；出口不得回指本回环入口。
 #   await-human — 保持冻结，只写审计 loop_exhausted_await_human。
 #   stop        — 既有 stop-and-report（freeze_unresolvable(<reason>)）。
+#   drain       — 让在制阶段收尾后停等人工：执行者存活期间只等待（不弹菜单、
+#                 不派发），退出后对其产出做一次规则验证，流水线保持冻结并弹出
+#                 决策菜单；绝不自动推进、绝不派发下一阶段。无目标出口，不与
+#                 onExhaustedTarget 组合（见下方 freezePolicy 段）。
 # 优先级：byReason[reason] → 显式 onExhausted[loop] → onFreeze →
 #         回环默认 advance → stop-and-report。
 #         默认 advance 只在【没有显式 onFreeze】时生效：旧 job 写了
 #         onFreeze: stop-and-report / abort 时行为逐字不变（先于默认值求值）。
 # 注意：maxTotalLoops 软熔断（budget_exhausted）与 design-review 轮次预算
 #       （design_review_budget_exhausted）是不同原因，不走本出口。
-onExhausted: {}                # advance | await-human | stop（空 = 未配置 ⇒ 回环默认 advance）
+onExhausted: {}                # advance | await-human | stop | drain（空 = 未配置 ⇒ 回环默认 advance）
   # designReview: advance      # 显式写出 advance 才会压过本文件 freezePolicy.onFreeze。
   # reviewFix: advance
 
@@ -132,11 +136,11 @@ writePolicy:
 # JOB-PRIVATE：只由冻结决策自动驾驶消费，【永不】写进 pipeline_loop.json 的
 # decisionPolicy（那是 210 provider 链的地盘：FreezeAction 字符串 vs 规则对象，结构不兼容）。
 freezePolicy:
-  onFreeze: resume             # resume | abort | stop-and-report
+  onFreeze: resume             # resume | abort | stop-and-report | drain
                                # 缺省优先级：byReason → 显式 onExhausted → onFreeze →
                                # 回环默认 advance → stop-and-report（详见上方 onExhausted 段）
   maxAutoResumes: 2            # 跨文档累计，耗尽即 stop-and-report
-  byReason: {}                 # 键=冻结原因（如 verify_budget）；值只能是 resume|abort|stop-and-report
+  byReason: {}                 # 键=冻结原因（如 verify_budget）；值只能是 resume|abort|stop-and-report|drain
                                # 与 stopConditions.stopOnBlockedReasons 同时命中 → 硬停优先。
 
 # 硬停 + 软循环闸双轨；所有数值均在 schema 层填满缺省（下游永不见 undefined）。
