@@ -424,3 +424,31 @@ parityDescribe("230 Phase 6: cross-line skill parity", () => {
     expect(collectReferenceViolations()).toEqual([]);
   });
 });
+
+parityDescribe("242 Phase 1: cross-line restraint doctrine and live-line locks", () => {
+  it("keeps opencode and template antipatterns.md byte-identical", () => {
+    const opencode = path.join(lineRoot("opencode"), "references", "antipatterns.md");
+    const template = path.join(lineRoot("template"), "references", "antipatterns.md");
+    expect(fileDigest(opencode)).toBe(fileDigest(template));
+  });
+
+  it("links the doctrine from the live plan, develop and review skills", () => {
+    const link = "[antipatterns.md](.opencode/references/antipatterns.md)";
+    for (const stage of ["plan", "develop", "review"] as const) {
+      expect(readFile(skillPath("opencode", stage))).toContain(link);
+    }
+  });
+
+  it("relaxes the live code-review suggestion restriction", () => {
+    const review = readFile(skillPath("opencode", "review"));
+    expect(review).not.toContain("Improvement suggestions are limited to");
+  });
+
+  it("ships Critical Rules and the Unit Tests Core rule in both develop skills", () => {
+    for (const line of ["opencode", "template"] as const) {
+      const develop = readFile(skillPath(line, "develop"));
+      expect(develop).toContain("Critical Rules");
+      expect(develop).toContain("Must follow the requirements in plan `Unit Tests Core`");
+    }
+  });
+});
