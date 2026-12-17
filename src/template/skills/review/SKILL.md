@@ -17,10 +17,8 @@ disable-model-invocation: true
 5. **Verification budget**: run the stage-scoped tests of the reviewed commit range every round; when the round's findings leave `Open blocking: 0` (the round that will PASS), run the FULL test suite once before finalizing the report and cite the project's command and result as `Evidence` — [sop.md](.pi/references/sop.md) §Verification Budget.
 
 ### 0. Follow YAGNI Principle for Plan Implementation‑Code Restraint & Reflection
-1. If an implementation already exists in the codebase, reuse existing functions and modules directly.
-2. If solvable by the standard library, use the standard library.
-3. If solvable by existing dependencies, use current dependencies.
-4. If achievable in one‑line code, avoid over‑engineering; simplify and combine sub‑functions to meet business goals.
+Follow [antipatterns.md](.pi/references/antipatterns.md) and the ladder: reuse existing code > standard library > existing dependencies > minimal new code.
+Detect over‑generation via the smell table and anchors there; report findings as **Medium sincere suggestions per §7, never blocking**.
 
 ### 1. Scope Compliance
 ‑ Check whether changes from dev/fix commit id in `{file}_Develop_Commit.md` contain unexpected modifications to files unrelated to plan; mark severity as `High` if found.
@@ -28,8 +26,9 @@ disable-model-invocation: true
 ‑ Check whether new files are explicitly specified in plan document; mark as `Medium` if not defined in plan.
 
 ### 2. Type & Null‑Safety
-<!-- Template-TODO: 替换为项目审查规范 -->
-‑ Rules below are general template; refer to project [frontend_ts_code_spec.md](.pi/references/frontend_ts_code_spec.md) for project‑specific requirements.
+<!-- Template-TODO: replace with project review rules — replace `{stack}` with the project stack (e.g. `frontend_ts` / `java`), then remove this marker -->
+‑ Project‑specific type rules: refer to [{stack}_code_spec.md](.pi/references/{stack}_code_spec.md).
+‑ Rules below are general template defaults with no spec counterpart and stay inline:
 ‑ **No raw types**: Type parameters must be specified for generic classes.
 ‑ **Proper nullable handling**: Explicit null handling (early return, default value, assertion) is required for potentially‑null return values; direct unchecked usage is forbidden.
 ‑ **NonNull check for public‑method arguments**: Critical input arguments of core public entry methods shall be checked for `null` / empty values.
@@ -41,25 +40,17 @@ disable-model-invocation: true
 ### 4. Code Quality
 ‑ **Overlong function**: Mark `Medium` when single method exceeds 100 lines without strong coupling justification.
 ‑ **Poor naming**: Mark `Low` for neutral variable/method names without clear business semantics.
-‑ **Robustness**:
-  ‑ Missing boundary checks (empty collection, null, blank string) for core logic.
-  ‑ `catch` blocks must write `error`‑level log with explicit input parameters and exception stack trace; empty catch swallowing exceptions is forbidden.
-  ‑ Single‑item failure in batch processing shall not abort the whole batch.
-‑ **Code duplication**: Violates DRY principle.
-<!-- Template-TODO: 替换为项目特有的代码质量规则（如外部调用规范等） -->
+‑ Single‑item failure in batch processing shall not abort the whole batch.
+‑ Remaining quality rules (boundary checks, `catch` error‑level logging with explicit inputs and stack trace, DRY): see [{stack}_code_spec.md](.pi/references/{stack}_code_spec.md); classify severity per §7.
+<!-- Template-TODO: replace with project-specific code-quality rules — replace `{stack}` with the project stack (e.g. `frontend_ts` / `java`), then remove this marker -->
 
 ### 5. Logging Specification
-<!-- Template-TODO: 替换为项目审查规范 -->
-‑ **Unified framework**: Use project‑agreed logging framework; direct standard output stream usage is forbidden.
-‑ **Log level**:
-  ‑ Method entry/exit and core business flow → `info`
-  ‑ Intermediate process data → `debug`
-  ‑ Exceptions → `error`
-‑ **Log content**: Critical logs must carry context information; exception logs must include stack trace.
+<!-- Template-TODO: replace with project review rules — replace `{stack}` with the project stack (e.g. `frontend_ts` / `java`), then remove this marker -->
+‑ Project logging rules: see [{stack}_code_spec.md](.pi/references/{stack}_code_spec.md); classify severity per §7.
 
 ### 6. Configuration Security
-‑ Hard‑coding secrets, passwords, tokens and other sensitive data in source code is forbidden.
-<!-- Template-TODO: 替换为项目特有的配置安全规则 -->
+<!-- Template-TODO: replace with project-specific configuration-security rules — replace `{stack}` with the project stack (e.g. `frontend_ts` / `java`), then remove this marker -->
+‑ Project configuration-security rules: see [{stack}_code_spec.md](.pi/references/{stack}_code_spec.md); classify severity per §7.
 
 ### 7. Output Format Issue / Severity / Improvement Suggestion
 1. Severity definition
@@ -72,7 +63,7 @@ disable-model-invocation: true
      - Incomplete logic coverage against plan
      - Unclear implementation boundary, complex hard‑to‑maintain code
      - Potential functional impact under partial scenarios
-     - Not following the `YAGNI` principle
+     - Over‑generation smell (see [antipatterns.md](.pi/references/antipatterns.md)): a finding MUST carry the named smell + Evidence (file/line) + a concrete refactoring technique + expected benefit; anchors are judgment signals — a split suggestion backed only by line count without mixed‑responsibility evidence is unqualified
    - **LOW**:
      - Non‑functional issues
      - Format, naming, style, readability concerns only

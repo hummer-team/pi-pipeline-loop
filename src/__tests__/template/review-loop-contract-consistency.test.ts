@@ -12,7 +12,10 @@
  *     the plugin or the model reads (skill, agent, report template, stage
  *     prompt);
  *   - the SOP keeps the two orchestration sections while `sop.md`'s
- *     PIPELINE AUTOMATION RULES assertions stay in template-defaults.test.ts.
+ *     PIPELINE AUTOMATION RULES assertions stay in template-defaults.test.ts;
+ *   - 242: the over-generation restraint doctrine ships non-empty and the
+ *     template skills keep their deduped links, Critical Rules, ported test
+ *     rule, repaired fix numbering and retained general review defaults.
  *
  * Scope: structure and semantic markers only — prose wording stays free so the
  * assets can be re-written without breaking this suite. Content assertions use
@@ -183,5 +186,62 @@ describe("230 Phase 5: review-loop contract consistency (template)", () => {
     expect(reportTemplate).not.toMatch(/\(omit it\)/i);
     expect(reportTemplate.toLowerCase()).not.toContain("stays empty");
     expect(reportTemplate).toMatch(/EVERY round/);
+  });
+});
+
+describe("242: over-generation restraint doctrine and skill simplification (template)", () => {
+  it("ships a non-empty antipatterns doctrine with smells, preconditions and anchors", () => {
+    const content = readTemplate(path.join("references", "antipatterns.md"));
+    expect(content.trim().length).toBeGreaterThan(0);
+    for (const smell of [
+      "Speculative Generality",
+      "Data Class",
+      "Comments-as-deodorant",
+      "Large Class",
+      "Duplicated Code",
+      "Dead Code",
+    ]) {
+      expect(content).toContain(smell);
+    }
+    expect(content.toLowerCase()).toContain("judgment signal");
+    expect(content.toLowerCase()).toContain("precondition");
+    expect(content).toContain("500");
+    expect(content).toContain("1000");
+  });
+
+  it("dedupes the YAGNI ladder into the doctrine link on plan/develop/review", () => {
+    const link = "[antipatterns.md](.pi/references/antipatterns.md)";
+    for (const name of ["plan", "develop", "review"]) {
+      const skill = readSkill(name);
+      expect(skill).toContain(link);
+      expect(skill).not.toContain("If solvable by the standard library, use the standard library.");
+    }
+  });
+
+  it("ships Critical Rules and the ported Unit Tests Core rule in develop", () => {
+    const skill = readSkill("develop");
+    expect(skill).toContain("## Critical Rules (Always Apply)");
+    expect(skill).toContain(
+      "**Unit Tests**: Must follow the requirements in plan `Unit Tests Core`, no self-inferred or speculative implementation.",
+    );
+  });
+
+  it("repairs the fix skill item numbering", () => {
+    const skill = readSkill("fix");
+    expect(skill).not.toContain("it 5. references");
+    expect(skill).toContain("it references does not exist");
+  });
+
+  it("requires a necessity rationale for Unit Tests Core in plan", () => {
+    const skill = readSkill("plan");
+    expect(skill).toContain("behavior or risk it verifies");
+    expect(skill).toContain("PO/DTO");
+  });
+
+  it("retains the general review defaults and the {stack} fill-in instruction", () => {
+    const skill = readSkill("review");
+    expect(skill).toContain("NonNull check");
+    expect(skill).toContain("failure in batch processing");
+    expect(skill).toContain("replace `{stack}` with the project stack");
   });
 });

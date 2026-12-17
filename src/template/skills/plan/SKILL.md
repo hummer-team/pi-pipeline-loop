@@ -33,11 +33,7 @@ disable-model-invocation: true
 5. Plan targets carry CONTRACT-LEVEL precision: each Phase MUST state testable acceptance assertions (exact command + expected outcome), not "target code" sketches — the design-review's blocking set audits THIS contract.
 
 ### Follow YAGNI Principle‑Code Restraint & Reflection
-1. Is there an existing implementation in codebase? Reuse existing functions and modules.
-2. Can it be solved by standard library? Use standard‑library solutions.
-3. Can it be solved by existing dependencies? Reuse current dependencies.
-4. Can it be done in one line? Avoid over‑engineering; adopt simple implementation to meet requirements.
-5. If none of above applies, design reasonable and maintainable code.
+Follow [antipatterns.md](.pi/references/antipatterns.md) and the ladder: reuse existing code > standard library > existing dependencies > minimal new code.
 
 ### Generate Planning Document
 #### Planning content must include(**out put Language for [plan_template.md](.pi/references/plan_template.md)**):
@@ -45,7 +41,7 @@ disable-model-invocation: true
   2. **Phase {x}**: Each Phase contains objectives, task list and acceptance criteria
   3. **Task List**: Scope of files to modify, new files, new interfaces / data‑structures, refactoring approach and detailed logic implementation
   4. **Acceptance Criteria**: Validation requirements of ONE compile/type gate + the STAGE-SCOPED test task per Phase (the concrete command comes from the project; the full suite only at develop finish — [sop.md](.pi/references/sop.md) §Verification Budget)
-  5. **Unit Tests Core**: Describe key unit‑test objectives for the phase, including new or updated tests
+  5. **Unit Tests Core**: Describe key unit‑test objectives for the phase, including new or updated tests — each item MUST state the behavior or risk it verifies; do not plan tests for behavior‑less data carriers (PO/DTO). Necessity is gated at plan time.
   6. **Commit Specification**: Compliant with git commit convention, example:
     - feat(scope):scope is Core Modifications，e.g: fulfillment,kernel‑picker,rfm
 

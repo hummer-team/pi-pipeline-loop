@@ -43,13 +43,8 @@ Validate the plan document against requirements and ensure it's ready for implem
 6. Check whether phase dependencies (preceding phases) are marked
 
 ### Verdict Rules
-- The verdict criteria are defined by the contract
-  [review-loop-contract.md](.pi/references/review-loop-contract.md) §2–§4 and this skill adds nothing to
-  them: decide by the contract blocking set — a BLOCKING SET entry (severity
-  Blocker or High WITH Evidence) fails the verdict; `None` or only
-  Medium/Low entries means PASS
-- Issue ids, severities, Evidence and the cross-round ledger are the
-  contract §2/§4 schema; stable ids keep the SAME id across rounds
+- Decide by the contract blocking set ([review-loop-contract.md](.pi/references/review-loop-contract.md) §3) — a BLOCKING SET entry (Blocker/High WITH Evidence) fails the verdict; the conclusion line can never override a blocking issue
+- Issue schema, ids and cross-round ledger: contract §2/§4 — single source, not restated here
 
 ### Report Structure
 Follow the template in [design_review_report_template.md](.pi/references/design_review_report_template.md).

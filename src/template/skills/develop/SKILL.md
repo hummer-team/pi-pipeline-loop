@@ -7,20 +7,28 @@ disable-model-invocation: true
 
 > Read and follow [review-loop-contract.md](.pi/references/review-loop-contract.md) (sections 7 and 9).
 
+## Critical Rules (Always Apply)
+1. Implement only planned tasks, files and tests — never add unplanned work.
+2. Write tests only per plan `Unit Tests Core` plus review-required regressions — no self-inferred tests.
+3. Comments explain WHY only — delete comments that restate code.
+4. Follow [antipatterns.md](.pi/references/antipatterns.md) — judgment signals with preconditions, never mechanical gates.
+
 ## workflow
 
 ### Must Follow
 1. **plan**: Complete all planned tasks strictly in the order of phases in plan doc (no skipping or omission)
 2. **Follow YAGNI**
-3. **Technical Spec**: Read [frontend_ts_code_spec.md](.pi/references/frontend_ts_code_spec.md)
-4. **Forbidden**: Overwriting plan content in any form is prohibited
+3. **Unit Tests**: Must follow the requirements in plan `Unit Tests Core`, no self-inferred or speculative implementation.
+4. **Technical Spec**: Read [{stack}_code_spec.md](.pi/references/{stack}_code_spec.md)
+5. **Forbidden**: Overwriting plan content in any form is prohibited
 
 ### Follow YAGNI Principle for Plan Implementation‑Code Restraint & Reflection
-1. If an implementation already exists in the codebase, reuse existing functions and modules directly.
-2. If solvable by the standard library, use the standard library.
-3. If solvable by existing dependencies, use current dependencies.
-4. If achievable in one‑line code, avoid over‑engineering; simplify and combine sub‑functions to meet business goals.
-5. **Documentation and code comments shall be concise, highlight key points only, avoid lengthy and redundant descriptions.**
+Follow [antipatterns.md](.pi/references/antipatterns.md) and the ladder: reuse existing code > standard library > existing dependencies > minimal new code.
+
+**Positive Scope Contract**:
+- **Tests**: F.I.R.S.T., one concept per test; cover business behavior, branches, boundaries and regression risk.
+- **Comments**: why only — intent, invariants and trade‑offs; keep them concise.
+- **Implementation**: the ladder above; minimal new code that meets the business goal.
 
 ### Phase Development Workflow
 1. **Pre‑check**:
@@ -51,7 +59,7 @@ disable-model-invocation: true
 <!-- Phase 5 (173) C17: Path convention clarification -->
 **Path convention**: Never write business deliverables under `{auditDir}/` (plugin-internal artifacts only); use user-visible paths such as `{designDir}/`.
 <!-- Template-TODO: 补充项目特有的业务交付项（例如：生成 API 文档、更新 CHANGELOG 等） -->
-<!-- Template-TODO: 配置项目技术栈 stack（如 frontend_ts / java），develop 按 .pi/references/{stack}_code_spec.md 读取对应规范 -->
+<!-- Template-TODO: configure the project stack — replace `{stack}` with the project stack (e.g. `frontend_ts` / `java`), then remove this marker -->
 
 ## Checkpoint discipline (crash-resilient output)
 - Create the deliverable file early (skeleton with section headers), then append content in ≤2KB chunks.
