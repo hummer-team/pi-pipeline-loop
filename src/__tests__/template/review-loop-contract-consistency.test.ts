@@ -245,3 +245,52 @@ describe("242: over-generation restraint doctrine and skill simplification (temp
     expect(skill).toContain("replace `{stack}` with the project stack");
   });
 });
+
+describe("243: minimal-diagram SOP restructure (template)", () => {
+  /** Extracts the single fenced mermaid block of a SOP, or null when missing or duplicated. */
+  function extractMermaidBlock(sop: string): string | null {
+    const blocks = [...sop.matchAll(/```mermaid\n([\s\S]*?)```/g)];
+    return blocks.length === 1 ? (blocks[0][1] ?? null) : null;
+  }
+
+  it("ships exactly one high-level review-loop diagram with the locked shape", () => {
+    const sop = readTemplate(path.join("references", "sop.md"));
+    // A second diagram would recreate the double-notation redundancy the restructure removed.
+    expect([...sop.matchAll(/```mermaid\n/g)].length).toBe(1);
+    const block = extractMermaidBlock(sop);
+    expect(block).not.toBeNull();
+    const source = block ?? "";
+    const lines = source.split("\n").map((line) => line.trim());
+    expect(lines[0]).toBe("sequenceDiagram");
+    expect(lines.filter((line) => line.startsWith("participant ")).length).toBeLessThanOrEqual(3);
+    expect(lines.filter((line) => line.includes("->>") || line.includes("-->>")).length).toBeLessThanOrEqual(10);
+    expect(lines.filter((line) => line.startsWith("alt ")).length).toBe(1);
+    expect(lines.filter((line) => line === "end").length).toBe(1);
+    // The link-policy scan has no code-block exemption: backticks, links and asset
+    // paths inside the mermaid source would leak asset names or render broken links.
+    expect(source).not.toContain("`");
+    expect(source).not.toContain("](");
+    expect(source).not.toContain("references/");
+  });
+
+  it("states the full-suite budget exactly once (§Verification Budget #3 only)", () => {
+    const sop = readTemplate(path.join("references", "sop.md"));
+    expect(sop.match(/exactly twice/g)?.length ?? 0).toBe(1);
+  });
+
+  it("declares the test-budget ownership boundary in the SOP", () => {
+    const sop = readTemplate(path.join("references", "sop.md"));
+    expect(sop).toContain("sole anchor");
+  });
+
+  it("groups the SOP into the three approved pillars", () => {
+    const sop = readTemplate(path.join("references", "sop.md"));
+    for (const heading of [
+      "# Pillar 1 — Process Norms",
+      "# Pillar 2 — Master & Sub-Agent Responsibilities",
+      "# Pillar 3 — Model Attention Points",
+    ]) {
+      expect(sop).toContain(heading);
+    }
+  });
+});
