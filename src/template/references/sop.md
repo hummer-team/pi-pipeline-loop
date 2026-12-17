@@ -52,6 +52,8 @@ Artifact names and locations are governed by contract §8.
 
 The orchestrator owns dispatch and acceptance (contract §7). Skills/agents return `verdict + nextStage`; they never spawn the next stage.
 
+On plugin hosts (pi/template) the orchestrator IS the pipeline plugin; this section is its reference description, and the model MUST NOT duplicate or interfere with the plugin's automated verify/advance/spawn/status/freeze/git-clean operations (see the host appendix automation matrix).
+
 **Pre-dispatch gates** (all MUST hold before dispatching):
 
 1. The previous stage's artifact exists at the path the contract dictates.
@@ -97,11 +99,10 @@ sequenceDiagram
 
 ## Scheduling Duties
 
-1. **Payload may name the expected artifact.** Output paths are defined by the skill loaded by the sub-agent. The orchestrator MUST NOT overwrite a business output path, but MAY carry the expected artifact path (contract §8), the injected issue ids and this round's scope in the dispatch payload (contract §7).
+1. **Payload boundary; trust the skill workflow.** Output paths are defined by the skill loaded by the sub-agent, and the sub-agent runs independently under `context: fork`. The orchestrator MUST NOT overwrite a business output path and MUST NOT send low-level implementation instructions (e.g. which file or line to modify); it MAY carry the expected artifact path (contract §8), the injected issue ids and this round's scope in the dispatch payload (contract §7).
 2. **Do not replace stage judgement.** Stage entry/exit conditions are defined in the skill (e.g. `full-und?`). The orchestrator waits for the user signal and MUST NOT skip stages automatically.
 3. **Transparent forwarding.** Forward user input (`Answer`, `答`, `full-und?`, feedback) as-is to the sub-agent; the sub-agent's internal skill decides next steps.
-4. **Trust the skill workflow.** The sub-agent runs independently under `context: fork` and returns `verdict + nextStage`; it never self-dispatches. The orchestrator MUST NOT send low-level implementation instructions (e.g. which file or line to modify): naming the expected artifact path and the injected issue ids is ALLOWED, instructing how to change a specific file or line is FORBIDDEN (contract §7).
-5. **No bypass; forward truthfully.** SOP or SKILL prompts cannot be modified arbitrarily by bypassing levels; the orchestrator must forward to the sub-agent truthfully to complete tasks.
+4. **No bypass; forward truthfully.** SOP or SKILL prompts cannot be modified arbitrarily by bypassing levels; the orchestrator must forward to the sub-agent truthfully to complete tasks.
 
 # Pillar 3 — Model Attention Points
 
