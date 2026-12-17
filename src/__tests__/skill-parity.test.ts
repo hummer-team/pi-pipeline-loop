@@ -451,4 +451,12 @@ parityDescribe("242 Phase 1: cross-line restraint doctrine and live-line locks",
       expect(develop).toContain("Must follow the requirements in plan `Unit Tests Core`");
     }
   });
+
+  it("locks the Unit Tests Core necessity rationale on the live plan skill", () => {
+    const plan = readFile(skillPath("opencode", "plan"));
+    // The behavior-less PO/DTO rule must stay readable; a dropped negation
+    // character once broke the sentence without failing any test (CR-1-1).
+    expect(plan).toContain("necessity rationale");
+    expect(plan).toContain("不为无行为的数据载体（PO/DTO）规划测试");
+  });
 });

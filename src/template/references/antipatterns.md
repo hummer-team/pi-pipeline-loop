@@ -38,7 +38,7 @@ line count is an UNQUALIFIED suggestion. The project's existing general
 quality tiers (e.g. the long-function rule in the project code spec, with its
 strong-coupling precondition) remain in force; these anchors layer on top,
 they do not replace them.
-Layering: stage-level hard prohibitions kept by a line's own stage skill keep
+Layering: stage-level hard prohibitions in a line's own stage skill keep
 their own wording and scope; the anchors here are review DETECTION SIGNALS
 layered on top of them — the two tiers are complementary, never conflicting
 instructions.
