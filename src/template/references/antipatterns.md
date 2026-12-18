@@ -5,6 +5,18 @@
 > SIGNAL with preconditions, never a mechanical gate. Over-splitting is
 > itself over-engineering.
 
+## 0. Prohibition list (output)
+| Prohibition | Named smell |
+| ---- | ---- |
+| Avoid empty polite remarks | Generic pleasantries |
+| Avoid excessive embellishment | Flowery verbiage |
+| Avoid meaningless compliments | Forced praise |
+| Avoid lengthy preambles | Unnecessary lead-in |
+| Avoid rigid templated output | Template tone |
+| Avoid vague and impractical answers | Ambiguous wording |
+| Avoid forced concluding elaboration | Forced grandstanding |
+| Avoid obscure jargon without context | Cryptic niche terms,e.g: 门禁,张力,心智,孤儿资产等|
+
 ## 1. Prohibition list (named smells)
 
 | Prohibition | Named smell |
