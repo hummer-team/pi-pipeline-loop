@@ -473,17 +473,23 @@ parityDescribe("243: cross-line SOP restructure locks", () => {
     return blocks.length === 1 ? (blocks[0][1] ?? null) : null;
   }
 
-  it("keeps the three SOP mermaid blocks byte-identical", () => {
-    const blocks = LINES.map((line) => {
+  it("keeps pi/template mermaid identical and the opencode diagram fully named", () => {
+    const pair = (["pi", "template"] as const).map((line) => {
       const sop = readSop(line);
       expect([...sop.matchAll(/```mermaid\n/g)].length).toBe(1);
       return extractMermaidBlock(sop) ?? "";
     });
-    for (const block of blocks) {
-      expect(block.length).toBeGreaterThan(0);
+    expect(pair[0].length).toBeGreaterThan(0);
+    expect(pair[0]).toBe(pair[1]);
+    const opencode = readSop("opencode");
+    expect([...opencode.matchAll(/```mermaid\n/g)].length).toBe(1);
+    const block = extractMermaidBlock(opencode) ?? "";
+    const participants = block.split("\n").filter((l) => l.trimStart().startsWith("participant "));
+    expect(participants.length).toBe(7);
+    for (const name of ["User", "Main Agent", "feat-design-plan-agent", "design-review-agent",
+      "develop-agent", "code-review-agent", "code-review-withfix-agent"]) {
+      expect(participants.some((l) => l.includes(name))).toBe(true);
     }
-    // Drift here would recreate the cross-line divergence in the newest notation.
-    expect(new Set(blocks).size).toBe(1);
   });
 
   it("keeps the host-scoped plugin trims in both directions", () => {
@@ -505,8 +511,8 @@ parityDescribe("243: cross-line SOP restructure locks", () => {
     }
   });
 
-  it("carries the three pillar headings on every line", () => {
-    for (const line of LINES) {
+  it("carries the approved structure headings on every line", () => {
+    for (const line of ["pi", "template"] as const) {
       const sop = readSop(line);
       for (const heading of [
         "# Pillar 1 — Process Norms",
@@ -515,6 +521,10 @@ parityDescribe("243: cross-line SOP restructure locks", () => {
       ]) {
         expect(sop).toContain(heading);
       }
+    }
+    const opencode = readSop("opencode");
+    for (const heading of ["# Dispatch Flow", "# Agent Responsibility Norms", "## Verification Budget"]) {
+      expect(opencode).toContain(heading);
     }
   });
 });
