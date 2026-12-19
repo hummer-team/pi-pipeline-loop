@@ -96,3 +96,17 @@ Never re-run these checks manually: stage verification fires on `agent_settled`,
 - Call `stage_advance` to declare stage completion (including `reviewConclusion` for review); never call it on stages that auto-advance via verify pass.
 - Run `git add && git commit` when the stage's commit contract is active (the plugin injects the effective capability via a `Git:` line in the Loop Status of develop/fix and the Stage Write Scope of other stages); never attempt git writes when git is read-only.
 - Call `generate_stage_summary` with `commitIds` after committing, and follow SKILL output format requirements strictly.
+
+### Agent Responsibility Summary
+
+The orchestrator on this host is the pipeline plugin (dispatch, verify and advance are automated); the table summarizes only the model-side stage agent responsibilities, and the model's own duties remain the Model responsibilities section above.
+
+| Agent | Stage skill | Node artifact | Red line |
+|---|---|---|---|
+| feat-design-plan-agent | design / plan | clarify rounds / plan; authorized update → revision receipt | no source edits; never dispatch |
+| design-review-agent | design-review | `Design_Review_{index}_{reqBase}_Design.md` | plan/requirement/source read-only; report only |
+| develop-agent | develop | source changes + commit record (`git add && git commit` per stage commit contract) | phase-wise; scoped tests + one compile gate per phase |
+| code-review-agent | review | `Code_Review_{reqBase}_Develop_Commit_{index}.md` | no source edits; ledger restates injected ids |
+| code-review-withfix-agent | fix | fixed source + whitelisted report fields | dispositions per contract §5.1; never re-dispatch review |
+
+All stage agents return verdict + nextStage; dispatch and acceptance belong to the plugin/orchestrator (see [review-loop-contract.md](.pi/references/review-loop-contract.md) §7).
