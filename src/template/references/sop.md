@@ -46,24 +46,6 @@ Same cause fails twice → escalate to a human; Three consecutive failures → h
 Plugin hosts: `pending_spawn_stalled` → exactly one manual dispatch is allowed; budget exhausted → follow `onExhausted` / the human decision.
 Forward user signals (`Answer`, `答`, `full-und?`, feedback) transparently and truthfully as-is: skills own stage entry/exit judgement (the orchestrator never skips stages), and prompts are never modified by bypassing levels.
 
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant O as Orchestrator
-    participant S as Sub-Agent
-    U->>O: signal (answer / full-und?)
-    O->>S: dispatch (stage, round)
-    S-->>O: report (verdict + nextStage)
-    O->>O: acceptance (ledger + gates)
-    alt PASS, gates clear
-        O->>U: advise nextStage, await signal
-    else FAIL under budget
-        O->>S: dispatch fix, re-check
-    else gate / budget / repeated failure
-        O->>U: stop + blocking list + exit
-    end
-```
-
 # Pillar 3 — Model Attention Points
 
 ## Working Principles

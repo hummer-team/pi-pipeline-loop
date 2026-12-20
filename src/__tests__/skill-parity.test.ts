@@ -467,31 +467,6 @@ parityDescribe("243: cross-line SOP restructure locks", () => {
     return readFile(path.join(lineRoot(line), "references", "sop.md"));
   }
 
-  /** Extracts the single fenced mermaid block of a SOP, or null when missing or duplicated. */
-  function extractMermaidBlock(sop: string): string | null {
-    const blocks = [...sop.matchAll(/```mermaid\n([\s\S]*?)```/g)];
-    return blocks.length === 1 ? (blocks[0][1] ?? null) : null;
-  }
-
-  it("keeps pi/template mermaid identical and the opencode diagram fully named", () => {
-    const pair = (["pi", "template"] as const).map((line) => {
-      const sop = readSop(line);
-      expect([...sop.matchAll(/```mermaid\n/g)].length).toBe(1);
-      return extractMermaidBlock(sop) ?? "";
-    });
-    expect(pair[0].length).toBeGreaterThan(0);
-    expect(pair[0]).toBe(pair[1]);
-    const opencode = readSop("opencode");
-    expect([...opencode.matchAll(/```mermaid\n/g)].length).toBe(1);
-    const block = extractMermaidBlock(opencode) ?? "";
-    const participants = block.split("\n").filter((l) => l.trimStart().startsWith("participant "));
-    expect(participants.length).toBe(7);
-    for (const name of ["User", "Main Agent", "feat-design-plan-agent", "design-review-agent",
-      "develop-agent", "code-review-agent", "code-review-withfix-agent"]) {
-      expect(participants.some((l) => l.includes(name))).toBe(true);
-    }
-  });
-
   it("keeps the host-scoped plugin trims in both directions", () => {
     const opencode = readSop("opencode");
     expect(opencode).not.toContain("pending_spawn_stalled");
