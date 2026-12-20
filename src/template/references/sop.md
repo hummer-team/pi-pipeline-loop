@@ -10,7 +10,7 @@ Requirement Doc → design-und → full-und? → design-plan → design-review �
 (Request File)  (Append clarify) (User and model Confirm) (Output _Plan.md) (Review Plan) (Phase-wise Dev) (Review Report)
 ```
 
-Every feature or bugfix is planned in phases first; each phase ends green per §Verification Budget, and unclear requirements go back to clarification. Node artifact names live once in the Agent Responsibility Summary table (host appendix).
+Every feature or bugfix is planned in phases first; each phase ends green per §Verification Budget, and unclear requirements go back to clarification. Node artifact names live in the Agent Responsibility Summary table (host appendix) and in the Review Loop Contract section.
 
 - design-und: requirement doc → clarify rounds appended; exit = user `full-und?` recorded.
 - design-plan: `full-und?` confirmed → plan accepted on disk.
@@ -91,9 +91,9 @@ The orchestrator on this host is the pipeline plugin (dispatch, verify and advan
 
 | Agent | Stage skill | Node artifact | Red line |
 |---|---|---|---|
-| feat-design-plan-agent | design / plan | clarify rounds / plan; authorized update → revision receipt | no source edits; never dispatch |
+| feat-design-plan-agent | design / plan | clarify rounds / `{index}_{xxx}_plan.md`; authorized update → revision receipt | no source edits; never dispatch |
 | design-review-agent | design-review | `Design_Review_{index}_{reqBase}_Design.md` | plan/requirement/source read-only; report only |
-| develop-agent | develop | source changes + commit record (`git add && git commit` per stage commit contract) | phase-wise; scoped tests + one compile gate per phase |
+| develop-agent | develop | source changes + `{reqBase}_Develop_Commit.md` (`git add && git commit` per stage commit contract) | phase-wise; scoped tests + one compile gate per phase |
 | code-review-agent | review | `Code_Review_{reqBase}_Develop_Commit_{index}.md` | no source edits; ledger restates injected ids |
 | code-review-withfix-agent | fix | fixed source + whitelisted report fields | dispositions per contract §5.1; never re-dispatch review |
 
