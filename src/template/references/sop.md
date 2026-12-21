@@ -35,9 +35,9 @@ The find→fix→re-check loop is defined once in [review-loop-contract.md](.pi/
 Plan-loop artifacts: `Design_Review_{index}_{reqBase}_Design.md` and `Design_Review_Update_{index}_{operationId}_{reqBase}_Design.md` (design directory; contract §8).
 
 ## Master Agent Orchestration Contract
-The orchestrator owns dispatch and acceptance (contract §7); skills return verdict + nextStage and never spawn. On plugin hosts the orchestrator IS the pipeline plugin — the model MUST NOT duplicate or interfere with its automated operations (host appendix).
+The orchestrator owns dispatch and acceptance (contract §7); skills return verdict + nextStage and never spawn. On plugin hosts the orchestrator IS the pipeline plugin — the model MUST NOT duplicate or interfere with its automated operations (host appendix). The failure table and the acceptance checklist below are orchestrator-owned: on plugin hosts a missing or invalid artifact triggers plugin corrective feedback that wakes the SAME stage agent, so the model MUST NOT re-dispatch, escalate or re-run acceptance itself — the one-shot manual dispatch authorized by the stalled-spawn row below is the only exception.
 Pre-dispatch: the previous artifact exists at the contract path; the round report is contract-parsable with the ledger restating every injected id; `openBlocking` is computed; no convergence gate fired; budget remains (contract §2/§4/§6).
-Acceptance checklist:
+Acceptance checklist (orchestrator-owned; plugin-executed on plugin hosts):
 - A1 path is the expected contract path
 - A2 artifact is contract-parsable with the ledger restating every injected id
 - A3 verdict is present
@@ -50,8 +50,8 @@ Acceptance checklist:
 | Missing artifact | Re-dispatch once with the expected path | No |
 | Invalid report | Contract §6 | Per contract |
 | Same cause fails twice | Escalate | Yes |
-| Three consecutive failures | Hard stop (no fourth attempt) | Yes |
-| Budget exhausted or convergence gate fired | Stop the loop + blocking list + exit decision (plugin hosts follow `onExhausted` / the human decision) | Yes |
+| Three consecutive failures | Freeze at the configured consecutive-failure budget (`maxLoops` / `maxVerifyAttempts`, factory default 3) and open the human decision menu (resume / skip / rollback / restart / abort / choose stage); a passing test resets the counter — not an irreversible stop | Yes (decision menu) |
+| Budget exhausted or convergence gate fired | End the loop + blocking list + exit per the configured exit policy (auto-job `onExhausted`: advance / await-human / stop / drain, auto-job loop default advance; the manual track has no configured exit policy and always freezes to the human decision menu) | Auto-job: No for advance, Yes for other exits; manual track: Yes |
 | Plugin hosts: `pending_spawn_stalled` | Exactly one manual dispatch is allowed | No |
 
 Forward user signals (`Answer`, `答`, `full-und?`, feedback) transparently and truthfully as-is: skills own stage entry/exit judgement (the orchestrator never skips stages), and prompts are never modified by bypassing levels.
