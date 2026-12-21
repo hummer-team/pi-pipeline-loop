@@ -9,22 +9,19 @@ If you are looking for an engineering-grade pipeline-loop development plugin, th
 ## Workflow
 
 ```
-            ┌──────────────────────────────────────────────────────┐
-            │                                                      │
-            ▼                                                      │
-┌─────────┐    ┌──────┐    ┌───────────────┐    ┌─────────┐    ┌────────┐    ┌─────┐
-│ clarify │───▶│ plan │───▶│ design-review │───▶│ develop │───▶│ review │───▶│ fix │
-└─────────┘    └──────┘    │   (optional)  │    └─────────┘    └────────┘    └─────┘
-                          └───────────────┘                       ▲            │
-                                                                  └────────────┘
-                                                                    review ⇄ fix
-                                                                  (bounded by budget)
-                                                                                │
-                                                                                ▼
-                                                                           ┌───────────┐
-                                                                           │ completed │
-                                                                           └───────────┘
+┌─────────┐   ┌──────┐   ┌───────────────┐   ┌─────────┐   ┌────────┐   ┌─────┐
+│ clarify │──▶│ plan │──▶│ design-review │──▶│ develop │──▶│ review │──▶│ fix │
+└─────────┘   └──────┘   │   (optional)  │   └─────────┘   └────────┘   └─────┘
+                         └───────────────┘
+                                                              │    ▲       │
+                                                              │    └───────┘
+                                                              ▼
+                                                        ┌───────────┐   fix loops back to review
+                                                        │ completed │   (bounded by budget)
+                                                        └───────────┘
 ```
+
+The quality loop is `review ⇄ fix`: `fix` always returns to `review` for re-verification (it never jumps straight to the terminal state), and `review` is the only stage that routes to `completed`.
 
 `awaiting_human` is a fallback freeze state, not a normal step in the chain: a pipeline that hits a circuit breaker, an exhausted budget or a manual block is frozen there or in `blocked` state until a human decision is made.
 
@@ -55,8 +52,8 @@ When a pipeline freezes (`blocked` or `awaiting_human`), tool calls are blocked 
 |----------------|-------------------|-----------|
 | `maxLoops` | 3 | Consecutive test failures within one stage |
 | `maxVerifyAttempts` | 3 | Verification failures within one stage |
-| Write-scope violation bucket | 3 | Rejected writes into protected or out-of-scope paths |
-| Rapid dismiss counter | 5 | Confirm dialogs cancelled in quick succession |
+| Write-scope violation bucket | 3 | Rejected writes into protected or out-of-scope paths. Notify-only by default: the bucket keeps counting and emitting hints without freezing. Set `protect.blockedWriteBreaker: "freeze"` to restore freezing; the `git_policy` / `legacy` buckets still freeze at 3, and the destructive-command bucket never freezes. |
+| Fast-dismiss counter | 5 | Protect-ask dialogs auto-dismissed within 1.5s when streaming output cancels them |
 | `maxLoopCycles` | 5 | Full `review ⇄ fix` round budget |
 
 A frozen pipeline can be handed back to a human through four entry points:
@@ -101,7 +98,7 @@ A frozen pipeline can be handed back to a human through four entry points:
 
 | Command | Description |
 |---------|-------------|
-| `/pipeline-start [<doc>]` | Start a new pipeline run. With a file, the requirement document is read and injected into the `clarify` stage; without a file, only the state machine is initialized. A frozen pipeline can be handed back to the decision menu from here. |
+| `/pipeline-start <doc>` | Start a new pipeline run. The requirement document `<doc>` is a required argument: it is read and injected into the `clarify` stage. If omitted in an interactive session, a candidate-document picker opens first; cancelling it (or running without a UI) falls back to the required-argument hint `run /pipeline-start <doc_file> start pipeline loop` without initializing any state. On a frozen pipeline, the decision menu opens in place. |
 | `/pipeline-init [0\|1\|2]` | Deploy or refresh `.pi/` assets (guide, skills, references, autojob template) and generate per-stage `verify.md` files. `0` = directory setup only, `1` = verify generation only, `2` = template residue check and conflict detection; no argument runs both directory setup and verify generation. |
 | `/pipeline-status` | Show the current pipeline state: stage, loop count, verification status, protected paths and write scope. |
 | `/pipeline-quit` | Exit the current pipeline, release session-level resources and record the run as `aborted`. |
@@ -170,13 +167,13 @@ The `/pipeline-start` command supports three modes, configurable via `startStage
 
 | Feature | Summary |
 |---------|---------|
-| **Verification rules** | Five rule types — `requiredFiles`, `requiredCommands`, `requiredGit`, `fileContentPattern`, `keywords` — with `and` / `or` group combinator logic in each stage's `verify.md`. |
+| **Verification rules** | Five rule node types — `requiredFile`, `fileContentPattern`, `requiredCommand`, `requiredGit`, `modelRuntimeResult` — declared in each stage's `verify.md` under `rules` / `groups`; groups are always AND-combined, while `ruleMode` (within a group) and a node's `mode` support `and` / `or`. |
 | **Circuit breakers** | `maxLoops`, `maxVerifyAttempts`, `maxLoopCycles`, write-scope violation buckets and rapid-dismiss counters stop runaway loops and freeze the pipeline. |
 | **File protection** | Three layers — hardcoded paths (`.pi/`, `.git/`), dynamic `.gitignore` patterns, allow-list exemptions — plus per-stage write whitelists and read-only stage write denials. |
 | **Destructive command interception** | Bash commands matching destructive patterns (`rm -rf /`, `sudo`, system paths) are blocked by default or require confirmation when `protect.ask` is enabled. |
 | **Git safety** | `git add` / `git commit` are checked against protection rules via dry-run and staged diff; protected paths cannot be staged or committed, even with `-a`. |
 | **Crash recovery** | On process restart, an uncleanly terminated pipeline session is detected and automatically reset, covering SIGKILL and terminal force-kill paths. |
-| **Audit and diffs** | JSON Lines audit logs per pipeline and system-wide, prompt snapshot archival, and per-file diff archiving at `{auditDir}/{pipelineId}/step-{n}/loop-{n}/`. |
+| **Audit and diffs** | Plain-text audit logs (one `YYYY-MM-DD HH:mm:ss - [INFO] <event>` line with `key=value` fields per event, rotated daily), per pipeline under `{auditDir}/{pipelineId}/log/` and system-wide under `{auditDir}/system/log/`; prompt snapshot archival; and per-file diff archiving at `{auditDir}/{pipelineId}/step-{n}/loop-{n}/`. |
 | **Summary hash integrity** | Every stage summary carries a content hash; manual edits cause a mismatch that blocks advancement until the stage is re-entered. |
 
 ---
