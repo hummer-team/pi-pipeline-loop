@@ -292,15 +292,60 @@ export function isStageSkillInBase(
 }
 
 /**
+ * Records a stage-skill delivery degradation. Throttled per stage so a broken
+ * deployment informs the user once per window instead of on every turn, while
+ * never staying silent (fail-visible). Skips nothing else — injection still
+ * proceeds without the stage skill (fail-open).
+ */
+async function reportStageSkillDegraded(
+  config: PipelineConfig,
+  meta: SessionMeta,
+  stageSkillPath: string,
+  reason: "missing" | "read_error" | "empty" | "frontmatter_only",
+  error: string | undefined,
+  notify?: (msg: string) => void,
+): Promise<void> {
+  if (!shouldEmitWithinWindow(`stage_skill_degraded:${meta.currentStage}`, AUDIT_THROTTLE_WINDOW_MS)) {
+    return;
+  }
+  await safeWriteAuditLog(
+    "stage_skill_degraded",
+    {
+      stage: meta.currentStage,
+      pipelineId: meta.pipelineId,
+      skillPath: stageSkillPath,
+      reason,
+      ...(error !== undefined ? { error } : {}),
+    },
+    "error",
+  );
+  if (!notify) return;
+  try {
+    notify(
+      `Stage skill degraded for stage '${meta.currentStage}' (${reason}): ${stageSkillPath}. ` +
+        `The stage is running without STAGE-SPECIFIC RULES. ` +
+        `Check ${resolvePiWorkDir(config)}/skills deployment or run /pipeline-init.`,
+    );
+  } catch {
+    // Fail-open: notification failure must never block injection
+  }
+}
+
+/**
  * Builds Part 3: Stage Skill.
  * Reads the stage-specific skill file from `{projectRoot}/.pi/skills/{skillPath}`.
  * Implements idempotent injection: if the skill is already present in the base
  * system prompt (from pi-subagents preload), returns null to avoid duplication.
  *
+ * Delivery degradations (missing / read_error / empty / frontmatter_only) are
+ * fail-visible: throttled error audit + throttled notify. The idempotent skip
+ * is NOT a degradation and stays silent.
+ *
  * @param config - Pipeline configuration
  * @param stageConfig - Current stage configuration
  * @param meta - Current session metadata
  * @param base - The base system prompt from ctx.getSystemPrompt()
+ * @param notify - Optional user notification sink (absent → audit only)
  * @returns Prompt section string, or null if skill already in base, empty, or file missing
  */
 async function buildStageSkill(
@@ -308,6 +353,7 @@ async function buildStageSkill(
   stageConfig: StageConfig,
   meta: SessionMeta,
   base: string,
+  notify?: (msg: string) => void,
 ): Promise<string | null> {
   const stageSkillPath = path.join(
     config.projectRoot,
@@ -321,6 +367,7 @@ async function buildStageSkill(
 
     // Guard: skip injection when file exists but content is empty/whitespace-only
     if (!skillContent.trim()) {
+      await reportStageSkillDegraded(config, meta, stageSkillPath, "empty", undefined, notify);
       return null;
     }
 
@@ -337,11 +384,20 @@ async function buildStageSkill(
 
     // Guard: pure frontmatter file → nothing meaningful to inject
     if (!strippedContent.trim()) {
+      await reportStageSkillDegraded(config, meta, stageSkillPath, "frontmatter_only", undefined, notify);
       return null;
     }
 
     return `# STAGE-SPECIFIC RULES (${meta.currentStage.toUpperCase()})\n${strippedContent}`;
-  } catch {
+  } catch (err) {
+    // Only ENOENT means "not deployed"; any other IO failure carries its message.
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") {
+      await reportStageSkillDegraded(config, meta, stageSkillPath, "missing", undefined, notify);
+    } else {
+      const error = err instanceof Error ? err.message : String(err);
+      await reportStageSkillDegraded(config, meta, stageSkillPath, "read_error", error, notify);
+    }
     return null;
   }
 }
@@ -1131,6 +1187,22 @@ export function createPromptInjector(
       // Track rendering path for snapshot source label
       let snapshotSource: "yml" | "fallback" | "default" = "default";
 
+      // Fail-open notify sink: a throwing notify is a diagnostics loss, never a
+      // reason to block injection (same pattern as commit_contract_notify_error).
+      const notify = (msg: string): void => {
+        try {
+          ctx.ui?.notify?.(msg);
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          console.error(`[pi-pipeline] prompt-injector notify failed at stage="${meta.currentStage}": ${errMsg}`);
+          void safeWriteAuditLog(
+            "prompt_injector_notify_error",
+            { stage: meta.currentStage, error: errMsg },
+            "error",
+          );
+        }
+      };
+
       // 193 Phase 1 (task 4): design-review smart decision guidance — ONE
       // shared builder (prompt-template selection) with the review-dispatch
       // exact prompt, so the injected stage prompt and the dispatched prompt
@@ -1142,14 +1214,14 @@ export function createPromptInjector(
       // Try yml template path
       const template = await getStagePrompt(config.projectRoot, meta.currentStage);
       if (template !== null) {
-        const values = await buildDynamicValues(config, meta, stageConfig, base, smartGuidance, execFn);
+        const values = await buildDynamicValues(config, meta, stageConfig, base, smartGuidance, execFn, notify);
         const rendered = renderStageTemplate(template, meta.currentStage, values);
         if (rendered.status === "missing_critical") {
           await safeWriteAuditLog("prompt_injector_missing_placeholder", {
             stage: meta.currentStage,
             missing: rendered.missing.join(","),
           }, "warn");
-          pluginPrompt = await buildDefaultPrompt(config, meta, stageConfig, base, execFn);
+          pluginPrompt = await buildDefaultPrompt(config, meta, stageConfig, base, execFn, notify);
           snapshotSource = "fallback";
         } else {
           pluginPrompt = rendered.prompt;
@@ -1157,7 +1229,7 @@ export function createPromptInjector(
         }
       } else {
         // Default path: no yml template → use 10-part assembly
-        pluginPrompt = await buildDefaultPrompt(config, meta, stageConfig, base, execFn);
+        pluginPrompt = await buildDefaultPrompt(config, meta, stageConfig, base, execFn, notify);
         snapshotSource = "default";
       }
 
@@ -1437,10 +1509,11 @@ async function buildDefaultPrompt(
   base: string,
   /** 210 Phase 6: DI shell execution for the deterministic review evidence */
   execFn?: ExecFn,
+  notify?: (msg: string) => void,
 ): Promise<string> {
   const part1 = buildContextReference(config, meta);
   const part2 = await buildDomainSkill(config, stageConfig, meta);
-  const part3 = await buildStageSkill(config, stageConfig, meta, base);
+  const part3 = await buildStageSkill(config, stageConfig, meta, base, notify);
   const part4 = await buildLoopStatus(config, meta);
   const part5 = buildPipelineStatus(config, meta);
   const part6 = buildVerifyFailurePrompt(meta);
@@ -1495,6 +1568,7 @@ async function buildDynamicValues(
   designReviewSmartGuidance: string | null = null,
   /** 210 Phase 6: DI shell execution for the deterministic review evidence */
   execFn?: ExecFn,
+  notify?: (msg: string) => void,
 ): Promise<Record<string, string | null>> {
   const isLoopStage = meta.currentStage === "develop" || meta.currentStage === "fix";
 
@@ -1503,7 +1577,7 @@ async function buildDynamicValues(
     domain_skill: await buildDomainSkill(config, stageConfig, meta),
     // Part 3: Stage Skill — now also available as {{stage_skill}} placeholder in yml templates
     // Idempotent: returns null if skill already preloaded in base
-    stage_skill: await buildStageSkill(config, stageConfig, meta, base),
+    stage_skill: await buildStageSkill(config, stageConfig, meta, base, notify),
     loop_status: await buildLoopStatus(config, meta),
     pipeline_status: buildPipelineStatus(config, meta),
     verify_failures: buildVerifyFailurePrompt(meta),
