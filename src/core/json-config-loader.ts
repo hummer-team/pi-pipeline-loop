@@ -191,6 +191,8 @@ export function loadJsonConfig(jsonPath: string): PipelineJsonConfig {
     // 261 W2: inline SOP core rules switch — validated boolean passthrough
     // (a non-boolean warns and is omitted; unconfigured keys stay absent).
     ...parseTopLevelBooleanSwitch(json.sopCoreInline, "sopCoreInline"),
+    // 261 W3: manual clarify auto-dispatch gate — same passthrough contract.
+    ...parseTopLevelBooleanSwitch(json.manualClarifyAutoDispatch, "manualClarifyAutoDispatch"),
   };
 }
 
@@ -1806,6 +1808,8 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
     // 261 W2: inline SOP core rules gate — attach ONLY when configured so
     // unconfigured config-shape deep-equality assertions stay untouched.
     ...parseTopLevelBooleanSwitch(json.sopCoreInline, "sopCoreInline"),
+    // 261 W3: manual clarify auto-dispatch gate — same attach-only contract.
+    ...parseTopLevelBooleanSwitch(json.manualClarifyAutoDispatch, "manualClarifyAutoDispatch"),
   };
 
   // 234: startup canonicalize validation — a non-empty allowOutsideRoot list

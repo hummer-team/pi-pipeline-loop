@@ -1152,6 +1152,12 @@ export interface SessionMeta {
   lastClarifyTurnArgs?: string;
 
   /**
+   * 261 W3: dedupe backing store for the plugin-owned manual clarify trigger
+   * (message-level). Same key inside the 30s window skips re-triggering.
+   */
+  lastManualClarifyTrigger?: { messageKey: string; at: number };
+
+  /**
    * Phase 2 / 186 task 6: Per-stage dedup flag for the allowedReadOnlyPaths ∩
    * allowedWritePaths overlap warning. Maps stage name → true once the warning
    * has been emitted for that stage in the current session.
@@ -2388,6 +2394,14 @@ export interface PipelineConfig {
   sopCoreInline?: boolean;
 
   /**
+   * 261 W3: plugin-owned manual clarify trigger at settle. When enabled
+   * (default), a human clarify pipeline-turn (`<n> 答` / `full-und?` / `<n>`)
+   * is queued for dispatch by the plugin without requiring a model spawn call.
+   * Explicit `false` keeps the pre-feature human-track behaviour byte-identical.
+   */
+  manualClarifyAutoDispatch?: boolean;
+
+  /**
    * 192 Phase 0: diagnostic record of the ORIGINAL configured nextStage targets
    * for the "plan" and "design-review" stages, captured by the JSON loader
    * BEFORE disabled-target reconnection rewrites them. Used to detect a
@@ -2841,6 +2855,13 @@ export interface PipelineJsonConfig {
    * and are ignored.
    */
   sopCoreInline?: boolean;
+
+  /**
+   * 261 W3: settle-time manual clarify dispatch trigger (default true).
+   * Explicit `false` restores the pre-feature human-track behaviour.
+   * Non-boolean values warn and are ignored.
+   */
+  manualClarifyAutoDispatch?: boolean;
 
   /**
    * Maximum time (ms) to wait for a live same-named subagent to settle before

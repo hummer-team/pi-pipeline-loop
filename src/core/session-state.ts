@@ -1195,6 +1195,55 @@ export function extractLastUserMessageText(ctx: ExtensionContext): string {
   }
 }
 
+/** Last user message text plus its entry id (dedupe key when available). */
+export interface LastUserMessageEntry {
+  text: string;
+  messageId?: string;
+}
+
+/**
+ * 261 W3: mirrors `extractLastUserMessageText` but also carries the message
+ * entry id so callers can dedupe a repeated settle of the SAME user turn.
+ * Returns null when there is no user message or extraction fails.
+ */
+export function extractLastUserMessageEntry(ctx: ExtensionContext): LastUserMessageEntry | null {
+  try {
+    const entries = ctx.sessionManager.getBranch();
+
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry.type !== "message") continue;
+
+      const msgEntry = entry as {
+        id?: string;
+        type: "message";
+        message: { role: string; content?: unknown };
+      };
+      if (msgEntry.message.role !== "user") continue;
+
+      const messageId = msgEntry.id !== undefined ? { messageId: msgEntry.id } : {};
+      const content = msgEntry.message.content;
+      if (typeof content === "string") {
+        return { text: content, ...messageId };
+      }
+      if (Array.isArray(content)) {
+        const textParts = content
+          .filter((part: { type?: string }) => part.type === "text")
+          .map((part: { text?: string }) => part.text ?? "");
+        if (textParts.length > 0) {
+          return { text: textParts.join(""), ...messageId };
+        }
+      }
+    }
+
+    return null;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    safeWriteAuditLog("session_state_error", { operation: "extractLastUserMessageEntry", error: errMsg }, "error");
+    return null;
+  }
+}
+
 /**
  * A single tool call record extracted from the session branch.
  * Used by selfVerifySkip to determine whether the model has already

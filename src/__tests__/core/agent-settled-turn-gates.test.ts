@@ -585,6 +585,9 @@ describe("Phase 1 / 179 (G2 layer ①): bare-form pipeline turn relaxation", () 
 describe("Phase 1 / 179 (G2 layer ②): await-answer hint interpolation", () => {
   it("notify text carries real doc path + agent name and no '{file}' literal", async () => {
     const config = makeTestConfig();
+    // 261 W3: keep this case on the pre-feature human path (hint interpolation
+    // is its subject, not the new plugin-owned dispatch trigger).
+    config.manualClarifyAutoDispatch = false;
     config.stages.clarify = {
       ...config.stages.clarify,
       verify: { require: true },

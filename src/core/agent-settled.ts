@@ -45,6 +45,7 @@ import { normalizeMarkers, primaryMarker } from "./auto-pipeline/clarify-anchors
 import { AUDIT_THROTTLE_WINDOW_MS, CONFIRM_GATE_REASK_MAX, PIPELINE_TURN_SIGNATURES, TRANSIENT_RETRY_MAX } from "../constants";
 import { parseRequirementDocPath } from "../utils/doc-path";
 import { extractFirstUserMessageText, extractLastUserMessageText } from "./session-state";
+import { isBarePipelineTurn } from "../utils/clarify-args";
 import { resolveAgentMention, spawnStageSubagent, isChildRuntimeCtx } from "../utils/subagent-rpc";
 // 240 Phase 1 (Goal 1/2/5): the settle-tail queue consumption lives in its own
 // module (agent-settled is a >1000-line file — new logic must not land here).
@@ -59,7 +60,6 @@ import { scanActiveSpawnEvidence, hasQueuedExecutor } from "../utils/spawn-evide
 import { detectSessionRole } from "./session-role";
 // 217 Phase 3 (T3.4): owner-side consumption of the child approval queue.
 import { consumeOnePendingOwnerApproval, consumePendingOwnerApprovalDetailed } from "./owner-approval";
-import { escapeRegExp } from "../utils/regex-utils";
 // Phase 0 (182): dispatch stage executor after choose_stage from frozen re-popup
 import { dispatchAfterResume, buildOnStageChangedCallback } from "../commands/pipeline-start";
 import type { SessionMeta as AgentSettledSessionMeta } from "../types";
@@ -93,6 +93,8 @@ import { hasLiveExecutorRun } from "./stage-executor/commit-guard";
 // 216 P3 (T2.3): child settle must DEFER an owner-bound run (isChild && bound)
 import { boundActiveRun } from "./stage-executor/transition-commit";
 // 216 P3 (T2.3): single counting/escalation/fuse entry for the deferred refusal
+// 261 W3: plugin-owned manual clarify trigger at settle.
+import { maybeTriggerManualClarify } from "./manual-clarify-trigger";
 import { recordStageExitRefusal } from "./stage-exit/stage-exit-refusal";
 
 /**
@@ -463,6 +465,31 @@ export function createAgentSettled(
           stage: meta.currentStage,
           error: errMsg,
         }, "warn");
+      }
+
+      // 261 W3: plugin-owned manual clarify trigger. Placed AFTER the G2 source
+      // gate (turn classification is done) and BEFORE the verify/confirm/
+      // precheck exits so the trigger is orthogonal to those configurations.
+      // Fail-open: a trigger error must never block the settle flow.
+      if (
+        meta.currentStage === "clarify" &&
+        !meta.autoJob &&
+        config.manualClarifyAutoDispatch !== false
+      ) {
+        try {
+          const triggerResult = await maybeTriggerManualClarify(ctx, config, meta);
+          if (triggerResult === "queued") return;
+        } catch (err) {
+          await safeWriteAuditLog(
+            "manual_clarify_trigger_error",
+            {
+              pipelineId: meta.pipelineId,
+              stage: meta.currentStage,
+              error: err instanceof Error ? err.message : String(err),
+            },
+            "error",
+          );
+        }
       }
 
       // Phase 5 (170): Detect and audit run truncation / transient failure.
@@ -1484,50 +1511,6 @@ export function createAgentSettled(
       }
     },
   };
-}
-
-/**
- * Phase 1 / 179 (G2 layer ①): Detects a "bare" pipeline turn — a user message
- * that starts with the bound requirement document path followed by a round
- * argument, but lacks the `@agent` prefix the static signatures require.
- *
- * This covers the `agentMentions:"model"` deployment where pi-subagents rewrites
- * the @mention and the on-disk user message degrades to bare text.
- *
- * Examples (requirementDoc = "docs/design/x.md"):
- *   "docs/design/x.md 2 答"      → true
- *   "docs/design/x.md full-und?" → true
- *   "docs/design/x.md 1"         → true
- *   "docs/design/other.md 2 答"  → false (different doc — no false hit)
- *
- * Returns false when requirementDoc is unbound, preserving the existing
- * fail-open-to-non-pipeline behavior.
- *
- * @param message - The last user message text
- * @param requirementDoc - The bound requirement document path (if any)
- */
-/**
- * @param message - The last user message text
- * @param requirementDoc - The bound requirement document path (if any)
- * @param relaxTail - 226 Phase 3: TRUE for AUTO jobs only (`!!meta.autoJob`).
- *   The plugin appends an instruction + `Pipeline: <id>` suffix after its own
- *   dispatch args, so a trailing suffix must not demote its own turn to
- *   ordinary chat. The STRICT branch stays byte-identical for humans.
- */
-function isBarePipelineTurn(
-  message: string,
-  requirementDoc: string | undefined,
-  relaxTail: boolean,
-): boolean {
-  if (!requirementDoc) return false;
-  const doc = escapeRegExp(requirementDoc);
-  // strict: the historical source, byte-identical (human behaviour must not move).
-  if (!relaxTail) {
-    return new RegExp(`^${doc}\\s*(\\d+\\s*答|full-und\\?|\\d+$)`).test(message);
-  }
-  // relaxed (auto only): the self-dispatched prompt carries a trailing
-  // instruction + `Pipeline: <id>` marker after the args.
-  return new RegExp(`^${doc}\\s*(\\d+\\s*答|full-und\\?|\\d+)(?=\\s|$)`).test(message);
 }
 
 /**
