@@ -1,9 +1,10 @@
 /**
- * 262 Phase 1 (Q2-A): the confirm-gate "Approve & Complete" path consumes the
+ * 262 (Q2-A → Q2-B): the confirm-gate "Approve & Complete" path consumes the
  * completion gate ④ failure (`fix_commit_unproven`) and routes review → fix
- * (entry: "confirm_approve") instead of dead-ending pending. Built-in
- * `routeConfirmReject` guards are reused, so a refused route stays pending
- * with zero routing side effects.
+ * (entry: "confirm_approve") instead of dead-ending pending. Since Phase 2 the
+ * redirect is performed by the `autoAdvanceAfterVerify` sink; the built-in
+ * `routeConfirmReject` guards are reused, so a refused route stays pending with
+ * zero routing side effects.
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs/promises";

@@ -118,8 +118,6 @@ import {
 import { emitFeedback, type FeedbackEnvelope } from "./feedback/envelope";
 // 227 Phase 5 (D-11/D-12): the five-evidence completion gate.
 import { enforceCompletionGate } from "./auto-pipeline/completion-gate";
-// 262 Phase 1 (Q2-A): the shared ④ → fix redirect seam.
-import { routeCompletionGateFixRedirect } from "./auto-pipeline/completion-gate-redirect";
 
 /**
  * 227 Phase 3 (D-4): human-readable cause for a rejected forward target.
@@ -1222,21 +1220,10 @@ async function advanceConfirmApproved(
   );
 
   if (!outcome.advanced) {
-    // 262 Phase 1 (Q2-A): a completion gate ④ failure is repairable by FIX —
-    // route review → fix (entry: "confirm_approve") instead of dead-ending the
-    // approved confirmation.
-    if (outcome.completionGate?.redirectStage === "fix" && fromStage === "review") {
-      const routed = await routeCompletionGateFixRedirect(config, ctx, meta, {
-        entry: "confirm_approve",
-        code: outcome.completionGate.code,
-        ui: pipelineUI,
-      });
-      return routed ? "routed" : "pending";
-    }
-    // 216 P1 (F3 / review R6-10): a refused bound exit did NOT advance — report
-    // it as pending and do NOT clear the status bar (the old unconditional
-    // `return true` + clearStage was the confirm-gate twin of the hook's lie).
-    return "pending";
+    // 262 Phase 2 (Q2-B): the completion-gate ④ redirect is handled by the
+    // autoAdvanceAfterVerify sink; the outcome flag reports that route. A
+    // refused bound exit still reports pending and clears nothing (216 P1 F3).
+    return outcome.redirectedToFix === true ? "routed" : "pending";
   }
 
   // Phase 3 (162): when advancing to completed, clear the stage display

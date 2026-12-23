@@ -58,6 +58,9 @@ import { buildOnStageChangedCallback } from "../commands/pipeline-start";
 import { recordAutoAwareStageVisit, finalizeOnSoftStop, stopAutoDocOnHardFailure } from "./auto-pipeline/stop-policy";
 // 227 Phase 5 (D-11/D-12): the five-evidence completion gate.
 import { enforceCompletionGate, type CompletionGateFailure } from "./auto-pipeline/completion-gate";
+// 262 Phase 2 (Q2-B): the ONE completion-gate ④ redirect sink for family ①
+// consumers. The module dynamically imports stage-advancer (no CJS cycle).
+import { routeCompletionGateFixRedirect } from "./auto-pipeline/completion-gate-redirect";
 // 238 (W3): settle-side review-report contract validation (cross-turn backup
 // for the stage_advance tool gate) + its corrective feedback.
 import { validateCodeReviewReport, type CodeReviewViolation } from "./code-review/report-contract";
@@ -159,7 +162,7 @@ function formatFailure(failure: { ruleType: string; detail: string; group?: stri
  * field so refusals stay diagnosable per source (R2-Q2-A: the refusal
  * itself remains the single truth — this only annotates it).
  */
-export type StageExitCaller = "auto_advance" | "fix_executor" | "confirm_approve" | "tool";
+export type StageExitCaller = "auto_advance" | "fix_executor" | "confirm_approve" | "tool" | "deferred_advance";
 
 /**
  * 216 P1: machine-readable cause when the transition did NOT commit.
@@ -242,10 +245,10 @@ export interface VerifyPassReturn {
    */
   domainEntry?: "entered" | "deferred";
   /**
-   * 238 (W12/DR-2-4): the completion gate's FULL failure when the terminal
-   * write was refused. verify-advance does NOT route itself (no static
-   * stage-advancer import — CJS cycle); the CALLER consumes
-   * `failure.redirectStage === "fix"` and routes back to fix.
+   * 238 (W12/DR-2-4) + 262 (Q2-B): the completion gate's FULL failure when the
+   * terminal write was refused. `applyVerifyPass` itself NEVER routes (no
+   * static stage-advancer import — CJS cycle); the ④ redirect sink lives in
+   * `autoAdvanceAfterVerify` and the tool path keeps reporting `redirectStage`.
    */
   completionGate?: CompletionGateFailure;
 }
@@ -260,6 +263,11 @@ export interface StageAdvanceOutcome {
   blockReason?: string;
   /** 238 (W12/DR-2-4): the completion gate failure passed through for the caller. */
   completionGate?: CompletionGateFailure;
+  /**
+   * 262 (Q2-B): the completion gate ④ failure was ROUTED back to fix by the
+   * sink (`advanced` stays false — the terminal write never committed).
+   */
+  redirectedToFix?: true;
   /** 216 P3: refusal accounting result (observability only — never a branch). */
   refusalOutcome?: StageExitRefusalOutcome;
 }
@@ -278,6 +286,24 @@ function resolveStageExitCaller(opts: { method: "tool" | "rule"; caller?: StageE
  */
 function toRefusalSource(caller: StageExitCaller | undefined): StageExitRefusalSource {
   return caller === "fix_executor" || caller === "confirm_approve" ? caller : "auto_advance";
+}
+
+/**
+ * 262 Phase 2 (constraint 4): the audit `entry` for a sink completion-gate ④
+ * redirect. `auto_advance` is the settle path; the other family ① callers keep
+ * their own entry names.
+ */
+function completionGateRedirectEntry(caller: StageExitCaller): string {
+  switch (caller) {
+    case "auto_advance":
+      return "settle";
+    case "confirm_approve":
+      return "confirm_approve";
+    case "deferred_advance":
+      return "deferred_advance";
+    default:
+      return caller;
+  }
 }
 
 /**
@@ -1576,13 +1602,14 @@ export async function autoAdvanceAfterVerify(
   // 216 P1 (F1 / review R6-1): `returnResult:true` now ALWAYS yields a real
   // verdict (terminal included) — the chain branches on `verdict.success`,
   // never on the assumption that the commit happened.
+  const caller = resolveStageExitCaller({ method: "rule", caller: options?.caller });
   const verdict: VerifyPassReturn = await applyVerifyPass(ctx, clearedMeta, fromStage, toStage, verifyResult, {
     method: "rule",
     handleTerminal: false,
     returnResult: true,
     ui: pipelineUI,
     skipPassAudit: options?.skipPassAudit,
-    caller: resolveStageExitCaller({ method: "rule", caller: options?.caller }),
+    caller,
     ...(options?.execFn ? { execFn: options.execFn } : {}),
   });
 
@@ -1608,8 +1635,27 @@ export async function autoAdvanceAfterVerify(
       );
       return { advanced: false, blockReason: reason, refusalOutcome: outcome };
     }
+    // 262 Phase 2 (Q2-B): the ONE redirect sink for family ① consumers (settle /
+    // confirm_approve / deferred_advance). Family ② (direct
+    // enforceCompletionGate callers) and the verify tool (report-only) stay
+    // outside this sink by design. A refused route keeps the old outcome.
+    if (verdict.completionGate?.redirectStage === "fix" && fromStage === "review") {
+      const routed = await routeCompletionGateFixRedirect(config, ctx, meta, {
+        entry: completionGateRedirectEntry(caller),
+        code: verdict.completionGate.code,
+        ui: pipelineUI,
+      });
+      if (routed) {
+        return {
+          advanced: false,
+          blockReason: reason ?? "advance_blocked",
+          completionGate: verdict.completionGate,
+          redirectedToFix: true,
+        };
+      }
+    }
     // 238 (DR-2-4): the completion gate failure rides through for the caller
-    // (agent-settled routes back to fix on `redirectStage === "fix"`).
+    // when no redirect happened.
     return {
       advanced: false,
       blockReason: reason ?? "advance_blocked",

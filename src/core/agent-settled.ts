@@ -1322,15 +1322,8 @@ export function createAgentSettled(
           ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}),
         });
         if (!outcome.advanced) {
-          // 238 (W12/DR-2-3): the completion gate's ④ (`fix_commit_unproven`)
-          // is repairable by FIX — the settle side routes back (entry:
-          // "settle") instead of dead-ending the verify_config_skip pass.
-          if (outcome.completionGate?.redirectStage === "fix" && fromStage === "review") {
-            await routeReviewFailAuto(config, ctx, meta, ui, {
-              reason: `completion gate: ${outcome.completionGate.code}`,
-            });
-            return;
-          }
+          // 262 Phase 2 (Q2-B): the completion-gate ④ redirect (and its UI
+          // parity) is handled by the autoAdvanceAfterVerify sink.
           return;
         }
         // Phase 4 (169) P2-6 fix: after autoAdvance, if we landed on completed, invoke
@@ -1466,14 +1459,8 @@ export function createAgentSettled(
           ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}),
         });
         if (!outcome.advanced) {
-          // 238 (W12/DR-2-3): the settle-side ④ consumer — route back to fix
-          // ONCE (entry: "settle") when the gate failure is fix-repairable.
-          if (outcome.completionGate?.redirectStage === "fix" && fromStage === "review") {
-            await routeReviewFailAuto(config, ctx, meta, ui, {
-              reason: `completion gate: ${outcome.completionGate.code}`,
-            });
-            return;
-          }
+          // 262 Phase 2 (Q2-B): the settle-side ④ redirect is handled by the
+          // autoAdvanceAfterVerify sink (entry: "settle").
           return;
         }
         // Phase 4 (169) P2-6 fix: after autoAdvance, if we landed on completed, invoke

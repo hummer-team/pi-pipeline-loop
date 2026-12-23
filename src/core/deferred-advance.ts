@@ -297,7 +297,8 @@ export function createDeferredAdvanceTerminalObserver(): (
  *
  * - verify PASS → respect `confirm.mode` (manual/smart present the existing
  *   confirm gate instead of deciding for the human) → autoAdvanceAfterVerify
- *   with the existing `auto_advance` caller identity (DR-1-5);
+ *   with the dedicated `deferred_advance` caller identity (262 Q2-B: the
+ *   outcome reports a completion-gate ④ redirect as handled);
  * - verify FAIL → `applyVerifyFail` (the shared failure + wake channel);
  * - returns true only when the stage actually advanced or the gate handled it.
  */
@@ -368,11 +369,11 @@ export async function retryDeferredAdvance(args: {
       ui,
       {
         skipPassAudit: true,
-        caller: "auto_advance",
+        caller: "deferred_advance",
         ...(args.verificationOptions?.execFn ? { execFn: args.verificationOptions.execFn } : {}),
       },
     );
-    return outcome.advanced === true;
+    return outcome.redirectedToFix === true ? true : outcome.advanced === true;
   }
 
   if (!vr.rulePassed) {
@@ -413,9 +414,9 @@ export async function retryDeferredAdvance(args: {
     sharedResult,
     ui,
     {
-      caller: "auto_advance",
+      caller: "deferred_advance",
       ...(args.verificationOptions?.execFn ? { execFn: args.verificationOptions.execFn } : {}),
     },
   );
-  return outcome.advanced === true;
+  return outcome.redirectedToFix === true ? true : outcome.advanced === true;
 }

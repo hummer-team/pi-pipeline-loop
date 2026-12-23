@@ -13,6 +13,11 @@
  *   5. handoff      — `pipeline_handoff` routes via the exported
  *                     `routeConfirmReject`.
  *
+ * 262 Phase 2 (Q2-B): family ① consumers (settle / confirm_approve /
+ * deferred_advance) reach the redirect through the ONE sink inside
+ * `autoAdvanceAfterVerify` (entry: settle / confirm_approve / deferred_advance);
+ * `applyVerifyPass` itself still never routes.
+ *
  * Every consumer audits `completion_gate_fix_redirect` (with its `entry`).
  */
 
@@ -134,7 +139,7 @@ describe("238 Phase 4: the FIVE ④ consumers", () => {
     expect(auditRow("completion_gate_fix_redirect", "tool")).toBeDefined();
   });
 
-  it("2. SETTLE: applyVerifyPass passes the failure through (no static routing) and the settle side routes", async () => {
+  it("2. SETTLE: applyVerifyPass passes the failure through (no static routing); the autoAdvanceAfterVerify sink routes", async () => {
     const config = reviewConfig();
     const meta = makeTestMeta({ currentStage: "review", pipelineId: "pipe-redirect", requirementDoc: "docs/design/238_Bug.md" });
     await gateBlockedMeta(config, meta);
