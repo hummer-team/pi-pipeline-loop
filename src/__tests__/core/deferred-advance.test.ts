@@ -29,6 +29,7 @@ import { createPipelineUI } from "../../core/pipeline-ui";
 import { initAuditLog } from "../../utils/auditLog";
 import { readFileSync } from "node:fs";
 import type { SubagentLifecycleEntry } from "../../utils/subagent-lifecycle-registry";
+import { applyVerifyPass } from "../../core/verify-advance";
 
 const roots: string[] = [];
 
@@ -486,5 +487,210 @@ describe("260 Phase 2 (S1/S5b): deferred-advance terminal seam", () => {
     await observer(makeEntry({ agentType: "other-agent", stage: "review" }));
     expect(h.routeCalls).toBe(0);
     expect(h.ctx.session.getMeta()!.reviewPendingFail).toBeDefined();
+  });
+});
+
+// ── 260 Phase 4 (S3, DR-1-1 candidate A): visibility + feedback ─────────────
+
+describe("260 Phase 4 (S3): deferred visibility and retry failure feedback", () => {
+  it("deferred-advance notification is throttled within the window (applyVerifyPass write point)", async () => {
+    const { config } = makeConfigWithAgents();
+    const meta = makeTestMeta({
+      currentStage: "clarify",
+      pipelineId: "pipe-260-notify",
+      pendingSpawns: { clarify: { agentName: "test-agent", requestedAt: Date.now(), attempts: 0 } },
+    });
+    const ctx = createMockCtx(meta);
+    const notifications: string[] = [];
+    const ui = {
+      notify: (_ctx: unknown, msg: string) => { notifications.push(msg); },
+    } as never;
+    const passResult = { structuredResult: { failures: [] }, ruleMissing: [], verifyResult: null };
+    const run = () =>
+      applyVerifyPass(
+        { session: ctx.session, config, ui: undefined } as never,
+        meta,
+        "clarify",
+        "plan",
+        passResult,
+        { method: "rule", handleTerminal: false, returnResult: true, ui },
+      );
+    await run();
+    await run();
+    expect(notifications.filter((m) => m.includes("is deferred")).length).toBe(1);
+  });
+
+  async function setupFailingStage(stage: PipelineStage): Promise<PipelineConfig> {
+    const { config, root } = makeConfigWithAgents();
+    mkdirSync(join(root, "references", "spec"), { recursive: true });
+    writeFileSync(
+      join(root, "references", "spec", "verify.md"),
+      '---\nrules:\n  requiredFiles:\n    - "missing.md"\n---\n',
+      "utf-8",
+    );
+    const failing = {
+      ...config,
+      stages: {
+        ...config.stages,
+        [stage]: {
+          ...config.stages[stage],
+          verify: { require: true, verifyFile: "references/spec/verify.md", mode: "hook" as const },
+        },
+      },
+    } as PipelineConfig;
+    await initAuditLog(failing);
+    return failing;
+  }
+
+  it("candidate A: clarify/plan/fix verify fail sends verify_fail_wake followUp + TUI warning, never trusted wake", async () => {
+    for (const stage of ["clarify", "plan", "fix"] as const) {
+      const config = await setupFailingStage(stage);
+      const meta = makeTestMeta({ currentStage: stage, pipelineId: `pipe-260-a-${stage}` });
+      const sent: Array<{ msg: string; opts: unknown }> = [];
+      const ctx = createMockCtx(meta, {
+        pi: {
+          sendUserMessage: (msg: string, opts?: Record<string, unknown>) => {
+            sent.push({ msg, opts });
+          },
+        },
+      });
+      meta.deferredAdvance = validRecord(meta);
+      const warned: string[] = [];
+      let trustedCalls = 0;
+      let callbackFollowUps = 0;
+      setDeferredAdvanceDeps({
+        getMeta: () => ctx.session.getMeta(),
+        updateMeta: (patch) => { ctx.session.updateMeta(patch); },
+        getConfig: () => config,
+        retryAdvance: (record) =>
+          retryDeferredAdvance({
+            config,
+            ctx: ctx as never,
+            record,
+            ui: createPipelineUI(config),
+          }),
+        routeReviewFail: () => {},
+        notify: (message) => { warned.push(message); },
+        hasFollowUpChannel: () => true,
+        sendFollowUp: () => {
+          callbackFollowUps += 1;
+          return false;
+        },
+        sendTrustedWake: () => {
+          trustedCalls += 1;
+          return true;
+        },
+        audit: () => {},
+      });
+
+      await createDeferredAdvanceTerminalObserver()(makeEntry({ agentType: "test-agent" }));
+
+      expect(warned.some((m) => m.includes(`Advance retry failed for "${stage}"`))).toBe(true);
+      const wake = sent.find((s) => s.msg.startsWith(`Verification failed for "${stage}"`));
+      expect(wake).toBeDefined();
+      expect(wake?.opts).toMatchObject({ deliverAs: "followUp" });
+      // Primary channel is applyVerifyFail's verify_fail_wake (no duplicate callback copy).
+      expect(callbackFollowUps).toBe(0);
+      // Non-run-bound clarify/plan/fix must not invoke trusted wake issuance.
+      expect(trustedCalls).toBe(0);
+    }
+  });
+
+  it("retry exception sends the failure-summary followUp through the same channel", async () => {
+    const h = setupHarness({
+      meta: { currentStage: "clarify" },
+      retryImpl: () => {
+        throw new Error("boom");
+      },
+    });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta);
+    const followUps: string[] = [];
+    const warned: string[] = [];
+    const audits: string[] = [];
+    setDeferredAdvanceDeps({
+      getMeta: () => h.ctx.session.getMeta(),
+      updateMeta: (patch) => { h.ctx.session.updateMeta(patch); },
+      getConfig: () => h.config,
+      retryAdvance: () => {
+        throw new Error("boom");
+      },
+      routeReviewFail: () => {},
+      notify: (message) => { warned.push(message); },
+      sendFollowUp: (message) => {
+        followUps.push(message);
+        return true;
+      },
+      audit: (event) => { audits.push(event); },
+    });
+
+    await createDeferredAdvanceTerminalObserver()(makeEntry({ agentType: "test-agent" }));
+
+    expect(warned.some((m) => m.includes('Advance retry failed for "clarify"'))).toBe(true);
+    expect(followUps.length).toBe(1);
+    expect(followUps[0]).toContain('Verification failed for "clarify": boom');
+    expect(audits).not.toContain("deferred_advance_feedback_undeliverable");
+  });
+
+  it("undeliverable feedback degrades to notify + audit (fail-open)", async () => {
+    const h = setupHarness({ meta: { currentStage: "clarify" } });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta);
+    const events: string[] = [];
+    const warned: string[] = [];
+    setDeferredAdvanceDeps({
+      getMeta: () => h.ctx.session.getMeta(),
+      updateMeta: (patch) => { h.ctx.session.updateMeta(patch); },
+      getConfig: () => h.config,
+      retryAdvance: () => {
+        throw new Error("channel-less");
+      },
+      routeReviewFail: () => {},
+      notify: (message) => { warned.push(message); },
+      sendFollowUp: () => false,
+      audit: (event) => { events.push(event); },
+    });
+
+    await createDeferredAdvanceTerminalObserver()(makeEntry({ agentType: "test-agent" }));
+
+    expect(warned.some((m) => m.includes('Advance retry failed for "clarify"'))).toBe(true);
+    expect(events).toContain("deferred_advance_feedback_undeliverable");
+  });
+
+  it("trusted wake boundary is attempted only for eligible run-bound metas", async () => {
+    const makeRun = (over: Record<string, unknown>) => ({
+      terminalConsumed: false,
+      pendingWakeId: undefined,
+      ...over,
+    });
+
+    for (const [label, run, expectedCalls] of [
+      ["eligible run-bound", makeRun({}), 1],
+      ["terminal already consumed", makeRun({ terminalConsumed: true }), 0],
+      ["pending wake outstanding", makeRun({ pendingWakeId: "w-1" }), 0],
+    ] as const) {
+      const h = setupHarness({ meta: { currentStage: "clarify" } });
+      const meta = h.ctx.session.getMeta()!;
+      meta.deferredAdvance = validRecord(meta);
+      meta.stageExecutorRun = run as never;
+      let trustedCalls = 0;
+      setDeferredAdvanceDeps({
+        getMeta: () => h.ctx.session.getMeta(),
+        updateMeta: (patch) => { h.ctx.session.updateMeta(patch); },
+        getConfig: () => h.config,
+        retryAdvance: () => false,
+        routeReviewFail: () => {},
+        notify: () => {},
+        hasFollowUpChannel: () => true,
+        sendTrustedWake: () => {
+          trustedCalls += 1;
+          return true;
+        },
+        audit: () => {},
+      });
+
+      await createDeferredAdvanceTerminalObserver()(makeEntry({ agentType: "test-agent" }));
+      expect(trustedCalls, label).toBe(expectedCalls);
+    }
   });
 });

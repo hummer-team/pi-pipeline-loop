@@ -2750,6 +2750,19 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
           entry: "stage_advance",
           basis: deferredBasis,
         });
+        // 260 Phase 4 (S3): throttled TUI visibility for the deferred advance.
+        const deferredNotifyKey = `deferred_advance:${meta.pipelineId ?? "unknown"}:${exitLivenessMeta.stageStartTime}`;
+        if (shouldEmitWithinWindow(deferredNotifyKey, AUDIT_THROTTLE_WINDOW_MS)) {
+          try {
+            ui.notify(
+              ctx,
+              `Advance of "${currentStage}" is deferred: the stage executor is still running. ` +
+                `The plugin will retry automatically after the executor reaches terminal state.`,
+            );
+          } catch {
+            // fail-open: visibility errors must not break the exit path
+          }
+        }
         await safeWriteStageAudit(config, "advance_deferred_stage_agent_live", meta, {
           entry: "stage_advance_tool",
           basis: deferredBasis,

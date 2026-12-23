@@ -977,7 +977,22 @@ async function pauseDomainOutcome(
   reason: DesignReviewPauseReason,
   resultReason: string,
 ): Promise<CoordinatorResult> {
+  // 260 Phase 4 (S3/DR-1-8): throttled pause hint (reason + recovery command);
+  // the idempotent branch below is re-entered on every advance/settle retry.
+  const notifyPaused = (): void => {
+    const key = `new_decision:${meta.pipelineId ?? "unknown"}:${drState.round}`;
+    if (!shouldEmitWithinWindow(key, AUDIT_THROTTLE_WINDOW_MS)) return;
+    try {
+      ctx.ui?.notify(
+        `Design review paused (${reason}) at round ${drState.round}. ` +
+          `Use /pipeline-resume to resume after resolving the decision.`,
+      );
+    } catch {
+      // fail-open: visibility errors must not break the domain outcome
+    }
+  };
   if (drState.phase === "paused" && drState.pauseReason === reason) {
+    notifyPaused();
     return { status: "handled", action: "pending", reason: resultReason };
   }
   try {
@@ -991,6 +1006,7 @@ async function pauseDomainOutcome(
       pauseReason: reason,
       round: String(drState.round),
     });
+    notifyPaused();
     return { status: "handled", action: "pending", reason: resultReason };
   } catch {
     return { status: "handled", action: "pending", reason: resultReason };

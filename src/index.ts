@@ -32,6 +32,7 @@ import {
   retryDeferredAdvance,
 } from "./core/deferred-advance";
 import { createStageAdvancer, routeReviewFailAuto } from "./core/stage-advancer";
+import { sendTrustedOwnerWake } from "./core/stage-executor/turn-source";
 import { registerOwnerEscalationObserver, setOwnerEscalationDeps } from "./core/owner-escalation";
 // 217 Phase 0 (T0.4): per-session delivery-handle registry + target-resolving
 // delivery service (F1/F2 — wake the OWNER, not the last hook runner).
@@ -444,6 +445,35 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
               } catch {
                 // fail-open: UI errors must not break the seam
               }
+            },
+            sendFollowUp: (message) => {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const send = (rctx.pi as any)?.sendUserMessage as
+                | ((msg: string, opts?: Record<string, unknown>) => unknown)
+                | undefined;
+              if (typeof send !== "function") return false;
+              try {
+                send(message, { deliverAs: "followUp" });
+                return true;
+              } catch {
+                return false;
+              }
+            },
+            hasFollowUpChannel: () => {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              return typeof (rctx.pi as any)?.sendUserMessage === "function";
+            },
+            sendTrustedWake: async (meta) => {
+              const run = meta.stageExecutorRun;
+              if (!run || run.terminalConsumed || run.pendingWakeId !== undefined) return false;
+              const res = await sendTrustedOwnerWake({
+                pi: rctx.pi,
+                session: rctx.session,
+                config,
+                run,
+                status: run.status,
+              });
+              return res.sent;
             },
             audit: wakeAudit,
           });

@@ -43,6 +43,18 @@ export interface DeferredAdvanceDeps {
   /** TUI notify channel (used by the visibility work). */
   notify: (message: string) => void;
   audit: (event: string, payload: Record<string, unknown>) => void;
+  /**
+   * Model-facing follow-up channel (`verify_fail_wake` style). Returns false
+   * when no delivery channel exists (the caller degrades + audits).
+   */
+  sendFollowUp?: (message: string) => boolean;
+  /** Whether the follow-up channel is currently available. */
+  hasFollowUpChannel?: () => boolean;
+  /**
+   * Run-bound trusted wake boundary (DR-1-1 candidate A). The seam only calls
+   * it for eligible run-bound metas; non-run-bound executors never reach it.
+   */
+  sendTrustedWake?: (meta: SessionMeta) => Promise<boolean> | boolean;
 }
 
 let _deferredAdvanceDeps: DeferredAdvanceDeps | null = null;
@@ -56,6 +68,65 @@ export function setDeferredAdvanceDeps(deps: DeferredAdvanceDeps | null): void {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * 260 Phase 4 (S3, candidate A): one failed retry must be visible in the TUI
+ * and reach the model. The primary channel is the existing `verify_fail_wake`
+ * followUp sent by `applyVerifyFail`; an exception before that point sends the
+ * same-shaped followUp here. Trusted wake issuance is reserved for eligible
+ * run-bound metas only.
+ */
+async function reportRetryFailure(
+  deps: DeferredAdvanceDeps,
+  meta: SessionMeta,
+  record: DeferredAdvanceRecord,
+  reason: string,
+  fromException: boolean,
+): Promise<void> {
+  try {
+    deps.notify(
+      `Advance retry failed for "${record.fromStage}": ${reason}. The plugin will not retry automatically; fix the failure and verify again.`,
+    );
+  } catch {
+    // fail-open: TUI warning must not break the observer
+  }
+  const fresh = deps.getMeta() ?? meta;
+  if (fromException) {
+    const copy =
+      `Verification failed for "${record.fromStage}": ${reason}. ` +
+      `Please strictly follow the SKILL output format requirements.`;
+    const sent = deps.sendFollowUp ? deps.sendFollowUp(copy) : false;
+    if (!sent) {
+      deps.audit("deferred_advance_feedback_undeliverable", {
+        pipelineId: fresh.pipelineId ?? "",
+        fromStage: record.fromStage,
+        entry: record.entry,
+        reason: "follow_up_channel_unavailable",
+      });
+    }
+  } else {
+    // Verify-fail path already went through applyVerifyFail's verify_fail_wake.
+    const available = deps.hasFollowUpChannel ? deps.hasFollowUpChannel() : true;
+    if (!available) {
+      deps.audit("deferred_advance_feedback_undeliverable", {
+        pipelineId: fresh.pipelineId ?? "",
+        fromStage: record.fromStage,
+        entry: record.entry,
+        reason: "follow_up_channel_unavailable",
+      });
+    }
+  }
+  // DR-1-1 candidate A boundary: trusted wake only for run-bound operations
+  // with a free pendingWakeId and not yet consumed; others never call it.
+  const run = fresh.stageExecutorRun;
+  if (run && !run.terminalConsumed && run.pendingWakeId === undefined && deps.sendTrustedWake) {
+    try {
+      await deps.sendTrustedWake(fresh);
+    } catch {
+      // fail-open: boundary wake is best-effort only
+    }
+  }
 }
 
 async function handleTerminalEntry(entry: SubagentLifecycleEntry): Promise<void> {
@@ -123,14 +194,17 @@ async function handleTerminalEntry(entry: SubagentLifecycleEntry): Promise<void>
                 entry: record.entry,
                 reason: "retry_not_successful",
               });
+              await reportRetryFailure(deps, meta, record, "retry_not_successful", false);
             }
           } catch (err) {
+            const message = errorMessage(err);
             deps.audit("deferred_advance_retry_failed", {
               pipelineId: meta.pipelineId ?? "",
               fromStage: record.fromStage,
               entry: record.entry,
-              error: errorMessage(err),
+              error: message,
             });
+            await reportRetryFailure(deps, meta, record, message, true);
           }
         } finally {
           _retryInFlight = false;

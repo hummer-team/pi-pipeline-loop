@@ -58,7 +58,8 @@ import {
   HUMAN_DECISION_MAX_ISSUES,
 } from "../../core/design-review/human-decision";
 import type { HumanDecision } from "../../core/design-review/decision-types";
-import { makeTestConfig, makeTestMeta, makeStrictSession, writeStandaloneUpdateDeliverables, designReviewIssueRows, writebackDesignReviewTerminal } from "../helpers";
+import { makeTestConfig, makeTestMeta, makeStrictSession, writeStandaloneUpdateDeliverables, designReviewIssueRows, writebackDesignReviewTerminal, standaloneReceiptContent } from "../helpers";
+import { deriveStandaloneReceiptPath } from "../../core/design-review/update-artifact";
 
 const PIPE = "pipe-test-001";
 const OWNER = "/x/owner-session.json";
@@ -731,6 +732,65 @@ describe("193 Phase 2: human decision menu flow (coordinator)", () => {
     expect(dr.decision?.reportHash.length).toBeGreaterThan(0);
     expect(dr.decision?.issues.length).toBe(1);
   });
+
+// ── 260 Phase 4 (S3/DR-1-8): new-decision pause hint ─────────────────────────
+
+describe("260 Phase 4: new-decision pause hint (throttled, semantics unchanged)", () => {
+  it("paused(new-decision) notifies reason + /pipeline-resume once and keeps state fields intact", async () => {
+    const spawnLog: SpawnRec[] = [];
+    const { ctx, session, notifications } = makeCtx(makeMeta(), spawnLog, {
+      actor: { isChild: false, sessionFile: OWNER },
+      select: async () => "Revise Plan",
+    });
+    const { reviewOpId, planHash } = await dispatchReview(ctx, session);
+    writeReport(session, reviewOpId, planHash);
+    await coordinateDesignReview(ctx, session.getMeta()!, "settle");
+    const updateDr = session.getMeta()!.designReview!;
+    expect(updateDr.phase).toBe("update_running");
+    const updateOpId = updateDr.operation!.operationId;
+    const receipt = updateDr.reviewInputReceipt!;
+
+    // Revised plan + standalone receipt carrying a new-decision disposition.
+    fs.writeFileSync(planDoc, "# Plan\n\n## Approach\n\nRevised content pending owner decision.\n", "utf-8");
+    const receiptDoc = deriveStandaloneReceiptPath(planDoc, updateDr.round, updateOpId)!;
+    const issueId = receipt.issueIds[0] ?? "DR-1-1";
+    fs.writeFileSync(
+      receiptDoc,
+      standaloneReceiptContent({
+        pipelineId: session.getMeta()!.pipelineId ?? "unknown",
+        planDoc,
+        reviewOperationId: receipt.reviewIdentity.operationId,
+        reportDoc: receipt.reportDoc,
+        round: updateDr.round,
+        updateOperationId: updateOpId,
+        baselinePlanHash: receipt.inputPlanHash,
+        dispositions: [{ issueId, disposition: "new-decision", justification: "requires owner arbitration" }],
+        changesMade: [`- ${issueId}: section:Approach — revised draft.`],
+      }),
+      "utf-8",
+    );
+    writebackDesignReviewTerminal(session, updateOpId, updateDr.operation!.agentId);
+    notifications.length = 0;
+    const stageBefore = session.getMeta()!.currentStage;
+
+    const r1 = await coordinateDesignReview(ctx, session.getMeta()!, "settle");
+    expect(reasonOf(r1)).toBe("paused:new-decision");
+    const after = session.getMeta()!;
+    expect(after.designReview?.phase).toBe("paused");
+    expect(after.designReview?.pauseReason).toBe("new-decision");
+    expect(after.currentStage).toBe(stageBefore);
+    const hints = notifications.filter((m) => m.includes("/pipeline-resume"));
+    expect(hints.length).toBe(1);
+    expect(hints[0]).toContain("new-decision");
+
+    // Re-triggering within the same round/window must not spam the same hint.
+    await coordinateDesignReview(ctx, session.getMeta()!, "advance");
+    await coordinateDesignReview(ctx, session.getMeta()!, "settle");
+    expect(notifications.filter((m) => m.includes("/pipeline-resume")).length).toBe(1);
+    expect(session.getMeta()!.designReview?.phase).toBe("paused");
+    expect(session.getMeta()!.designReview?.pauseReason).toBe("new-decision");
+  });
+});
 });
 
 // ─── pure module units ───────────────────────────────────────────────────────
@@ -867,4 +927,5 @@ describe("193 Phase 2: human-decision module units", () => {
     const c = applyHumanDecisionChoice(clone, "revise-plan", 7);
     expect(JSON.parse(JSON.stringify(c))).toEqual(c);
   });
+
 });

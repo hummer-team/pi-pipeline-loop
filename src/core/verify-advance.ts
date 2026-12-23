@@ -43,6 +43,8 @@ import { checkExecutorExitLiveness } from "./executor-exit-guard";
 import { allocateReviewRoundForCommit } from "../utils/review-round";
 import type { StageExitRefusalOutcome, StageExitRefusalSource } from "./stage-exit/stage-exit-refusal";
 import { computeResultKey } from "./stage-executor/run-state";
+import { shouldEmitWithinWindow } from "../utils/audit-throttle";
+import { AUDIT_THROTTLE_WINDOW_MS } from "../constants";
 import {
   collectStageExitEvidence,
   recordStageStats,
@@ -647,6 +649,19 @@ export async function applyVerifyPass(
         basis: deferredBasis,
         method: opts.method,
       });
+      // 260 Phase 4 (S3): throttled TUI visibility for the deferred advance.
+      const deferredNotifyKey = `deferred_advance:${exitLivenessMeta.pipelineId ?? "unknown"}:${exitLivenessMeta.stageStartTime}`;
+      if (shouldEmitWithinWindow(deferredNotifyKey, AUDIT_THROTTLE_WINDOW_MS)) {
+        try {
+          opts.ui?.notify(
+            ctx,
+            `Advance of "${stageName}" is deferred: the stage executor is still running. ` +
+              `The plugin will retry automatically after the executor reaches terminal state.`,
+          );
+        } catch {
+          // fail-open: visibility errors must not break the exit path
+        }
+      }
       if (opts.returnResult) {
         return {
           success: false,

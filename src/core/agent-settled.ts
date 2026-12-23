@@ -527,6 +527,19 @@ export function createAgentSettled(
           // `meta`, so liveness must be judged on the freshest read.
           const gateMeta = (ctx.session.getMeta() as SessionMeta | undefined) ?? meta;
           const expectedAgent = resolveAgentMention(config, meta.currentStage);
+          const notifyDeferredAdvance = (): void => {
+            const key = `deferred_advance:${gateMeta.pipelineId}:${gateMeta.stageStartTime}`;
+            if (!shouldEmitWithinWindow(key, AUDIT_THROTTLE_WINDOW_MS)) return;
+            try {
+              ui.notify(
+                ctx,
+                `Advance of "${gateMeta.currentStage}" is deferred: the stage executor is still running. ` +
+                  `The plugin will retry automatically after the executor reaches terminal state.`,
+              );
+            } catch {
+              // fail-open: visibility errors must not break the settle flow
+            }
+          };
           if (expectedAgent) {
             // 240 Phase 0 (Goal 1/2): a QUEUED executor for the current stage is
             // first-class defer evidence — never advance while a dispatch is
@@ -558,6 +571,7 @@ export function createAgentSettled(
                 basis: "queued",
                 agentName: gateMeta.pendingSpawns?.[gateMeta.currentStage]?.agentName ?? "",
               });
+              notifyDeferredAdvance();
               return;
             }
             // 218 P0 (T0.6): the 182 name-probe is deleted. The event ledger
@@ -601,6 +615,7 @@ export function createAgentSettled(
                   basis: liveEvidence.basis,
                   ...(liveEvidence.agentId ? { agentId: liveEvidence.agentId } : {}),
                 });
+                notifyDeferredAdvance();
                 return;
               }
               // Reserved-basis deferral: count consecutively per stage
@@ -677,6 +692,7 @@ export function createAgentSettled(
                   entry: "settle_g5",
                   basis: liveEvidence.basis,
                 });
+                notifyDeferredAdvance();
                 return;
               }
             } else {
