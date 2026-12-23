@@ -250,8 +250,12 @@ describe("260 Phase 3 (S2): same-agentId rerun invalidates the stale wake stamp"
       expect(events).not.toContain("owner_wake_skipped");
       expect(h.meta.terminalWake?.agentId).toBe("agent-rerun");
 
-      await sleep(20);
-      const audit = readAllAudit(h.root);
+      let audit = "";
+      for (let i = 0; i < 30; i++) {
+        audit = readAllAudit(h.root);
+        if (audit.includes("owner_wake_stamp_invalidated") && audit.includes("owner_wake_on_terminal")) break;
+        await sleep(10);
+      }
       // Synchronous observer order: invalidation precedes the new terminal wake.
       const invalidatedAt = events.indexOf("owner_wake_stamp_invalidated");
       const wokeAt = events.indexOf("owner_wake_on_terminal");

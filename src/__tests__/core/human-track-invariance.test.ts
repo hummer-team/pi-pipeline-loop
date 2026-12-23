@@ -14,6 +14,13 @@
  *   literal while the auto summary is the same text behind the trusted prefix,
  *   so the two tracks differ by exactly that prefix.
  *
+ * continuation seam: the human track keeps its human decision points (only
+ * design-review exit, review exit and new-decision arbitration are manual);
+ * after an executor terminal the plugin repays a deferred advance at its own
+ * terminal consumption seam without requiring any new user message, while the
+ * settle chat gate and the legacy wake wording stay unchanged. Terminal
+ * consumption seam tests live at the bottom of this file.
+ *
  * The wake text is captured through the production owner-wake observer (the
  * builder is module-private) and then replayed as the owner's last user message,
  * which is exactly how the settle gate consumes it.
@@ -29,11 +36,35 @@ import {
   setOwnerWakeDeps,
   type OwnerWakeDeps,
 } from "../../core/owner-wake";
-import { registerTerminal, __resetLifecycleRegistry } from "../../utils/subagent-lifecycle-registry";
+import { registerStarted, registerTerminal, registerTerminalObserver, __resetLifecycleRegistry } from "../../utils/subagent-lifecycle-registry";
 import { __resetAutoJobLockForTests } from "../../core/auto-pipeline/config-overlay";
 import { initAuditLog } from "../../utils/auditLog";
-import { makeTestMeta, createMockCtx, auditLogFileFor } from "../helpers";
-import { createAutoHarness, HARNESS_DOCS, type AutoHarness } from "../auto-pipeline/auto-harness";
+import {
+  makeTestMeta,
+  createMockCtx,
+  auditLogFileFor,
+  makeRealisticManagerRegistry,
+} from "../helpers";
+import {
+  createAutoHarness,
+  deployHarnessAgents,
+  HARNESS_DOCS,
+  type AutoHarness,
+} from "../auto-pipeline/auto-harness";
+import { applyVerifyPass } from "../../core/verify-advance";
+import {
+  createDeferredAdvanceTerminalObserver,
+  setDeferredAdvanceDeps,
+  retryDeferredAdvance,
+} from "../../core/deferred-advance";
+import { createPipelineUI } from "../../core/pipeline-ui";
+import { routeReviewFailAuto } from "../../core/stage-advancer";
+import {
+  setSpawnLedgerConfig,
+  setSpawnLedgerSession,
+  createSpawnLedgerTerminalObserver,
+  __resetSpawnLedger,
+} from "../../utils/spawn-ledger";
 
 const SRC_ROOT = path.resolve(__dirname, "..", "..", "..");
 const DOC = HARNESS_DOCS[0]!;
@@ -180,7 +211,10 @@ beforeEach(() => {
 afterEach(() => {
   errorSpy.mockRestore();
   __resetLifecycleRegistry();
+  __resetSpawnLedger();
+  setDeferredAdvanceDeps(null);
   __resetAutoJobLockForTests();
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:manager")];
   harness.dispose();
 });
 
@@ -308,5 +342,111 @@ describe("wake wording — the two tracks differ by exactly the trusted prefix",
     expect(captured).toEqual([`${AUTO_WAKE_PREFIX}${HUMAN_WAKE}`]);
     // Byte-level relationship: the human text is a SUFFIX of the auto text.
     expect(captured[0]!.endsWith(HUMAN_WAKE)).toBe(true);
+  });
+});
+describe("terminal consumption seam (260 / sealed boundary)", () => {
+  it("human track executor terminal triggers the plugin-internal retry advance without a new user message", async () => {
+    deployHarnessAgents(harness);
+    fs.mkdirSync(path.join(harness.projectRoot, "references", "spec"), { recursive: true });
+    fs.writeFileSync(
+      path.join(harness.projectRoot, "references", "spec", "verify.md"),
+      `---\nrules:\n  requiredFiles:\n    - "${DOC}"\n---\nBody\n`,
+      "utf-8",
+    );
+    const cfg = {
+      ...harness.config,
+      stages: {
+        ...harness.config.stages,
+        clarify: {
+          ...harness.config.stages.clarify!,
+          verify: { require: true, verifyFile: "references/spec/verify.md", mode: "hook" as const },
+        },
+      },
+    } as PipelineConfig;
+    await initAuditLog(cfg);
+
+    const meta = makeTestMeta({
+      currentStage: "clarify",
+      pipelineId: "pipe-223-seam",
+      requirementDoc: DOC,
+      activeSpawns: {
+        clarify: { agentName: "feat-design-plan-agent", agentId: "agent-seam-1", startedAt: Date.now() },
+      },
+    });
+    const ctx = createMockCtx(meta);
+    (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:manager")] =
+      makeRealisticManagerRegistry({ "agent-seam-1": "running" });
+
+    setSpawnLedgerConfig(cfg);
+    setSpawnLedgerSession({
+      getMeta: () => ctx.session.getMeta(),
+      updateMeta: (patch) => ctx.session.updateMeta(patch),
+    });
+    let lastSeam: Promise<void> = Promise.resolve();
+    const offLedger = registerTerminalObserver(createSpawnLedgerTerminalObserver());
+    const offSeam = registerTerminalObserver((entry) => {
+      lastSeam = createDeferredAdvanceTerminalObserver()(entry);
+    });
+    setDeferredAdvanceDeps({
+      getMeta: () => ctx.session.getMeta(),
+      updateMeta: (patch) => ctx.session.updateMeta(patch),
+      getConfig: () => cfg,
+      retryAdvance: (record) =>
+        retryDeferredAdvance({
+          config: cfg,
+          ctx: ctx as never,
+          record,
+          ui: createPipelineUI(cfg),
+        }),
+      routeReviewFail: async (m) => {
+        await routeReviewFailAuto(cfg, ctx as never, m, createPipelineUI(cfg), {
+          reason: "review fail declared (deferred, routed at terminal)",
+        });
+      },
+      notify: () => {},
+      audit: () => {},
+    });
+
+    // Human track, no autoJob: verify PASS while executor is live defers.
+    const verdict = await applyVerifyPass(
+      { session: ctx.session, config: cfg, ui: ctx.ui } as never,
+      meta,
+      "clarify",
+      "plan",
+      { structuredResult: { failures: [] }, ruleMissing: [], verifyResult: null },
+      { method: "rule", handleTerminal: false, returnResult: true, ui: createPipelineUI(cfg) },
+    );
+    expect(verdict.success).toBe(false);
+    expect(ctx.session.getMeta()!.currentStage).toBe("clarify");
+
+    // Terminal event only — no user turn/settle happens.
+    registerStarted("feat-design-plan-agent", "agent-seam-1", "clarify", "pipe-223-seam");
+    registerTerminal("feat-design-plan-agent", "agent-seam-1", "terminal", "completed", "clarify", "pipe-223-seam");
+    await lastSeam;
+    offLedger();
+    offSeam();
+
+    expect(ctx.session.getMeta()!.currentStage).toBe("plan");
+    expect(ctx.session.getMeta()!.deferredAdvance).toBeUndefined();
+  });
+
+  it("pure chat turn (no terminal event) still never advances a deferred stage", async () => {
+    const cfg = pipelineConfig();
+    await initAuditLog(cfg);
+    const start = Date.now();
+    const after = await settleWith(cfg, "what is the weather today?", {
+      deferredAdvance: {
+        fromStage: "clarify",
+        stageStartTime: start,
+        entry: "apply_verify_pass",
+        basis: "probe_live",
+        at: start,
+      },
+      stageStartTime: start,
+    });
+    expect(after.currentStage).toBe("clarify");
+    expect(after.deferredAdvance).toBeDefined();
+    const log = await lastAudits();
+    expect(log).toContain("agent_settled_non_pipeline_turn");
   });
 });
