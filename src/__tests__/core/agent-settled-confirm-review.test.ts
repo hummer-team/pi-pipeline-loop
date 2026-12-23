@@ -413,7 +413,7 @@ describe("Phase 1 (163): review_declaration_missing audit", () => {
     await rm(stageTmp, { recursive: true, force: true });
   });
 
-  it("review settle with advancedThisTurn=true → hook skips (no review_declaration_missing)", async () => {
+  it("review settle with advancedThisTurn=true → exit verify skipped, review decision chain still runs", async () => {
     const stageTmp = join(tmpdir(), "pi-163-decl-skip-" + Date.now());
     await mkdir(stageTmp, { recursive: true });
     await initAuditLog(makeTestConfig({ projectRoot: stageTmp }));
@@ -425,10 +425,12 @@ describe("Phase 1 (163): review_declaration_missing audit", () => {
     const hook = createAgentSettled(config);
     await hook.handler(ctx as any);
 
-    // Should have audit hook_skip_after_manual_advance (not review_declaration_missing)
+    // C2 still suppresses the stage-exit verify...
     const logPath = auditLogFileFor(join(stageTmp, ".pi", "audit"));
     const logContent = await readFile(logPath, "utf-8");
     expect(logContent).toContain("hook_skip_after_manual_advance");
+    // ...while the review decision chain (domain consumption) still ran.
+    expect(logContent).toContain("review_verdict_no_fresh_report");
     expect(logContent).not.toContain("review_declaration_missing");
 
     await rm(stageTmp, { recursive: true, force: true });
@@ -828,5 +830,99 @@ describe("225 Phase 3: review gate manual preselect & no-conclusion fall-through
       expect(audit).toContain("Code_Review_77_Config_Develop_Commit_2.md");
       await rm(stageTmp, { recursive: true, force: true });
     });
+  });
+});
+
+// ── 260 Phase 1 (S5a/D2): C2 only skips stage-exit verify, never domain consumption ──
+
+import { createInitialState, computeHash, deriveReportPath } from "../../core/design-review/state";
+import { deployDispatchAssets, reviewReportContent } from "../helpers";
+
+describe("260 Phase 1 (S5a/D2): advancedThisTurn does not skip domain consumption", () => {
+  it("design-review report ready + advancedThisTurn=true → coordinator consumes the report", async () => {
+    const root = join(tmpdir(), "pi-260-p1-dr-" + Date.now());
+    await mkdir(join(root, "docs"), { recursive: true });
+    const planDoc = join(root, "docs", "190_Feat_plan.md");
+    await writeFile(planDoc, "# Plan\nv1\n", "utf-8");
+    const planHash = computeHash("# Plan\nv1\n");
+    const config = makeTestConfig({ projectRoot: root });
+    deployDispatchAssets(config);
+    await initAuditLog(config);
+    const opId = "op-260-p1-dr";
+    await writeFile(
+      deriveReportPath(planDoc, 1),
+      reviewReportContent({
+        pipelineId: "pipe-test-001",
+        planDoc,
+        round: 1,
+        operationId: opId,
+        inputHash: planHash,
+        verdict: "FAIL",
+        issues: ["Missing error handling"],
+      }),
+      "utf-8",
+    );
+    const base = createInitialState(planDoc, "menu", planHash, "/tmp/owner.jsonl", {
+      pipelineId: "pipe-test-001",
+    });
+    const meta = makeTestMeta({
+      currentStage: "design-review",
+      requirementDoc: "docs/190_Feat.md",
+      pipelineId: "pipe-test-001",
+      advancedThisTurn: true,
+      designReview: {
+        ...base,
+        phase: "review_running",
+        operation: {
+          operationId: opId,
+          kind: "review",
+          stageVisitId: 1000,
+          attempt: 1,
+          dispatchState: "dispatched",
+          agentId: "agent-child-1",
+          inputHash: planHash,
+          round: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+      loopCycleCount: 0,
+    });
+    const ctx = createMockCtx(meta);
+
+    await createAgentSettled(config).handler(ctx as any);
+
+    expect(meta.currentStage).toBe("plan");
+    expect(meta.designReview?.phase).toBe("update_running");
+    const logContent = await readFile(auditLogFileFor(join(root, ".pi", "audit")), "utf-8");
+    expect(logContent).toContain("hook_skip_after_manual_advance");
+    expect(logContent).toContain("design_review_coordinator");
+
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("reviewPendingFail for this visit + advancedThisTurn=true → routeReviewFailAuto still fires", async () => {
+    const stageTmp = join(tmpdir(), "pi-260-p1-rpf-" + Date.now());
+    await mkdir(stageTmp, { recursive: true });
+    const config = makeTestConfig({ projectRoot: stageTmp });
+    await initAuditLog(config);
+    const visitStart = Date.now();
+    const meta = makeTestMeta({
+      currentStage: "review",
+      pipelineId: "pipe-260-p1-rpf",
+      stageStartTime: visitStart,
+      advancedThisTurn: true,
+      reviewPendingFail: { stageStartTime: visitStart, declaredAt: visitStart },
+    });
+    const ctx = createMockCtx(meta);
+
+    await createAgentSettled(config).handler(ctx as any);
+
+    expect(meta.currentStage).toBe("fix");
+    expect(meta.advancedThisTurn).toBeUndefined();
+    const logContent = await readFile(auditLogFileFor(join(stageTmp, ".pi", "audit")), "utf-8");
+    expect(logContent).toContain("review_auto_route_fix");
+
+    await rm(stageTmp, { recursive: true, force: true });
   });
 });

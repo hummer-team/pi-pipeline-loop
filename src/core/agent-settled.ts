@@ -496,17 +496,16 @@ export function createAgentSettled(
         }, "warn");
       }
 
-      // C2: Idempotent guard — skip verification if stage_advance already ran this turn
-      // This prevents duplicate verification noise after manual advance via tool.
-      if (meta.advancedThisTurn === true) {
+      // 260 Phase 1 (S5a/D2): the C2 flag only suppresses the ordinary
+      // stage-exit verify below; domain consumption (design-review coordinator
+      // and the review decision chain) always runs.
+      const skipExitVerify = meta.advancedThisTurn === true;
+      if (skipExitVerify) {
         await writeAuditLog("hook_skip_after_manual_advance", {
           pipelineId: meta.pipelineId,
           stage: meta.currentStage,
           reason: "advancedThisTurn=true, stage_advance already verified this turn",
         });
-        // 260 Phase 0 (S4): flag cleanup is centralized in the exit helper
-        // (`clearOwnerTurnFlagsAtExit` in the finally block).
-        return;
       }
 
       // Phase 0 (182) G5: Advance liveness guard.
@@ -520,7 +519,8 @@ export function createAgentSettled(
       // Child sessions skip this guard (they have their own settle semantics).
       try {
         const { isChild } = detectSessionRole(ctx);
-        if (!isChild) {
+        // 260 Phase 1 (S5a/D2): G5's deferred return must not swallow domain consumption.
+        if (!isChild && !skipExitVerify) {
           // 240 Phase 0: hygiene re-read at the judgement point (same precedent
           // as the design-review block below) — the settle-tail consume gate may
           // have dispatched or cleared queue entries after this handler captured
@@ -989,6 +989,11 @@ export function createAgentSettled(
           }
         }
       }
+
+      // 260 Phase 1 (S5a/D2): after a manual advance this turn, the ordinary
+      // stage-exit verify is suppressed (C2); domain consumption above has
+      // already run unconditionally.
+      if (skipExitVerify) return;
 
       // Phase 4 (162): confirm gate wiring.
       const ctxWithPi = { ...ctx, pi: ctx.pi, config };
