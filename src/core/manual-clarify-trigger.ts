@@ -22,7 +22,7 @@ import { isDormant } from "./dormancy";
 import { extractLastUserMessageEntry } from "./session-state";
 import { verifyOwnerWakeTurn } from "./stage-executor/turn-source";
 import { resolveAgentMention, enqueuePendingSpawn } from "../utils/subagent-rpc";
-import { parseClarifyTurnArgs, isBarePipelineTurn } from "../utils/clarify-args";
+import { parseClarifyTurnArgs, parseBarePipelineTurn } from "../utils/clarify-args";
 import { hasQueuedExecutor, scanActiveSpawnEvidence } from "../utils/spawn-evidence";
 import { CLARIFY_DISPATCH_DEDUPE_MS } from "./auto-pipeline/clarify-dispatch";
 import { computeStringHash } from "../utils/hash";
@@ -74,14 +74,11 @@ function recognizeClarifyTurn(
     }
   }
 
-  // Bare form: strict regex (human track never relaxes the tail).
-  if (isBarePipelineTurn(text, requirementDoc, false)) {
-    // Same strict pattern as isBarePipelineTurn, now with the capture group.
-    const re = new RegExp(`^${escapeRegExp(requirementDoc)}\\s*(\\d+\\s*答|full-und\\?|\\d+$)`);
-    const match = re.exec(text);
-    if (match) {
-      return { kind: "round", shape: "bare", args: match[1].trim() };
-    }
+  // Bare form: strict regex (human track never relaxes the tail). Single-source
+  // args extraction shares the recognition rule with `isBarePipelineTurn`.
+  const bareArgs = parseBarePipelineTurn(text, requirementDoc, false);
+  if (bareArgs !== null) {
+    return { kind: "round", shape: "bare", args: bareArgs };
   }
 
   return { kind: "skip", reason: "not_pipeline_turn" };

@@ -137,20 +137,21 @@ export function resolveClarifyDescription(
 }
 
 /**
- * Phase 1 / 179 (G2 layer ①): Detects a "bare" pipeline turn — a user message
- * that starts with the bound requirement document path followed by a round
- * argument, but lacks the `@agent` prefix the static signatures require.
+ * Phase 1 / 179 (G2 layer ①) + CR-1-2 single source: Parses a "bare" pipeline
+ * turn — a user message that starts with the bound requirement document path
+ * followed by a round argument, but lacks the `@agent` prefix the static
+ * signatures require — and returns the captured round args token.
  *
  * This covers the `agentMentions:"model"` deployment where pi-subagents rewrites
  * the @mention and the on-disk user message degrades to bare text.
  *
  * Examples (requirementDoc = "docs/design/x.md"):
- *   "docs/design/x.md 2 答"      → true
- *   "docs/design/x.md full-und?" → true
- *   "docs/design/x.md 1"         → true
- *   "docs/design/other.md 2 答"  → false (different doc — no false hit)
+ *   "docs/design/x.md 2 答"      → "2 答"
+ *   "docs/design/x.md full-und?" → "full-und?"
+ *   "docs/design/x.md 1"         → "1"
+ *   "docs/design/other.md 2 答"  → null (different doc — no false hit)
  *
- * Returns false when requirementDoc is unbound, preserving the existing
+ * Returns null when requirementDoc is unbound, preserving the existing
  * fail-open-to-non-pipeline behavior.
  *
  * @param message - The last user message text
@@ -159,21 +160,44 @@ export function resolveClarifyDescription(
  *   The plugin appends an instruction + `Pipeline: <id>` suffix after its own
  *   dispatch args, so a trailing suffix must not demote its own turn to
  *   ordinary chat. The STRICT branch stays byte-identical for humans.
+ * @returns The captured round args token (trimmed), or null when not a turn
+ */
+export function parseBarePipelineTurn(
+  message: string,
+  requirementDoc: string | undefined,
+  relaxTail: boolean,
+): string | null {
+  if (!requirementDoc) return null;
+  const doc = escapeRegExp(requirementDoc);
+  // strict: the historical source, byte-identical (human behaviour must not move).
+  if (!relaxTail) {
+    const match = new RegExp(`^${doc}\\s*(\\d+\\s*答|full-und\\?|\\d+$)`).exec(message);
+    return match ? match[1].trim() : null;
+  }
+  // relaxed (auto only): the self-dispatched prompt carries a trailing
+  // instruction + `Pipeline: <id>` marker after the args.
+  const match = new RegExp(`^${doc}\\s*(\\d+\\s*答|full-und\\?|\\d+)(?=\\s|$)`).exec(message);
+  return match ? match[1].trim() : null;
+}
+
+/**
+ * Phase 1 / 179 (G2 layer ①): Detects a "bare" pipeline turn — a user message
+ * that starts with the bound requirement document path followed by a round
+ * argument, but lacks the `@agent` prefix the static signatures require.
+ *
+ * Boolean form of {@link parseBarePipelineTurn}: the strict / relaxed
+ * recognition rule lives in that single parser so the predicate and the
+ * captured args can never drift apart (CR-1-2).
+ *
+ * Returns false when requirementDoc is unbound, preserving the existing
+ * fail-open-to-non-pipeline behavior.
  */
 export function isBarePipelineTurn(
   message: string,
   requirementDoc: string | undefined,
   relaxTail: boolean,
 ): boolean {
-  if (!requirementDoc) return false;
-  const doc = escapeRegExp(requirementDoc);
-  // strict: the historical source, byte-identical (human behaviour must not move).
-  if (!relaxTail) {
-    return new RegExp(`^${doc}\\s*(\\d+\\s*答|full-und\\?|\\d+$)`).test(message);
-  }
-  // relaxed (auto only): the self-dispatched prompt carries a trailing
-  // instruction + `Pipeline: <id>` marker after the args.
-  return new RegExp(`^${doc}\\s*(\\d+\\s*答|full-und\\?|\\d+)(?=\\s|$)`).test(message);
+  return parseBarePipelineTurn(message, requirementDoc, relaxTail) !== null;
 }
 
 /**
