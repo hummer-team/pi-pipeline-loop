@@ -879,6 +879,7 @@ export async function routeConfirmReject(
     ...stageMigrationResetCounters(),
     violations: [],
     advancedThisTurn: undefined,
+    deferredAdvance: undefined,
     confirmRejections: nextCount,
     // Phase 1 (180): clear any deferral stamp — the source stage visit is over,
     // so a leftover stamp must not leak into the target stage's deferral window.
@@ -2472,7 +2473,11 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
       if (currentStage === "review" && argReviewConclusion) {
         const outcome = await noteReviewRoundOutcomeForStageAdvancer(config, ctx, meta);
         if (outcome !== undefined) return outcome;
-        ctx.session.updateMeta({ reviewConclusionDeclared: true, reviewPendingFail: undefined });
+        ctx.session.updateMeta({
+          reviewConclusionDeclared: true,
+          reviewPendingFail: undefined,
+          deferredAdvance: undefined,
+        });
       }
       if (argReviewConclusion && currentStage !== "review") {
         // reviewConclusion passed in non-review stage — ignore and audit
@@ -2510,7 +2515,7 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
             currentStage: "review",
           };
         }
-        ctx.session.updateMeta({ reviewPendingFail: undefined });
+        ctx.session.updateMeta({ reviewPendingFail: undefined, deferredAdvance: undefined });
         const routed = await routeConfirmReject(config, ctx, meta, "review", "fix", meta.confirmRejections ?? 0, {
           reason: "reviewConclusion declared fail (explicit, no count)",
           auditEvent: "review_auto_route_fix",
@@ -2720,15 +2725,34 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
       // recorded. A live/queued executor defers with ZERO accounting (no
       // verifyAttempts, no stageExitRefusal, no loop cycle): this is a wait,
       // not a refusal.
+      const exitLivenessMeta = ctx.session.getMeta() ?? meta;
       const exitLiveness = checkExecutorExitLiveness(
         config,
-        ctx.session.getMeta() ?? meta,
+        exitLivenessMeta,
         currentStage,
       );
       if (exitLiveness.live) {
+        // 260 Phase 2 (S1): persist the deferred advance for the terminal seam.
+        const deferredBasis = exitLiveness.basis ?? "unknown";
+        ctx.session.updateMeta({
+          deferredAdvance: {
+            fromStage: currentStage,
+            stageStartTime: exitLivenessMeta.stageStartTime,
+            entry: "stage_advance",
+            basis: deferredBasis,
+            at: Date.now(),
+          },
+        });
+        await safeWriteAuditLog("deferred_advance_recorded", {
+          pipelineId: meta.pipelineId ?? "",
+          fromStage: currentStage,
+          stageStartTime: String(exitLivenessMeta.stageStartTime),
+          entry: "stage_advance",
+          basis: deferredBasis,
+        });
         await safeWriteStageAudit(config, "advance_deferred_stage_agent_live", meta, {
           entry: "stage_advance_tool",
-          basis: exitLiveness.basis ?? "unknown",
+          basis: deferredBasis,
         });
         return {
           success: false,
@@ -2879,6 +2903,7 @@ export function createStageAdvancer(config: PipelineConfig, deps?: StageAdvancer
         verifyConfigError: undefined,
         violations: [],
         advancedThisTurn: undefined,
+        deferredAdvance: undefined,
         precheckBlocked: undefined, // 189 Bug 3: clear hard-stop flag on stage transition
         transientRetryCount: undefined, // 189 Bug 1: clear retry counter on stage transition
         // 227 Phase 2 (D-8): the design-review domain state (or the child's

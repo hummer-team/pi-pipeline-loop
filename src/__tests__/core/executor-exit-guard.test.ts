@@ -180,9 +180,17 @@ describe("applyVerifyPass — defer with zero accounting", () => {
     expect(after.verifyAttempts).toBe(2);
     expect(after.stageVisitOrder ?? []).toHaveLength(0);
     expect(after.stageExitRefusal).toBeUndefined();
+    // 260 Phase 2 (S1): the deferred exit persists the debt for the terminal seam.
+    expect(after.deferredAdvance).toMatchObject({
+      fromStage: "develop",
+      stageStartTime: m.stageStartTime,
+      entry: "apply_verify_pass",
+      basis: "queued",
+    });
 
     const audit = readAudit();
     expect(audit).toContain("advance_deferred_stage_agent_live");
+    expect(audit).toContain("deferred_advance_recorded");
     expect(audit).toContain("entry=apply_verify_pass");
     expect(audit).toContain("basis=queued");
   });
@@ -206,6 +214,12 @@ describe("stage_advance tool — defer with zero accounting", () => {
     expect(res.message).toContain("Advance deferred");
     expect(res.currentStage).toBe("develop");
     expect(ctx.session.getMeta()!.currentStage).toBe("develop");
+    // 260 Phase 2 (S1): the tool exit deferral persists the debt.
+    expect(ctx.session.getMeta()!.deferredAdvance).toMatchObject({
+      fromStage: "develop",
+      entry: "stage_advance",
+      basis: "queued",
+    });
     expect(readAudit()).toContain("entry=stage_advance_tool");
   });
 });

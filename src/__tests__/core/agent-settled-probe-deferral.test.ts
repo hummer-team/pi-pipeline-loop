@@ -57,6 +57,7 @@ describe("agent-settled probe deferral cap (Phase 8)", () => {
       pipelineId,
       activeSpawns: makeReservedEntry(stage),
     });
+    const stageStart = meta.stageStartTime;
     let ctx = createMockCtx(meta);
     const hook = createAgentSettled(config);
 
@@ -73,6 +74,13 @@ describe("agent-settled probe deferral cap (Phase 8)", () => {
     let updatedMeta = ctx.session.getMeta();
     expect(updatedMeta.probeDeferralCount).toBe(1);
     expect(updatedMeta.probeDeferralStage).toBe(stage);
+    // 260 Phase 2 (S1): the G5 reserved-basis deferral persists the debt.
+    expect(updatedMeta.deferredAdvance).toMatchObject({
+      fromStage: stage,
+      stageStartTime: stageStart,
+      entry: "settle_g5",
+      basis: "reserved",
+    });
 
     meta = updatedMeta;
     meta.activeSpawns = makeReservedEntry(stage);
@@ -151,6 +159,12 @@ describe("agent-settled probe deferral cap (Phase 8)", () => {
     const updatedMeta = ctx.session.getMeta();
     expect(updatedMeta.probeDeferralCount).toBeUndefined();
     expect(updatedMeta.probeDeferralStage).toBeUndefined();
+    // 260 Phase 2 (S1): the G5 probe_live deferral persists the debt.
+    expect(updatedMeta.deferredAdvance).toMatchObject({
+      fromStage: "develop",
+      entry: "settle_g5",
+      basis: "probe_live",
+    });
   });
 
   it("reserved then stage change then reserved → count resets from 1 (no gave_up)", async () => {

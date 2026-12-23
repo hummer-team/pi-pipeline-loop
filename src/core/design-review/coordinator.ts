@@ -1527,6 +1527,7 @@ async function handleFail(
     ...stageMigrationResetCounters(),
     violations: [],
     advancedThisTurn: undefined,
+    deferredAdvance: undefined,
     designReview: failState,
     // 235 D10 (ii-a): reset the granted-write ledger in the SAME commit that
     // creates the update operation.
@@ -2973,6 +2974,7 @@ async function handleUpdateRunning(
     ...stageMigrationResetCounters(),
     violations: [],
     advancedThisTurn: undefined,
+    deferredAdvance: undefined,
     designReview: stateWithOperation,
   };
   const commitRes = strictCommitMeta(ctx.session, stagePatch, {

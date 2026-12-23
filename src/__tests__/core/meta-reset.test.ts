@@ -27,6 +27,13 @@ describe('meta-reset (203_Bug Phase 1)', () => {
     terminalWake: { agentId: "a", stage: "develop", visitOrder: 1, at: 1 },
     verifyAttempts: 4,
     currentStage: "review",
+    deferredAdvance: {
+      fromStage: "review",
+      stageStartTime: 123,
+      entry: "apply_verify_pass",
+      basis: "probe_live",
+      at: 456,
+    },
   } as Partial<SessionMeta>);
 
   describe('buildContinueResetFields', () => {
@@ -97,6 +104,8 @@ describe('meta-reset (203_Bug Phase 1)', () => {
       expect(check.contextFiles).toBeUndefined();
       expect(check.advancedThisTurn).toBeUndefined();
       expect(check.reviewConclusionDeclared).toBeUndefined();
+      // 260 Phase 2 (S1): a deferred advance is a per-visit debt.
+      expect(check.deferredAdvance).toBeUndefined();
       // 211 Phase 2: per-visit gate bookkeeping clears with the new period
       // (stageVisitOrder resets too, so a stale arm could re-wake on a
       // numeric visitOrder collision).

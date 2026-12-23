@@ -1421,3 +1421,31 @@ describe("219 Phase 6 — crash-resume identity seed (review round 3, issue 1)",
     await rm(TMP, { recursive: true, force: true });
   });
 });
+
+describe("260 Phase 2 (S1, DR-1-7): deferred advance invalidated on restart", () => {
+  it("owner session_start clears a persisted deferredAdvance and audits it", async () => {
+    const TMP = join(tmpdir(), "pi-ss-deferred-restart-" + Date.now());
+    await mkdir(TMP, { recursive: true });
+    const config = makeTestConfig({ projectRoot: TMP });
+    await initAuditLog(config);
+    const meta = makeTestMeta({
+      pipelineId: "pipe-ss-deferred",
+      currentStage: "develop",
+      deferredAdvance: {
+        fromStage: "develop",
+        stageStartTime: 1000,
+        entry: "apply_verify_pass",
+        basis: "probe_live",
+        at: 2000,
+      },
+    });
+    const ctx = createCtx(meta);
+
+    await createSessionStarter(config).handler(ctx as any);
+
+    expect(ctx.session.getMeta().deferredAdvance).toBeUndefined();
+    const audit = await readFile(auditLogFileFor(join(TMP, ".pi", "audit")), "utf-8");
+    expect(audit).toContain("deferred_advance_invalidated_on_restart");
+    await rm(TMP, { recursive: true, force: true });
+  });
+});

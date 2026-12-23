@@ -1359,6 +1359,21 @@ export interface SessionMeta {
   reviewPendingFail?: { stageStartTime: number; declaredAt: number };
 
   /**
+   * 260 Phase 2 (S1): persisted "advance owed" record written when a stage
+   * exit guard defers because the stage executor is still live. Visit-bound
+   * (`fromStage` + `stageStartTime`): a stage change or restart makes it
+   * stale. It is NOT a counter — one record per visit, overwritten
+   * idempotently, and consumed at most once by the terminal seam.
+   */
+  deferredAdvance?: {
+    fromStage: PipelineStage;
+    stageStartTime: number;
+    entry: string;
+    basis: string;
+    at: number;
+  };
+
+  /**
    * 225 Phase 5 (T1): R1/R2 baseline recorded at the commit-contract stage's
    * FIRST allowed git write of the visit (branch / HEAD / stash fingerprint).
    * Asserted by `reconcileGitInvariants` at verify time; RESET by the new

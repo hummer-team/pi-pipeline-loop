@@ -535,6 +535,23 @@ export function createAgentSettled(
             // the stall watchdog, so a counter cap here would only strand it.
             // A stage without a configured executor has nobody to wait for.
             if (hasQueuedExecutor(gateMeta, gateMeta.currentStage)) {
+              // 260 Phase 2 (S1): persist the deferred advance for the terminal seam.
+              ctx.session.updateMeta({
+                deferredAdvance: {
+                  fromStage: gateMeta.currentStage,
+                  stageStartTime: gateMeta.stageStartTime,
+                  entry: "settle_g5",
+                  basis: "queued",
+                  at: Date.now(),
+                },
+              });
+              await writeAuditLog("deferred_advance_recorded", {
+                pipelineId: gateMeta.pipelineId,
+                fromStage: gateMeta.currentStage,
+                stageStartTime: String(gateMeta.stageStartTime),
+                entry: "settle_g5",
+                basis: "queued",
+              });
               await writeAuditLog("advance_deferred_stage_agent_live", {
                 pipelineId: gateMeta.pipelineId,
                 stage: gateMeta.currentStage,
@@ -561,6 +578,22 @@ export function createAgentSettled(
                 if (meta.probeDeferralCount !== undefined || meta.probeDeferralStage !== undefined) {
                   ctx.session.updateMeta({ probeDeferralCount: undefined, probeDeferralStage: undefined });
                 }
+                ctx.session.updateMeta({
+                  deferredAdvance: {
+                    fromStage: gateMeta.currentStage,
+                    stageStartTime: gateMeta.stageStartTime,
+                    entry: "settle_g5",
+                    basis: liveEvidence.basis,
+                    at: Date.now(),
+                  },
+                });
+                await writeAuditLog("deferred_advance_recorded", {
+                  pipelineId: meta.pipelineId,
+                  fromStage: gateMeta.currentStage,
+                  stageStartTime: String(gateMeta.stageStartTime),
+                  entry: "settle_g5",
+                  basis: liveEvidence.basis,
+                });
                 await writeAuditLog("advance_deferred_stage_agent_live", {
                   pipelineId: meta.pipelineId,
                   stage: meta.currentStage,
@@ -626,7 +659,24 @@ export function createAgentSettled(
                   deferralCount: String(deferralCount),
                   ...(liveEvidence.agentId ? { agentId: liveEvidence.agentId } : {}),
                 });
-                ctx.session.updateMeta({ probeDeferralCount: deferralCount, probeDeferralStage: meta.currentStage });
+                ctx.session.updateMeta({
+                  probeDeferralCount: deferralCount,
+                  probeDeferralStage: meta.currentStage,
+                  deferredAdvance: {
+                    fromStage: gateMeta.currentStage,
+                    stageStartTime: gateMeta.stageStartTime,
+                    entry: "settle_g5",
+                    basis: liveEvidence.basis,
+                    at: Date.now(),
+                  },
+                });
+                await writeAuditLog("deferred_advance_recorded", {
+                  pipelineId: meta.pipelineId,
+                  fromStage: gateMeta.currentStage,
+                  stageStartTime: String(gateMeta.stageStartTime),
+                  entry: "settle_g5",
+                  basis: liveEvidence.basis,
+                });
                 return;
               }
             } else {
@@ -840,7 +890,7 @@ export function createAgentSettled(
         if (meta.reviewPendingFail) {
           if (meta.reviewPendingFail.stageStartTime !== meta.stageStartTime) {
             const debtStageStartTime = meta.reviewPendingFail.stageStartTime;
-            ctx.session.updateMeta({ reviewPendingFail: undefined });
+            ctx.session.updateMeta({ reviewPendingFail: undefined, deferredAdvance: undefined });
             await writeAuditLog("review_pending_fail_stale", {
               pipelineId: meta.pipelineId,
               stage: "review",
@@ -857,7 +907,11 @@ export function createAgentSettled(
             });
             return; // keep waiting for the executor to settle
           } else {
-            ctx.session.updateMeta({ reviewPendingFail: undefined, reviewConclusionDeclared: undefined });
+            ctx.session.updateMeta({
+              reviewPendingFail: undefined,
+              reviewConclusionDeclared: undefined,
+              deferredAdvance: undefined,
+            });
             await routeReviewFailAuto(config, ctx, meta, ui, {
               reason: "reviewConclusion declared fail (deferred, routed at settle)",
             });

@@ -172,6 +172,9 @@ export function buildNewPeriodResetFields(
     advancedThisTurn: undefined,
     reviewConclusionDeclared: undefined,
 
+    // 260 Phase 2 (S1): a deferred advance belongs to the previous visit chain.
+    deferredAdvance: undefined,
+
     // 225 Phase 2: the review round ledger is a PERIOD fact — a new period
     // starts at round 1 and no same-turn dispatch marker may survive it.
     reviewRound: undefined,

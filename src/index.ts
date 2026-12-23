@@ -26,6 +26,12 @@ import {
 } from "./utils/spawn-ledger";
 import { shouldEmitWithinWindow } from "./utils/audit-throttle";
 import { registerOwnerWakeObserver, setOwnerWakeDeps } from "./core/owner-wake";
+import {
+  createDeferredAdvanceTerminalObserver,
+  setDeferredAdvanceDeps,
+  retryDeferredAdvance,
+} from "./core/deferred-advance";
+import { createStageAdvancer, routeReviewFailAuto } from "./core/stage-advancer";
 import { registerOwnerEscalationObserver, setOwnerEscalationDeps } from "./core/owner-escalation";
 // 217 Phase 0 (T0.4): per-session delivery-handle registry + target-resolving
 // delivery service (F1/F2 — wake the OWNER, not the last hook runner).
@@ -59,7 +65,6 @@ import { createToolGuard } from "./core/tool-guard";
 import { createLoopBreaker } from "./core/loop-breaker";
 
 // Stage management tools
-import { createStageAdvancer } from "./core/stage-advancer";
 import { createLoopChecker } from "./core/loop-checker";
 import { createPipelineState } from "./core/pipeline-state";
 
@@ -166,6 +171,10 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
     // subscription belongs to this composition root, keeping the utils/
     // dependency one-way (registry → ledger, never the reverse).
     registerTerminalObserver(createSpawnLedgerTerminalObserver());
+    // 260 Phase 2 (S1, R1): the deferred-advance seam runs AFTER the ledger
+    // observer — the ledger must clear the liveness evidence before the seam
+    // judges `checkExecutorExitLiveness().live === false`.
+    registerTerminalObserver(createDeferredAdvanceTerminalObserver());
 
     // 203_Bug Phase 0 (RC1): the owner escalation observer is NOT registered
     // here. Owner and child sessions share this module in the same process, and
@@ -407,6 +416,33 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
             audit: wakeAudit,
             // Phase 2 / 200_Bug: fallback path - immediate status bar refresh at terminal event
             syncStatusBar: wakeSyncStatusBar,
+          });
+          // 260 Phase 2 (S1/S5b): deferred-advance seam deps (owner rctx closure).
+          setDeferredAdvanceDeps({
+            getMeta: () => rctx.session.getMeta(),
+            updateMeta: (patch) => rctx.session.updateMeta(patch),
+            getConfig: () => config,
+            retryAdvance: (record) =>
+              retryDeferredAdvance({
+                config,
+                ctx: rctx,
+                record,
+                ui: createPipelineUI(config),
+                ...(execFn ? { verificationOptions: { execFn } } : {}),
+              }),
+            routeReviewFail: async (meta) => {
+              await routeReviewFailAuto(config, rctx, meta, createPipelineUI(config), {
+                reason: "review fail declared (deferred, routed at terminal)",
+              });
+            },
+            notify: (message) => {
+              try {
+                rctx.ui.notify(message);
+              } catch {
+                // fail-open: UI errors must not break the seam
+              }
+            },
+            audit: wakeAudit,
           });
         }
 

@@ -217,6 +217,7 @@ export async function prepareDevelopTransition(args: {
     ...stageMigrationResetCounters(),
     violations: [],
     advancedThisTurn: undefined,
+    deferredAdvance: undefined,
     designReview: passReadyState,
   };
   const expected: MetaCommitExpectation = {

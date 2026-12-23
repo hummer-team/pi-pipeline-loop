@@ -639,6 +639,28 @@ export function createSessionStarter(
         });
       }
 
+      // 260 Phase 2 (S1, DR-1-7): a deferred advance belongs to a live executor
+      // of the PREVIOUS process. After a restart/reload that executor's terminal
+      // event can never reach this process, so the record is stale even though
+      // `stageStartTime` is unchanged — invalidate it on every owner session start.
+      if (!detectSessionRole(ctx).isChild) {
+        try {
+          const restartMeta = ctx.session.getMeta() as SessionMeta | undefined;
+          const deferred = restartMeta?.deferredAdvance;
+          if (restartMeta && deferred) {
+            ctx.session.updateMeta({ deferredAdvance: undefined });
+            await safeWriteAuditLog("deferred_advance_invalidated_on_restart", {
+              pipelineId: restartMeta.pipelineId,
+              fromStage: deferred.fromStage,
+              stageStartTime: String(deferred.stageStartTime),
+              entry: deferred.entry,
+            });
+          }
+        } catch {
+          // Fail-open: restart invalidation must never block session start.
+        }
+      }
+
       // Preload prompt-config cache (failure silently returns {} — never blocks session start)
       await loadPromptConfig(projectRoot);
 

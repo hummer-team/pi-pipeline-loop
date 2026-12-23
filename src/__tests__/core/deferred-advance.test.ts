@@ -1,0 +1,490 @@
+/**
+ * 260 Phase 2 (S1 + S5b): the deferred-advance terminal seam.
+ *
+ * Covers: record matching/consumption, visit staleness, liveness/frozen/dormant
+ * guards, single-flight, one-shot failure semantics, trigger-source identity
+ * guards (DR-2-1: executor identity + shared clarify/plan agent + fail-closed),
+ * manual/smart confirm boundaries, and reviewPendingFail repayment.
+ */
+import { describe, it, expect, afterEach } from "bun:test";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import type { PipelineConfig, PipelineStage, SessionMeta } from "../../types";
+import {
+  makeTestConfig,
+  makeTestMeta,
+  makeStageConfig,
+  createMockCtx,
+  deployDispatchAssets,
+  STAGE_LIST,
+  auditLogFileFor,
+} from "../helpers";
+import {
+  createDeferredAdvanceTerminalObserver,
+  setDeferredAdvanceDeps,
+  retryDeferredAdvance,
+} from "../../core/deferred-advance";
+import { createPipelineUI } from "../../core/pipeline-ui";
+import { initAuditLog } from "../../utils/auditLog";
+import { readFileSync } from "node:fs";
+import type { SubagentLifecycleEntry } from "../../utils/subagent-lifecycle-registry";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  setDeferredAdvanceDeps(null);
+  while (roots.length > 0) {
+    const root = roots.pop()!;
+    try {
+      rmSync(root, { recursive: true, force: true });
+    } catch {
+      // best-effort cleanup
+    }
+  }
+});
+
+function makeConfigWithAgents(overrides?: Partial<PipelineConfig>): { config: PipelineConfig; root: string } {
+  const root = mkdtempSync(join(tmpdir(), "pi-260-da-"));
+  roots.push(root);
+  const config = makeTestConfig({ projectRoot: root, ...overrides });
+  deployDispatchAssets(config);
+  return { config, root };
+}
+
+function makeEntry(overrides: Partial<SubagentLifecycleEntry> = {}): SubagentLifecycleEntry {
+  return {
+    agentType: "test-agent",
+    agentId: "agent-1",
+    stage: "clarify",
+    stageAt: "dispatch",
+    status: "terminal",
+    startedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+interface Harness {
+  config: PipelineConfig;
+  root: string;
+  ctx: ReturnType<typeof createMockCtx>;
+  audits: Array<{ event: string; payload: Record<string, unknown> }>;
+  retries: Array<{ record: SessionMeta["deferredAdvance"]; metaAtCall: SessionMeta | undefined }>;
+  routeCalls: number;
+  notified: string[];
+}
+
+function setupHarness(opts?: {
+  meta?: Partial<SessionMeta>;
+  config?: PipelineConfig;
+  retryImpl?: (record: NonNullable<SessionMeta["deferredAdvance"]>, meta: SessionMeta) => Promise<boolean> | boolean;
+}): Harness {
+  let config = opts?.config;
+  let root = "";
+  if (!config) {
+    const made = makeConfigWithAgents();
+    config = made.config;
+    root = made.root;
+  } else {
+    root = config.projectRoot;
+  }
+  const meta = makeTestMeta({
+    currentStage: "clarify",
+    pipelineId: "pipe-260-da",
+    ...opts?.meta,
+  });
+  const ctx = createMockCtx(meta);
+  const audits: Harness["audits"] = [];
+  const retries: Harness["retries"] = [];
+  const notified: string[] = [];
+  const harness: Harness = {
+    config,
+    root,
+    ctx,
+    audits,
+    retries,
+    routeCalls: 0,
+    notified,
+  };
+  setDeferredAdvanceDeps({
+    getMeta: () => ctx.session.getMeta(),
+    updateMeta: (patch) => {
+      ctx.session.updateMeta(patch);
+    },
+    getConfig: () => config!,
+    retryAdvance: async (record, metaAtCall) => {
+      retries.push({ record, metaAtCall: ctx.session.getMeta() ?? metaAtCall });
+      const impl = opts?.retryImpl;
+      return impl ? impl(record, metaAtCall) : true;
+    },
+    routeReviewFail: () => {
+      harness.routeCalls += 1;
+    },
+    notify: (message) => {
+      notified.push(message);
+    },
+    audit: (event, payload) => {
+      audits.push({ event, payload });
+    },
+  });
+  return harness;
+}
+
+function validRecord(meta: SessionMeta, overrides: Partial<NonNullable<SessionMeta["deferredAdvance"]>> = {}) {
+  return {
+    fromStage: meta.currentStage,
+    stageStartTime: meta.stageStartTime,
+    entry: "apply_verify_pass",
+    basis: "probe_live",
+    at: Date.now(),
+    ...overrides,
+  };
+}
+
+describe("260 Phase 2 (S1/S5b): deferred-advance terminal seam", () => {
+  it("matching dispatch-time terminal repays once and clears the record before the attempt", async () => {
+    const h = setupHarness({ meta: { currentStage: "clarify" } });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta);
+    const observer = createDeferredAdvanceTerminalObserver();
+
+    await observer(makeEntry({ agentType: "test-agent", stage: "clarify" }));
+
+    expect(h.retries.length).toBe(1);
+    expect(h.retries[0].record?.fromStage).toBe("clarify");
+    // Record consumed BEFORE the retry attempt (start of attempt).
+    expect(h.retries[0].metaAtCall?.deferredAdvance).toBeUndefined();
+    expect(h.ctx.session.getMeta()!.deferredAdvance).toBeUndefined();
+    expect(h.audits.some((a) => a.event === "deferred_advance_retried")).toBe(true);
+  });
+
+  it("visit-mismatched record is cleared as stale and never retried", async () => {
+    const h = setupHarness({ meta: { currentStage: "clarify", stageStartTime: 2000 } });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta, { stageStartTime: 1000 });
+    const observer = createDeferredAdvanceTerminalObserver();
+
+    await observer(makeEntry({ agentType: "test-agent" }));
+
+    expect(h.retries.length).toBe(0);
+    expect(h.ctx.session.getMeta()!.deferredAdvance).toBeUndefined();
+    expect(h.audits.some((a) => a.event === "deferred_advance_stale")).toBe(true);
+  });
+
+  it("keeps the record (no retry) while the stage executor is still live", async () => {
+    const h = setupHarness({
+      meta: {
+        currentStage: "clarify",
+        activeSpawns: {
+          clarify: { agentName: "test-agent", reserved: true, startedAt: Date.now() },
+        },
+      },
+    });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta);
+    const observer = createDeferredAdvanceTerminalObserver();
+
+    await observer(makeEntry({ agentType: "test-agent" }));
+
+    expect(h.retries.length).toBe(0);
+    expect(h.ctx.session.getMeta()!.deferredAdvance).toBeDefined();
+    expect(h.audits.some((a) => a.event === "deferred_advance_retried")).toBe(false);
+  });
+
+  it("does not retry while frozen or dormant", async () => {
+    const frozen = setupHarness({ meta: { currentStage: "clarify", flowState: "blocked" } });
+    const frozenMeta = frozen.ctx.session.getMeta()!;
+    frozenMeta.deferredAdvance = validRecord(frozenMeta);
+    await createDeferredAdvanceTerminalObserver()(makeEntry({ agentType: "test-agent" }));
+    expect(frozen.retries.length).toBe(0);
+    expect(frozen.ctx.session.getMeta()!.deferredAdvance).toBeDefined();
+
+    const dormant = setupHarness({ meta: { currentStage: "clarify" } });
+    const dormantMeta = dormant.ctx.session.getMeta()!;
+    dormantMeta.deferredAdvance = validRecord(dormantMeta);
+    dormantMeta.currentStage = "completed";
+    await createDeferredAdvanceTerminalObserver()(makeEntry({ agentType: "test-agent" }));
+    expect(dormant.retries.length).toBe(0);
+  });
+
+  it("single-flight: concurrent terminal events trigger at most one attempt", async () => {
+    let release!: (value: boolean) => void;
+    const gatePromise = new Promise<boolean>((resolve) => {
+      release = resolve;
+    });
+    const h = setupHarness({
+      meta: { currentStage: "clarify" },
+      retryImpl: () => gatePromise,
+    });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta);
+    const observer = createDeferredAdvanceTerminalObserver();
+
+    const first = observer(makeEntry({ agentType: "test-agent" }));
+    const second = observer(makeEntry({ agentType: "test-agent" }));
+    release(true);
+    await Promise.all([first, second]);
+
+    expect(h.retries.length).toBe(1);
+    expect(h.audits.filter((a) => a.event === "deferred_advance_retried").length).toBe(1);
+  });
+
+  it("failure is one-shot: verify fail applies applyVerifyFail once and later terminals do not retry", async () => {
+    const { config, root } = makeConfigWithAgents();
+    mkdirSync(join(root, "references", "spec"), { recursive: true });
+    writeFileSync(
+      join(root, "references", "spec", "verify.md"),
+      '---\nrules:\n  requiredFiles:\n    - "missing-deliverable.md"\n---\nBody\n',
+      "utf-8",
+    );
+    const stageWithVerify = {
+      ...config.stages.clarify,
+      verify: { require: true, verifyFile: "references/spec/verify.md", mode: "hook" as const },
+    };
+    const failingConfig = {
+      ...config,
+      stages: { ...config.stages, clarify: stageWithVerify as typeof config.stages.clarify },
+    } as PipelineConfig;
+    await initAuditLog(failingConfig);
+
+    const meta = makeTestMeta({ currentStage: "clarify", pipelineId: "pipe-260-fail" });
+    const ctx = createMockCtx(meta);
+    meta.deferredAdvance = validRecord(meta);
+    setDeferredAdvanceDeps({
+      getMeta: () => ctx.session.getMeta(),
+      updateMeta: (patch) => {
+        ctx.session.updateMeta(patch);
+      },
+      getConfig: () => failingConfig,
+      retryAdvance: (record) =>
+        retryDeferredAdvance({
+          config: failingConfig,
+          ctx: ctx as never,
+          record,
+          ui: createPipelineUI(failingConfig),
+        }),
+      routeReviewFail: () => {},
+      notify: () => {},
+      audit: () => {},
+    });
+
+    const observer = createDeferredAdvanceTerminalObserver();
+    await observer(makeEntry({ agentType: "test-agent" }));
+    const afterFirst = ctx.session.getMeta()!;
+    expect(afterFirst.deferredAdvance).toBeUndefined();
+    expect(afterFirst.verifyAttempts).toBe(1);
+
+    await observer(makeEntry({ agentType: "test-agent" }));
+    const afterSecond = ctx.session.getMeta()!;
+    expect(afterSecond.verifyAttempts).toBe(1);
+    const audit = readFileSync(auditLogFileFor(join(root, ".pi", "audit"), "pipe-260-fail"), "utf-8");
+    expect((audit.match(/auto_verify_fail/g) ?? []).length).toBe(1);
+  });
+
+  it("retry exception is audited and not re-armed", async () => {
+    const h = setupHarness({
+      meta: { currentStage: "clarify" },
+      retryImpl: () => {
+        throw new Error("boom");
+      },
+    });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta);
+    const observer = createDeferredAdvanceTerminalObserver();
+
+    await observer(makeEntry({ agentType: "test-agent" }));
+    await observer(makeEntry({ agentType: "test-agent" }));
+
+    expect(h.retries.length).toBe(1);
+    expect(h.ctx.session.getMeta()!.deferredAdvance).toBeUndefined();
+    expect(h.audits.filter((a) => a.event === "deferred_advance_retry_failed").length).toBe(1);
+  });
+
+  it("manual confirm mode presents the human gate instead of advancing", async () => {
+    const base = makeTestConfig();
+    const { config, root } = makeConfigWithAgents({
+      stages: {
+        ...base.stages,
+        review: { ...base.stages.review, confirm: { mode: "manual" } },
+      },
+    });
+    const meta = makeTestMeta({ currentStage: "review", pipelineId: "pipe-260-manual", requirementDoc: "docs/design/260_Feat.md" });
+    const ctx = createMockCtx(meta);
+    let selectCalls = 0;
+    ctx.ui.select = async () => {
+      selectCalls += 1;
+      return undefined;
+    };
+    const record = validRecord(meta);
+    const applied = await retryDeferredAdvance({
+      config,
+      ctx: ctx as never,
+      record,
+      ui: createPipelineUI(config),
+    });
+    expect(selectCalls).toBe(1);
+    expect(ctx.session.getMeta()!.currentStage).toBe("review");
+    // gate handled the settle; no auto-advance happened
+    expect(applied).toBe(true);
+    void root;
+  });
+
+  it("smart confirm mode also routes through the gate (never decides for the human)", async () => {
+    const base = makeTestConfig();
+    const { config } = makeConfigWithAgents({
+      stages: {
+        ...base.stages,
+        review: { ...base.stages.review, confirm: { mode: "smart" } },
+      },
+    });
+    const meta = makeTestMeta({ currentStage: "review", pipelineId: "pipe-260-smart", requirementDoc: "docs/design/260_Feat.md" });
+    const ctx = createMockCtx(meta);
+    let selectCalls = 0;
+    ctx.ui.select = async () => {
+      selectCalls += 1;
+      return undefined;
+    };
+    await retryDeferredAdvance({
+      config,
+      ctx: ctx as never,
+      record: validRecord(meta),
+      ui: createPipelineUI(config),
+    });
+    expect(selectCalls).toBe(1);
+    expect(ctx.session.getMeta()!.currentStage).toBe("review");
+  });
+
+  it("trigger-source guard: unrelated agent and orphan-terminal never repay (per-stage fixture)", async () => {
+    const stages = Object.fromEntries(
+      STAGE_LIST.map((s, i) => [
+        s,
+        makeStageConfig({
+          agentPath: `.pi/agents/${s}-agent.md`,
+          nextStage: STAGE_LIST[i + 1] ?? null,
+        }),
+      ]),
+    );
+    const { config, root } = makeConfigWithAgents({ stages: stages as never });
+    for (const s of STAGE_LIST) {
+      writeFileSync(join(root, ".pi/agents", `${s}-agent.md`), `---\nname: ${s}-agent\n---\nbody\n`, "utf-8");
+    }
+    const h = setupHarness({ config, meta: { currentStage: "clarify" } });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta);
+    const observer = createDeferredAdvanceTerminalObserver();
+
+    // Unrelated executor (plan stage's agent)
+    await observer(makeEntry({ agentType: "plan-agent" }));
+    expect(h.retries.length).toBe(0);
+    expect(h.ctx.session.getMeta()!.deferredAdvance).toBeDefined();
+
+    // Orphan terminal entry (stageAt=terminal is untrusted)
+    await observer(makeEntry({ agentType: "clarify-agent", stageAt: "terminal" }));
+    expect(h.retries.length).toBe(0);
+
+    // Pipeline mismatch on the optional pipelineId field rejects
+    await observer(makeEntry({ agentType: "clarify-agent", pipelineId: "pipe-other" }));
+    expect(h.retries.length).toBe(0);
+  });
+
+  it("resolveAgentMention returning null is fail-closed (no repayment, record kept)", async () => {
+    const { config } = makeConfigWithAgents();
+    // Point clarify at a missing agent file
+    config.stages.clarify = { ...config.stages.clarify, agentPath: ".pi/agents/missing-agent.md" };
+    const h = setupHarness({ config, meta: { currentStage: "clarify" } });
+    const meta = h.ctx.session.getMeta()!;
+    meta.deferredAdvance = validRecord(meta);
+
+    await createDeferredAdvanceTerminalObserver()(makeEntry({ agentType: "missing-agent" }));
+
+    expect(h.retries.length).toBe(0);
+    expect(h.ctx.session.getMeta()!.deferredAdvance).toBeDefined();
+  });
+
+  it("shared clarify/plan agent file makes BOTH stages repayable (DR-2-1)", async () => {
+    const base = makeTestConfig();
+    const sharedPath = ".pi/agents/feat-design-plan-agent.md";
+    const stages = Object.fromEntries(
+      STAGE_LIST.map((s, i) => [
+        s,
+        makeStageConfig({
+          agentPath: s === "clarify" || s === "plan" ? sharedPath : `.pi/agents/${s}-agent.md`,
+          nextStage: STAGE_LIST[i + 1] ?? null,
+        }),
+      ]),
+    );
+    const { config, root } = makeConfigWithAgents({
+      stages: { ...base.stages, ...stages } as never,
+    });
+    writeFileSync(join(root, sharedPath), "---\nname: feat-design-plan-agent\n---\nbody\n", "utf-8");
+
+    // clarify record
+    const clarifyHarness = setupHarness({ config, meta: { currentStage: "clarify" } });
+    const clarifyMeta = clarifyHarness.ctx.session.getMeta()!;
+    clarifyMeta.deferredAdvance = validRecord(clarifyMeta);
+    await createDeferredAdvanceTerminalObserver()(
+      makeEntry({ agentType: "feat-design-plan-agent", stage: "clarify" }),
+    );
+    expect(clarifyHarness.retries.length).toBe(1);
+    expect(clarifyHarness.retries[0].record?.fromStage).toBe("clarify");
+
+    // plan record (the exact DR-2-1 regression: plan resolves to the SAME mention)
+    const planHarness = setupHarness({
+      config,
+      meta: { currentStage: "plan", stageStartTime: 5000 },
+    });
+    const planMeta = planHarness.ctx.session.getMeta()!;
+    planMeta.deferredAdvance = validRecord(planMeta);
+    await createDeferredAdvanceTerminalObserver()(
+      makeEntry({ agentType: "feat-design-plan-agent", stage: "clarify" }),
+    );
+    expect(planHarness.retries.length).toBe(1);
+    expect(planHarness.retries[0].record?.fromStage).toBe("plan");
+  });
+
+  it("reviewPendingFail is repaid at the seam with the shared default fixture and is idempotent", async () => {
+    const stageStart = Date.now();
+    const h = setupHarness({
+      meta: {
+        currentStage: "review",
+        stageStartTime: stageStart,
+        reviewPendingFail: { stageStartTime: stageStart, declaredAt: stageStart },
+      },
+    });
+    const observer = createDeferredAdvanceTerminalObserver();
+    const entry = makeEntry({ agentType: "test-agent", stage: "review" });
+
+    await observer(entry);
+    expect(h.routeCalls).toBe(1);
+    expect(h.ctx.session.getMeta()!.reviewPendingFail).toBeUndefined();
+    expect(h.audits.some((a) => a.event === "review_pending_fail_routed_at_terminal")).toBe(true);
+
+    // Idempotent: the debt is gone, a second terminal does nothing.
+    await observer(entry);
+    expect(h.routeCalls).toBe(1);
+  });
+
+  it("reviewPendingFail is not routed while the review executor is live or the agent is unrelated", async () => {
+    const stageStart = Date.now();
+    const h = setupHarness({
+      meta: {
+        currentStage: "review",
+        stageStartTime: stageStart,
+        reviewPendingFail: { stageStartTime: stageStart, declaredAt: stageStart },
+        activeSpawns: {
+          review: { agentName: "test-agent", reserved: true, startedAt: Date.now() },
+        },
+      },
+    });
+    const observer = createDeferredAdvanceTerminalObserver();
+    await observer(makeEntry({ agentType: "test-agent", stage: "review" }));
+    expect(h.routeCalls).toBe(0);
+    expect(h.ctx.session.getMeta()!.reviewPendingFail).toBeDefined();
+
+    // clear live evidence; unrelated agent still must not trigger review routing
+    h.ctx.session.getMeta()!.activeSpawns = undefined;
+    await observer(makeEntry({ agentType: "other-agent", stage: "review" }));
+    expect(h.routeCalls).toBe(0);
+    expect(h.ctx.session.getMeta()!.reviewPendingFail).toBeDefined();
+  });
+});

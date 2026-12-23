@@ -614,17 +614,37 @@ export async function applyVerifyPass(
     // refusal — the executor's own terminal wake settles this stage again, and
     // deferring here is what removes the "just dispatched, now prove PASS"
     // contradiction (240 Goal 5(1)).
+    const exitLivenessMeta = ctx.session.getMeta() ?? meta;
     const exitLiveness = checkExecutorExitLiveness(
       ctx.config,
-      ctx.session.getMeta() ?? meta,
+      exitLivenessMeta,
       stageName,
     );
     if (exitLiveness.live) {
+      // 260 Phase 2 (S1): persist the deferred advance so the plugin's
+      // terminal seam can repay it without depending on any wake turn.
+      const deferredBasis = exitLiveness.basis ?? "unknown";
+      ctx.session.updateMeta({
+        deferredAdvance: {
+          fromStage: stageName,
+          stageStartTime: exitLivenessMeta.stageStartTime,
+          entry: "apply_verify_pass",
+          basis: deferredBasis,
+          at: Date.now(),
+        },
+      });
+      await writeAuditLog("deferred_advance_recorded", {
+        pipelineId: meta.pipelineId,
+        fromStage: stageName,
+        stageStartTime: String(exitLivenessMeta.stageStartTime),
+        entry: "apply_verify_pass",
+        basis: deferredBasis,
+      });
       await writeAuditLog("advance_deferred_stage_agent_live", {
         pipelineId: meta.pipelineId,
         stage: stageName,
         entry: "apply_verify_pass",
-        basis: exitLiveness.basis ?? "unknown",
+        basis: deferredBasis,
         method: opts.method,
       });
       if (opts.returnResult) {
@@ -789,6 +809,7 @@ export async function applyVerifyPass(
       verifyAttempts: 0, // Reset per-stage attempt counter on stage advance (168 Phase 0)
       violations: [],
       advancedThisTurn: undefined, // Clear C2 flag on stage transition
+      deferredAdvance: undefined, // Clear 260 deferred advance debt on stage transition
       reviewConclusionDeclared: undefined, // Clear 163 declaration flag on stage transition
       precheckBlocked: undefined, // 189 Bug 3: clear hard-stop flag on stage transition
       transientRetryCount: undefined, // 189 Phase 2: clear retry counter on stage transition
@@ -1530,7 +1551,12 @@ export async function autoAdvanceAfterVerify(
   /** M1 fix: optional flags for callers (e.g., skipped path suppresses auto_verify_pass audit) */
   options?: { skipPassAudit?: boolean; caller?: StageExitCaller; execFn?: ExecFn },
 ): Promise<StageAdvanceOutcome> {
-  const clearedMeta = { ...meta, advancedThisTurn: undefined, reviewConclusionDeclared: undefined };
+  const clearedMeta = {
+    ...meta,
+    advancedThisTurn: undefined,
+    reviewConclusionDeclared: undefined,
+    deferredAdvance: undefined,
+  };
 
   // 216 P1 (F1 / review R6-1): `returnResult:true` now ALWAYS yields a real
   // verdict (terminal included) — the chain branches on `verdict.success`,

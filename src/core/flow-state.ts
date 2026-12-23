@@ -1421,6 +1421,7 @@ export async function executeDecision(
         // await-human exit: unfreeze + migrate, NO degradedPass record.
         ctx.session.updateMeta({
           ...buildForwardStagePatch({ meta, prevStage: fromStage, toStage }),
+          deferredAdvance: undefined,
         });
         await safeWriteAuditLog("loop_exhausted_await_human", {
           pipelineId: meta.pipelineId,
@@ -1468,6 +1469,7 @@ export async function executeDecision(
         }, "warn");
         ctx.session.updateMeta({
           ...buildForwardStagePatch({ meta, prevStage: fromStage, toStage: "awaiting_human" }),
+          deferredAdvance: undefined,
         });
         return {
           success: true,
@@ -1480,6 +1482,7 @@ export async function executeDecision(
         ...meta,
         ...buildForwardStagePatch({ meta, prevStage: fromStage, toStage: "completed" as PipelineStage }),
         reviewPendingFail: undefined,
+        deferredAdvance: undefined,
         ...(degradedPassCandidate !== undefined ? { degradedPass: degradedPassCandidate } : {}),
       };
       const { enforceCompletionGate } = await import("./auto-pipeline/completion-gate");

@@ -69,7 +69,15 @@ function makeCtx(meta: SessionMeta) {
 
 describe("229 Phase 5: advance decision (reviewFix exit)", () => {
   it("awaiting-human target migrates with the SHARED forward patch (问题 3)", async () => {
-    const meta = reviewFrozenMeta();
+    const meta = reviewFrozenMeta({
+      deferredAdvance: {
+        fromStage: "review",
+        stageStartTime: 111,
+        entry: "apply_verify_pass",
+        basis: "probe_live",
+        at: 222,
+      },
+    });
     const ctx = makeCtx(meta);
     const res = await executeDecision(ctx as never, meta, "advance", makeTestConfig({
       stages: {
@@ -89,6 +97,8 @@ describe("229 Phase 5: advance decision (reviewFix exit)", () => {
     expect(after.verifyFailures).toEqual([]);
     expect(after.currentStage).toBe("awaiting_human");
     expect(after.flowState).toBe("running");
+    // 260 Phase 2 (S1): the advance migration clears any deferred advance debt.
+    expect(after.deferredAdvance).toBeUndefined();
   });
 
   it("no reviewFix ledger at the review stage ⇒ awaiting-human exit with NO degraded record (no debt to bind)", async () => {
