@@ -2379,6 +2379,15 @@ export interface PipelineConfig {
   takeoverStages?: PipelineStage[];
 
   /**
+   * 261 W2: inline stage-scoped SOP core rules derived single-source from the
+   * deployed references (`{piWorkDir}/references/sop.md` and
+   * `review-loop-contract.md`) as a `# SOP CORE RULES ({STAGE})` suffix
+   * section. Default: true (enabled). Explicit `false` disables the section
+   * and keeps the prompt byte-identical to the pre-feature baseline.
+   */
+  sopCoreInline?: boolean;
+
+  /**
    * 192 Phase 0: diagnostic record of the ORIGINAL configured nextStage targets
    * for the "plan" and "design-review" stages, captured by the JSON loader
    * BEFORE disabled-target reconnection rewrites them. Used to detect a
@@ -2825,6 +2834,13 @@ export interface PipelineJsonConfig {
    * is consumed at this level; stage-level `stages[x].verify` wins.
    */
   verify?: VerifyJsonConfig;
+
+  /**
+   * 261 W2: inline stage-scoped SOP core rules (default true). Explicit
+   * `false` restores the pre-feature prompt bytes. Non-boolean values warn
+   * and are ignored.
+   */
+  sopCoreInline?: boolean;
 
   /**
    * Maximum time (ms) to wait for a live same-named subagent to settle before

@@ -188,6 +188,9 @@ export function loadJsonConfig(jsonPath: string): PipelineJsonConfig {
     // and dropping it here made `config.verify` permanently undefined. Typed
     // through parseRequireCommitProofEntry (no truthy-string leakage).
     verify: parseTopLevelVerifyConfig(json.verify),
+    // 261 W2: inline SOP core rules switch — validated boolean passthrough
+    // (a non-boolean warns and is omitted; unconfigured keys stay absent).
+    ...parseTopLevelBooleanSwitch(json.sopCoreInline, "sopCoreInline"),
   };
 }
 
@@ -1119,6 +1122,27 @@ function parseVerifyBooleanSwitchEntry(
 }
 
 /**
+ * 261: parses a TOP-LEVEL boolean switch entry. Valid boolean →
+ * `{ [key]: v }`; missing/undefined → `{}`; non-boolean → warn + `{}` so the
+ * key is omitted (never leaks a truthy non-boolean, unconfigured shape stays
+ * untouched). Used by `loadJsonConfig` passthrough AND `resolvePipelineConfig`
+ * attach-only-when-configured.
+ */
+function parseTopLevelBooleanSwitch(
+  raw: unknown,
+  key: string,
+): Record<string, boolean> {
+  if (raw === undefined) return {};
+  if (typeof raw !== "boolean") {
+    console.warn(
+      `[pi-pipeline] Invalid ${key} "${String(raw)}" — expected boolean, ignoring`,
+    );
+    return {};
+  }
+  return { [key]: raw };
+}
+
+/**
  * 210 Phase 0: Parses the stage-level `verify.requireCommitProof` entry.
  * Valid boolean → `{ requireCommitProof: v }`; missing/undefined → `{}`;
  * non-boolean → warn + `{}` (option key omitted).
@@ -1779,6 +1803,9 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
     // 221 Phase 0: clarify protocol anchors; attached ONLY when the optional
     // `.pi/pipeline_loop_job.json` declares at least one key.
     ...(clarifyProtocol ? { clarifyProtocol } : {}),
+    // 261 W2: inline SOP core rules gate — attach ONLY when configured so
+    // unconfigured config-shape deep-equality assertions stay untouched.
+    ...parseTopLevelBooleanSwitch(json.sopCoreInline, "sopCoreInline"),
   };
 
   // 234: startup canonicalize validation — a non-empty allowOutsideRoot list
