@@ -7,7 +7,7 @@
  * manual/smart confirm boundaries, and reviewPendingFail repayment.
  */
 import { describe, it, expect, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { PipelineConfig, PipelineStage, SessionMeta } from "../../types";
@@ -19,6 +19,9 @@ import {
   deployDispatchAssets,
   STAGE_LIST,
   auditLogFileFor,
+  reviewReportContent,
+  makeRealisticManagerRegistry,
+  makeStrictSession,
 } from "../helpers";
 import {
   createDeferredAdvanceTerminalObserver,
@@ -27,14 +30,35 @@ import {
 } from "../../core/deferred-advance";
 import { createPipelineUI } from "../../core/pipeline-ui";
 import { initAuditLog } from "../../utils/auditLog";
-import { readFileSync } from "node:fs";
 import type { SubagentLifecycleEntry } from "../../utils/subagent-lifecycle-registry";
+import {
+  registerStarted,
+  registerTerminal,
+  registerTerminalObserver,
+  __resetLifecycleRegistry,
+} from "../../utils/subagent-lifecycle-registry";
+import {
+  setSpawnLedgerConfig,
+  setSpawnLedgerSession,
+  createSpawnLedgerTerminalObserver,
+  __resetSpawnLedger,
+} from "../../utils/spawn-ledger";
 import { applyVerifyPass } from "../../core/verify-advance";
+import {
+  createInitialState,
+  computeHash,
+  deriveReportPath,
+} from "../../core/design-review/state";
+import { coordinateDesignReview } from "../../core/design-review/coordinator";
 
 const roots: string[] = [];
+const MANAGER_KEY = Symbol.for("pi-subagents:manager");
 
 afterEach(() => {
   setDeferredAdvanceDeps(null);
+  __resetLifecycleRegistry();
+  __resetSpawnLedger();
+  delete (globalThis as Record<symbol, unknown>)[MANAGER_KEY];
   while (roots.length > 0) {
     const root = roots.pop()!;
     try {
@@ -745,5 +769,389 @@ describe("260 Phase 4 (S3): deferred visibility and retry failure feedback", () 
       await createDeferredAdvanceTerminalObserver()(makeEntry({ agentType: "test-agent" }));
       expect(trustedCalls, label).toBe(expectedCalls);
     }
+  });
+});
+
+// ── 260 fix round 2 (CR-2-1): design-review domain boundary guard e ──────────
+
+describe("260 CR-2-1: deferred seam yields to the design-review domain", () => {
+  interface DomainFixture {
+    root: string;
+    planDoc: string;
+    pipelineId: string;
+    opId: string;
+    planHash: string;
+    state: ReturnType<typeof createInitialState>;
+  }
+
+  function makeDomainFixture(name: string): DomainFixture {
+    const root = mkdtempSync(join(tmpdir(), `pi-260-${name}-`));
+    roots.push(root);
+    mkdirSync(join(root, "docs", "design"), { recursive: true });
+    writeFileSync(join(root, "docs", "design", "260_Feat.md"), "# 260_Feat\n", "utf-8");
+    const planDoc = join(root, "docs", "design", "260_Feat_Plan.md");
+    const pipelineId = `pipe-260-${name}`;
+    const opId = `op-${name}-1`;
+    return { root, planDoc, pipelineId, opId, planHash: "", state: undefined as never };
+  }
+
+  function makePlanDocWithMarker(fx: DomainFixture): void {
+    writeFileSync(
+      fx.planDoc,
+      "# Plan\ncontent\n\n## 用户确认：确认无误\n\n## User Confirmation: Confirmed\n",
+      "utf-8",
+    );
+    fx.planHash = computeHash(readFileSync(fx.planDoc, "utf-8"));
+  }
+
+  function makeDomainState(fx: DomainFixture): void {
+    fx.planHash = computeHash(readFileSync(fx.planDoc, "utf-8"));
+    fx.state = createInitialState(fx.planDoc, "menu", fx.planHash, "/x/owner.json", {
+      pipelineId: fx.pipelineId,
+    });
+  }
+
+  function wireSeam(
+    config: PipelineConfig,
+    ctx: ReturnType<typeof createMockCtx>,
+    audits: Array<{ event: string; payload: Record<string, unknown> }>,
+  ) {
+    __resetLifecycleRegistry();
+    __resetSpawnLedger();
+    setSpawnLedgerConfig(config);
+    setSpawnLedgerSession({
+      getMeta: () => ctx.session.getMeta(),
+      updateMeta: (patch) => ctx.session.updateMeta(patch),
+    });
+    setDeferredAdvanceDeps({
+      getMeta: () => ctx.session.getMeta(),
+      updateMeta: (patch) => ctx.session.updateMeta(patch),
+      getConfig: () => config,
+      retryAdvance: (record) =>
+        retryDeferredAdvance({ config, ctx: ctx as never, record, ui: createPipelineUI(config) }),
+      routeReviewFail: () => {},
+      notify: () => {},
+      audit: (event, payload) => audits.push({ event, payload }),
+    });
+    registerTerminalObserver(createSpawnLedgerTerminalObserver());
+    let seam: Promise<void> = Promise.resolve();
+    registerTerminalObserver((entry) => {
+      seam = createDeferredAdvanceTerminalObserver()(entry);
+    });
+    return (agentType: string, agentId: string, stage: string): Promise<void> => {
+      const pipelineId = ctx.session.getMeta()?.pipelineId ?? "";
+      registerStarted(agentType, agentId, stage, pipelineId);
+      registerTerminal(agentType, agentId, "terminal", "completed", stage, pipelineId);
+      return seam;
+    };
+  }
+
+  it("case A: design-review review_running FAIL report + G5 record → terminal yields (no auto-advance, no consumption)", async () => {
+    const fx = makeDomainFixture("dr-g5");
+    writeFileSync(fx.planDoc, "# Plan\ncontent\n", "utf-8");
+    mkdirSync(join(fx.root, "references", "design-review_spec"), { recursive: true });
+    writeFileSync(
+      join(fx.root, "references", "design-review_spec", "verify.md"),
+      '---\nrules:\n  path: "{designDir}/Design_Review_*_*.md"\n  groups:\n    - name: design-review-report-ready\n      ruleMode: and\n      rules:\n        - type: requiredFile\n        - type: fileContentPattern\n          patterns: ["^\\\\*\\\\*Design Review:\\\\s*(PASS|FAIL)\\\\*\\\\*"]\n---\n',
+      "utf-8",
+    );
+    makeDomainState(fx);
+    writeFileSync(
+      deriveReportPath(fx.planDoc, 1),
+      reviewReportContent({
+        pipelineId: fx.pipelineId,
+        planDoc: fx.planDoc,
+        round: 1,
+        operationId: fx.opId,
+        inputHash: fx.planHash,
+        verdict: "FAIL",
+        issues: ["missing rollback plan"],
+      }),
+      "utf-8",
+    );
+    const base = makeTestConfig({ projectRoot: fx.root });
+    const config = {
+      ...base,
+      stages: {
+        ...base.stages,
+        "design-review": {
+          ...base.stages["design-review"],
+          nextStage: "develop" as PipelineStage,
+          confirm: { mode: "manual" as const },
+          verify: {
+            require: true,
+            verifyFile: "references/design-review_spec/verify.md",
+            mode: "hook" as const,
+          },
+        },
+      },
+    } as PipelineConfig;
+    deployDispatchAssets(config);
+    await initAuditLog(config);
+
+    const stageStart = Date.now();
+    const meta = makeTestMeta({
+      currentStage: "design-review",
+      pipelineId: fx.pipelineId,
+      requirementDoc: "docs/design/260_Feat.md",
+      stageStartTime: stageStart,
+      activeSpawns: {
+        "design-review": { agentName: "test-agent", agentId: "agent-review-1", startedAt: Date.now() },
+      },
+      designReview: {
+        ...fx.state,
+        phase: "review_running" as const,
+        operation: {
+          operationId: fx.opId,
+          kind: "review" as const,
+          stageVisitId: 1000,
+          attempt: 1,
+          dispatchState: "dispatched" as const,
+          agentId: "agent-review-1",
+          inputHash: fx.planHash,
+          round: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+      loopCycleCount: 0,
+    });
+    meta.deferredAdvance = {
+      fromStage: "design-review",
+      stageStartTime: stageStart,
+      entry: "settle_g5",
+      basis: "probe_live",
+      at: Date.now(),
+    };
+    const ctx = createMockCtx(meta);
+    (globalThis as Record<symbol, unknown>)[MANAGER_KEY] = makeRealisticManagerRegistry({
+      "agent-review-1": "running",
+    });
+    const audits: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    const drive = wireSeam(config, ctx, audits);
+
+    await drive("test-agent", "agent-review-1", "design-review");
+
+    const after = ctx.session.getMeta()!;
+    expect(after.currentStage).toBe("design-review");
+    expect(after.designReview?.phase).toBe("review_running");
+    expect(after.designReview?.decision ?? null).toBeNull();
+    expect(after.deferredAdvance).toMatchObject({
+      fromStage: "design-review",
+      entry: "settle_g5",
+      basis: "probe_live",
+    });
+    expect(after.verifyAttempts ?? 0).toBe(0);
+    expect(audits.some((a) => a.event === "deferred_advance_yielded_to_domain")).toBe(true);
+    expect(audits.some((a) => a.event === "deferred_advance_retried")).toBe(false);
+    expect(audits.some((a) => a.event === "deferred_advance_retry_failed")).toBe(false);
+    const auditPath = auditLogFileFor(join(fx.root, ".pi", "audit"), fx.pipelineId);
+    const audit = existsSync(auditPath) ? readFileSync(auditPath, "utf-8") : "";
+    expect(audit).not.toContain("auto_verify_pass");
+  });
+
+  it("case B: update_running plan G5 record → seam yields, coordinator still pauses new-decision", async () => {
+    const fx = makeDomainFixture("update");
+    makePlanDocWithMarker(fx);
+    mkdirSync(join(fx.root, "references", "spec"), { recursive: true });
+    writeFileSync(
+      join(fx.root, "references", "spec", "verify.md"),
+      '---\nrules:\n  path: "docs/design/*_Plan.md"\n  groups:\n    - name: plan-ready\n      ruleMode: and\n      rules:\n        - type: requiredFile\n        - type: fileContentPattern\n          patterns: ["^## (用户确认|User Confirmation)"]\n---\n',
+      "utf-8",
+    );
+    makeDomainState(fx);
+    const base = makeTestConfig({ projectRoot: fx.root });
+    const config = {
+      ...base,
+      stages: {
+        ...base.stages,
+        plan: {
+          ...base.stages.plan,
+          nextStage: "design-review" as PipelineStage,
+          allowedWritePaths: ["**"],
+          confirm: { mode: "auto" as const },
+          verify: { require: true, verifyFile: "references/spec/verify.md", mode: "hook" as const },
+        },
+      },
+    } as PipelineConfig;
+    deployDispatchAssets(config);
+    await initAuditLog(config);
+
+    const stageStart = Date.now();
+    const meta = makeTestMeta({
+      currentStage: "plan",
+      pipelineId: fx.pipelineId,
+      requirementDoc: "docs/design/260_Feat.md",
+      stageStartTime: stageStart,
+      designReview: {
+        ...fx.state,
+        phase: "update_running" as const,
+        operation: {
+          operationId: fx.opId,
+          kind: "update" as const,
+          stageVisitId: stageStart,
+          attempt: 1,
+          dispatchState: "dispatched" as const,
+          agentId: "agent-update-1",
+          inputHash: fx.planHash,
+          round: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+      loopCycleCount: 0,
+    });
+    const record = {
+      fromStage: "plan" as const,
+      stageStartTime: stageStart,
+      entry: "settle_g5",
+      basis: "probe_live",
+      at: Date.now(),
+    };
+    meta.deferredAdvance = record;
+    const ctx = createMockCtx(meta);
+    (ctx as unknown as { pi: unknown }).pi = { sendUserMessage: () => {} };
+    const audits: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    const drive = wireSeam(config, ctx, audits);
+
+    await drive("test-agent", "agent-update-1", "plan");
+    const after = ctx.session.getMeta()!;
+    expect(after.currentStage).toBe("plan");
+    expect(after.deferredAdvance).toMatchObject({
+      fromStage: "plan",
+      entry: "settle_g5",
+      basis: "probe_live",
+    });
+    expect(after.verifyAttempts ?? 0).toBe(0);
+    expect(audits.some((a) => a.event === "deferred_advance_yielded_to_domain")).toBe(true);
+    expect(audits.some((a) => a.event === "deferred_advance_retried")).toBe(false);
+    const auditPath = auditLogFileFor(join(fx.root, ".pi", "audit"), fx.pipelineId);
+    const audit = existsSync(auditPath) ? readFileSync(auditPath, "utf-8") : "";
+    expect(audit).not.toContain("auto_verify_pass");
+
+    // Direct retry recheck: fresh-meta guard e yields as a no-op (probe B shape).
+    const direct = await retryDeferredAdvance({
+      config,
+      ctx: ctx as never,
+      record,
+      ui: createPipelineUI(config),
+    });
+    expect(direct).toBe(true);
+    expect(ctx.session.getMeta()!.currentStage).toBe("plan");
+    expect(ctx.session.getMeta()!.designReview?.phase).toBe("update_running");
+    const directAuditPath = auditLogFileFor(join(fx.root, ".pi", "audit"), fx.pipelineId);
+    expect(existsSync(directAuditPath) ? readFileSync(directAuditPath, "utf-8") : "").toContain(
+      "deferred_advance_yielded_to_domain",
+    );
+
+    // The coordinator's receipt consumption still reaches paused(new-decision).
+    const strict = makeStrictSession(ctx.session.getMeta()!);
+    const r = await coordinateDesignReview(
+      {
+        config,
+        session: strict as never,
+        verificationResult: {
+          designReviewOutcome: { kind: "paused", reason: "new-decision" },
+        } as never,
+        ui: { notify: () => {} },
+      },
+      strict.getMeta()!,
+      "settle",
+    );
+    expect((r as { reason?: string }).reason ?? "").toBe("paused:new-decision");
+    const afterCoord = strict.getMeta()!;
+    expect(afterCoord.designReview?.phase).toBe("paused");
+    expect(afterCoord.designReview?.pauseReason).toBe("new-decision");
+  });
+
+  it("case C: repeat terminals stay yielded (not attempts); domain finished resumes repayment", async () => {
+    const fx = makeDomainFixture("resume");
+    makePlanDocWithMarker(fx);
+    mkdirSync(join(fx.root, "references", "spec"), { recursive: true });
+    writeFileSync(
+      join(fx.root, "references", "spec", "verify.md"),
+      '---\nrules:\n  path: "docs/design/*_Plan.md"\n  groups:\n    - name: plan-ready\n      ruleMode: and\n      rules:\n        - type: requiredFile\n        - type: fileContentPattern\n          patterns: ["^## (用户确认|User Confirmation)"]\n---\n',
+      "utf-8",
+    );
+    makeDomainState(fx);
+    const base = makeTestConfig({ projectRoot: fx.root });
+    const config = {
+      ...base,
+      stages: {
+        ...base.stages,
+        plan: {
+          ...base.stages.plan,
+          nextStage: "design-review" as PipelineStage,
+          allowedWritePaths: ["**"],
+          confirm: { mode: "auto" as const },
+          verify: { require: true, verifyFile: "references/spec/verify.md", mode: "hook" as const },
+        },
+      },
+    } as PipelineConfig;
+    deployDispatchAssets(config);
+    await initAuditLog(config);
+
+    const stageStart = Date.now();
+    const meta = makeTestMeta({
+      currentStage: "plan",
+      pipelineId: fx.pipelineId,
+      requirementDoc: "docs/design/260_Feat.md",
+      stageStartTime: stageStart,
+      designReview: {
+        ...fx.state,
+        phase: "update_running" as const,
+        operation: {
+          operationId: fx.opId,
+          kind: "update" as const,
+          stageVisitId: stageStart,
+          attempt: 1,
+          dispatchState: "dispatched" as const,
+          agentId: "agent-update-1",
+          inputHash: fx.planHash,
+          round: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+      loopCycleCount: 0,
+    });
+    const record = {
+      fromStage: "plan" as const,
+      stageStartTime: stageStart,
+      entry: "settle_g5",
+      basis: "probe_live",
+      at: Date.now(),
+    };
+    meta.deferredAdvance = record;
+    const ctx = createMockCtx(meta);
+    (ctx as unknown as { pi: unknown }).pi = { sendUserMessage: () => {} };
+    const audits: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    const drive = wireSeam(config, ctx, audits);
+
+    await drive("test-agent", "agent-update-1", "plan");
+    await drive("test-agent", "agent-update-1", "plan");
+    const yielded = ctx.session.getMeta()!;
+    expect(yielded.currentStage).toBe("plan");
+    expect(yielded.verifyAttempts ?? 0).toBe(0);
+    expect(yielded.deferredAdvance).toBeDefined();
+    expect(audits.filter((a) => a.event === "deferred_advance_yielded_to_domain").length).toBe(2);
+    expect(audits.some((a) => a.event === "deferred_advance_retry_failed")).toBe(false);
+    expect(audits.some((a) => a.event === "deferred_advance_retried")).toBe(false);
+
+    // Domain reaches a legal terminal phase (finished → ordinary): the same
+    // visit's record is now repayable through the shared verify+advance path.
+    ctx.session.updateMeta({
+      designReview: { ...yielded.designReview!, phase: "finished" },
+    });
+    const ok = await retryDeferredAdvance({
+      config,
+      ctx: ctx as never,
+      record,
+      ui: createPipelineUI(config),
+    });
+    expect(ok).toBe(true);
+    const resumed = ctx.session.getMeta()!;
+    expect(resumed.currentStage).toBe("design-review");
+    expect(resumed.verifyAttempts ?? 0).toBe(0);
   });
 });

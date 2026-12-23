@@ -29,6 +29,8 @@ import {
   maybeHandleConfirmGate,
 } from "./stage-advancer";
 import { extractAssistantMessages, extractToolCallRecords } from "./session-state";
+import { classifyDesignReviewFlow } from "./design-review/state";
+import { writeAuditLog } from "../utils/auditLog";
 import { docsDirsOf } from "../docs-paths";
 
 export type DeferredAdvanceRecord = NonNullable<SessionMeta["deferredAdvance"]>;
@@ -142,6 +144,21 @@ async function handleTerminalEntry(entry: SubagentLifecycleEntry): Promise<void>
   if (!meta) return;
   // Guard d: never repay while frozen or dormant.
   if (isFrozen(meta) || isDormant(meta)) return;
+
+  // Guard e (CR-2-1): design-review domain boundary. While the domain owns the
+  // flow (any non-ordinary classification: review/update/pass_ready/paused),
+  // the coordinator exclusively drives progress. Yield WITHOUT repaying,
+  // consuming the record, or counting an attempt. The record is reclaimed by
+  // the existing invalidation paths (visit move / restart / stale visit).
+  if (classifyDesignReviewFlow(meta).kind !== "ordinary") {
+    deps.audit("deferred_advance_yielded_to_domain", {
+      pipelineId: meta.pipelineId ?? "",
+      fromStage: meta.deferredAdvance?.fromStage ?? meta.currentStage,
+      phase: meta.designReview?.phase ?? "",
+      operationKind: meta.designReview?.operation?.kind ?? "",
+    });
+    return;
+  }
 
   const config = deps.getConfig();
   const record = meta.deferredAdvance;
@@ -294,6 +311,18 @@ export async function retryDeferredAdvance(args: {
   const { config, ctx, record, ui } = args;
   const meta = ctx.session.getMeta();
   if (!meta) return true;
+  // Guard e recheck (CR-2-1): fresh-meta defense in depth for the window in
+  // which the design-review domain became active after the observer check.
+  // This is a no-op yield, not a failed attempt: no verify, no attempt count.
+  if (classifyDesignReviewFlow(meta).kind !== "ordinary") {
+    await writeAuditLog("deferred_advance_yielded_to_domain", {
+      pipelineId: meta.pipelineId ?? "",
+      fromStage: record.fromStage,
+      phase: meta.designReview?.phase ?? "",
+      operationKind: meta.designReview?.operation?.kind ?? "",
+    });
+    return true;
+  }
   if (meta.currentStage !== record.fromStage || meta.stageStartTime !== record.stageStartTime) {
     return true; // visit moved on — nothing to replay
   }
