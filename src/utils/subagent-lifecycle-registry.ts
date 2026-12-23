@@ -114,6 +114,14 @@ type TerminalObserver = (entry: SubagentLifecycleEntry) => void;
 const terminalObservers: Set<TerminalObserver> = new Set();
 
 /**
+ * Started observer registry (260 Phase 3 / S2): symmetric with terminal
+ * observers so a new run of a reused agentId can invalidate stale wake dedup
+ * state. Observers fire synchronously in registration order and are fail-safe.
+ */
+type StartedObserver = (entry: SubagentLifecycleEntry) => void;
+const startedObservers: Set<StartedObserver> = new Set();
+
+/**
  * Registers a terminal observer. Called after each terminal event registration.
  * Phase 1 (G1-1/G1-2) uses this to check if owner wake is needed.
  *
@@ -128,6 +136,24 @@ export function registerTerminalObserver(observer: TerminalObserver): () => void
 /** Notify all registered terminal observers of a terminal event */
 function notifyTerminalObservers(entry: SubagentLifecycleEntry): void {
   for (const observer of terminalObservers) {
+    try { observer(entry); } catch { /* observer errors must not break registration */ }
+  }
+}
+
+/**
+ * Registers a started observer, called after each `registerStarted`.
+ *
+ * @param observer - Function to call with the started entry
+ * @returns Cleanup function that removes the observer
+ */
+export function registerStartedObserver(observer: StartedObserver): () => void {
+  startedObservers.add(observer);
+  return () => { startedObservers.delete(observer); };
+}
+
+/** Notify all registered started observers of a new run. */
+function notifyStartedObservers(entry: SubagentLifecycleEntry): void {
+  for (const observer of startedObservers) {
     try { observer(entry); } catch { /* observer errors must not break registration */ }
   }
 }
@@ -192,6 +218,10 @@ export function registerStarted(
     pipelineId: pipelineId ?? "",
     startedAt: now,
   });
+
+  // 260 Phase 3 (S2): a new started entry is evidence of a NEW run for this
+  // agentId (reused ids are common) — observers may invalidate stale stamps.
+  notifyStartedObservers(entry);
 }
 
 /**
@@ -483,4 +513,5 @@ export function __resetLifecycleRegistry(): void {
   registry.clear();
   _ownerMetaAccessor = null;
   terminalObservers.clear();
+  startedObservers.clear();
 }

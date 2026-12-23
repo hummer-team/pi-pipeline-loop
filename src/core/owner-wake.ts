@@ -91,6 +91,33 @@ export function setOwnerWakeDeps(deps: OwnerWakeDeps | null): void {
 }
 
 /**
+ * Creates the started observer that invalidates a stale `terminalWake` stamp
+ * when the same agentId starts a NEW run (260 Phase 3 / S2).
+ *
+ * The wake dedup triple is (agentId, stage, visitOrder); a reused agentId in
+ * the same stage visit otherwise matches its old stamp forever. A new started
+ * event is new-run evidence, so the old stamp must be dropped.
+ */
+export function createOwnerWakeStartedObserver(): (entry: SubagentLifecycleEntry) => void {
+  return (entry: SubagentLifecycleEntry) => {
+    try {
+      if (!_ownerWakeDeps) return;
+      const meta = _ownerWakeDeps.getMeta();
+      const stamp = meta?.terminalWake;
+      if (!meta || !stamp || stamp.agentId !== entry.agentId) return;
+      _ownerWakeDeps.updateMeta({ terminalWake: undefined });
+      _ownerWakeDeps.audit("owner_wake_stamp_invalidated", {
+        agentId: entry.agentId,
+        stage: stamp.stage,
+        reason: "new-run",
+      });
+    } catch {
+      // Fail-safe: observer errors must not break lifecycle registration.
+    }
+  };
+}
+
+/**
  * Registers the owner wake observer.
  * Called once during plugin init (owner instance only).
  *

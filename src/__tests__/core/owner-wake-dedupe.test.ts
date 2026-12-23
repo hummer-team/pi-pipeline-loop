@@ -22,7 +22,18 @@ import { join } from "node:path";
 import { deliverOwnerWakeOnce } from "../../core/owner-wake-dedupe";
 import { spawnStageSubagent, setOwnerWakeOnceHook } from "../../utils/subagent-rpc";
 import { __resetOwnerDeliveryRegistry } from "../../core/owner-delivery-registry";
-import { initAuditLog, __resetAuditDirPath, __resetAuditRoutingState } from "../../utils/auditLog";
+import { initAuditLog, safeWriteAuditLog, __resetAuditDirPath, __resetAuditRoutingState } from "../../utils/auditLog";
+import {
+  createOwnerWakeStartedObserver,
+  registerOwnerWakeObserver,
+  setOwnerWakeDeps,
+} from "../../core/owner-wake";
+import {
+  registerStarted,
+  registerTerminal,
+  registerStartedObserver,
+  __resetLifecycleRegistry,
+} from "../../utils/subagent-lifecycle-registry";
 import { makeTestConfig, makeTestMeta, createMockEventBus, deployDispatchAssets } from "../helpers";
 import type { PipelineConfig, PipelineStage, SessionMeta } from "../../types";
 
@@ -86,6 +97,8 @@ afterEach(() => {
   __resetAuditDirPath();
   __resetAuditRoutingState();
   setOwnerWakeOnceHook(null);
+  setOwnerWakeDeps(null);
+  __resetLifecycleRegistry();
 });
 
 describe("218 T1.3: deliverOwnerWakeOnce turn-keyed dedupe", () => {
@@ -202,5 +215,54 @@ describe("218 T1.3: child-route wake hook (fail-open)", () => {
     expect(audit).toContain("delivered=false");
     expect(audit).toContain("deduped=false");
     expect(countEvents(audit, "pending_spawn_wake_delivered")).toBe(0);
+  });
+});
+
+describe("260 Phase 3 (S2): same-agentId rerun invalidates the stale wake stamp", () => {
+  it("started → old terminalWake cleared → terminal wakes again (no dedup)", async () => {
+    const h = await makeDedupeHarness({
+      currentStage: "develop",
+      activeSpawns: { develop: { agentName: "test-agent", agentId: "agent-rerun", startedAt: Date.now() } },
+      pendingSpawns: { develop: { agentName: "test-agent", requestedAt: Date.now(), attempts: 0 } },
+      terminalWake: { agentId: "agent-rerun", stage: "develop" as PipelineStage, visitOrder: 0, at: Date.now() - 1000 },
+    });
+
+    const events: string[] = [];
+    setOwnerWakeDeps({
+      getMeta: () => h.session.getMeta(),
+      updateMeta: (patch) => { h.session.updateMeta(patch); },
+      sendFollowUp: () => {},
+      audit: (event, payload) => {
+        events.push(event);
+        void safeWriteAuditLog(event, payload as Record<string, string | boolean>);
+      },
+      syncStatusBar: () => {},
+    });
+    const offTerminal = registerOwnerWakeObserver();
+    const offStarted = registerStartedObserver(createOwnerWakeStartedObserver());
+    try {
+      registerStarted("test-agent", "agent-rerun", "develop", h.meta.pipelineId);
+      expect(h.meta.terminalWake).toBeUndefined();
+      expect(events).toContain("owner_wake_stamp_invalidated");
+
+      registerTerminal("test-agent", "agent-rerun", "terminal", "completed", "develop", h.meta.pipelineId);
+      expect(events).toContain("owner_wake_on_terminal");
+      expect(events).not.toContain("owner_wake_skipped");
+      expect(h.meta.terminalWake?.agentId).toBe("agent-rerun");
+
+      await sleep(20);
+      const audit = readAllAudit(h.root);
+      // Synchronous observer order: invalidation precedes the new terminal wake.
+      const invalidatedAt = events.indexOf("owner_wake_stamp_invalidated");
+      const wokeAt = events.indexOf("owner_wake_on_terminal");
+      expect(invalidatedAt).toBeGreaterThanOrEqual(0);
+      expect(wokeAt).toBeGreaterThan(invalidatedAt);
+      expect(audit).toContain("owner_wake_stamp_invalidated");
+      expect(audit).toContain("owner_wake_on_terminal");
+      expect(audit).toContain("reason=new-run");
+    } finally {
+      offTerminal();
+      offStarted();
+    }
   });
 });

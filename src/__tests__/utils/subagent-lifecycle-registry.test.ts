@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   registerStarted,
+  registerStartedObserver,
   registerTerminal,
   snapshotForStage,
   findTerminal,
@@ -358,5 +359,40 @@ describe("subagent-lifecycle-registry", () => {
       expect(typeof cleanup).toBe("function");
       cleanup(); // Should not throw
     });
+  });
+});
+
+describe("260 Phase 3 (S2): started observers", () => {
+  beforeEach(() => {
+    __resetLifecycleRegistry();
+    __resetSpawnLedger();
+  });
+
+  it("notifies observers on registerStarted and cleanup removes them", () => {
+    const seen: string[] = [];
+    const off = registerStartedObserver((entry) => { seen.push(entry.agentId); });
+    registerStarted("develop-agent", "agent-x", "develop", "pipe-1");
+    expect(seen).toEqual(["agent-x"]);
+    off();
+    registerStarted("develop-agent", "agent-y", "develop", "pipe-1");
+    expect(seen).toEqual(["agent-x"]);
+  });
+
+  it("a throwing started observer does not break registration or later observers", () => {
+    const offBad = registerStartedObserver(() => { throw new Error("boom"); });
+    let goodCalled = false;
+    const offGood = registerStartedObserver(() => { goodCalled = true; });
+    expect(() => registerStarted("develop-agent", "agent-z", "develop", "pipe-1")).not.toThrow();
+    expect(goodCalled).toBe(true);
+    offBad();
+    offGood();
+  });
+
+  it("__resetLifecycleRegistry clears started observers", () => {
+    let calls = 0;
+    registerStartedObserver(() => { calls += 1; });
+    __resetLifecycleRegistry();
+    registerStarted("develop-agent", "agent-after-reset", "develop", "pipe-1");
+    expect(calls).toBe(0);
   });
 });

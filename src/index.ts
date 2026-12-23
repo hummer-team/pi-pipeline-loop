@@ -13,7 +13,7 @@ import { buildRuntimeCtx } from "./core/runtime-ctx";
 import { parseCommandArgs } from "./utils/command-args";
 // Phase 2 / 177 (D4): event-driven subagent availability latch
 import { wireSubagentsReadyListener } from "./utils/subagent-availability";
-import { wireSubagentLifecycleListeners, setOwnerMetaAccessor, registerTerminalObserver } from "./utils/subagent-lifecycle-registry";
+import { wireSubagentLifecycleListeners, setOwnerMetaAccessor, registerTerminalObserver, registerStartedObserver } from "./utils/subagent-lifecycle-registry";
 // 218 P0 (T0.3–T0.5): the spawn ledger — three-source `activeSpawns` writer,
 // terminal observer (subscribed HERE, AFTER the wake observer — order is a
 // contract; 218 round-3 review #7 converges the connection point to this sole
@@ -25,7 +25,7 @@ import {
   reconcileActiveSpawns,
 } from "./utils/spawn-ledger";
 import { shouldEmitWithinWindow } from "./utils/audit-throttle";
-import { registerOwnerWakeObserver, setOwnerWakeDeps } from "./core/owner-wake";
+import { registerOwnerWakeObserver, setOwnerWakeDeps, createOwnerWakeStartedObserver } from "./core/owner-wake";
 import {
   createDeferredAdvanceTerminalObserver,
   setDeferredAdvanceDeps,
@@ -162,6 +162,9 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
     // Phase 1 / 200_Bug (G1-1, G1-2): register owner wake observer
     // When a subagent reaches terminal state, check if owner should be woken
     registerOwnerWakeObserver();
+    // 260 Phase 3 (S2): a new started run of the same agentId invalidates the
+    // stale terminalWake dedup stamp (owner deps are refreshed per owner hook).
+    registerStartedObserver(createOwnerWakeStartedObserver());
 
     // 218 P0 (T0.5): terminal ledger clearing runs AFTER the wake decision.
     // Terminal observers fire synchronously in insertion order — registering
