@@ -96,6 +96,26 @@ import { boundActiveRun } from "./stage-executor/transition-commit";
 import { recordStageExitRefusal } from "./stage-exit/stage-exit-refusal";
 
 /**
+ * 260 Phase 0 (S4/D1): owner-only cleanup of the turn-level flags on every
+ * settle exit. `meta.json` is per-PIPELINE, shared by owner and child
+ * sessions, so a child settle must never clear the owner's flags (doing so
+ * would bypass the owner's same-turn C2 guard and allow a duplicate advance).
+ * The hygiene re-read ensures only flags still present are written.
+ */
+async function clearOwnerTurnFlagsAtExit(ctx: RuntimeCtx): Promise<void> {
+  if (detectSessionRole(ctx).isChild) return;
+  const exitMeta = ctx.session.getMeta() as SessionMeta | undefined;
+  if (!exitMeta) return;
+  if (exitMeta.advancedThisTurn === undefined && exitMeta.reviewConclusionDeclared === undefined) return;
+  const stageAtExit = exitMeta.currentStage;
+  ctx.session.updateMeta({ advancedThisTurn: undefined, reviewConclusionDeclared: undefined });
+  await safeWriteAuditLog("turn_flags_cleared_at_settle_exit", {
+    pipelineId: exitMeta.pipelineId,
+    stage: stageAtExit,
+  });
+}
+
+/**
  * Creates the `agent_settled` hook that logs when the agent stabilizes
  * and optionally runs automatic verification for the current stage.
  *
@@ -149,11 +169,20 @@ export function createAgentSettled(
       // over any hard-stop judgement inside the seam). Non-auto → no-op.
       // 227 Phase 2 (D-7): a CHILD-forwarded hard stop is consumed first — it is
       // the owner's terminal transaction and must win over ordinary seams.
-      if (rawMeta && (await consumeAutoStopPending(ctx, config, rawMeta, { ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}) }))) return;
+      if (rawMeta && (await consumeAutoStopPending(ctx, config, rawMeta, { ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}) }))) {
+        await clearOwnerTurnFlagsAtExit(ctx);
+        return;
+      }
       // 227 Phase 2 (D-8): complete a child-deferred design-review entry — the
       // owner is the ONLY session that can authorise the domain.
-      if (rawMeta && (await maybeEnterPendingDesignReview(ctx, config, rawMeta, { ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}) }))) return;
-      if (rawMeta && (await handleAutoSettle(ctx, config, rawMeta))) return;
+      if (rawMeta && (await maybeEnterPendingDesignReview(ctx, config, rawMeta, { ...(verifyOptions?.execFn ? { execFn: verifyOptions.execFn } : {}) }))) {
+        await clearOwnerTurnFlagsAtExit(ctx);
+        return;
+      }
+      if (rawMeta && (await handleAutoSettle(ctx, config, rawMeta))) {
+        await clearOwnerTurnFlagsAtExit(ctx);
+        return;
+      }
 
       // 227 review fix (issue 1): the re-prompt wrapper starts HERE — after
       // every terminal seam above. Those seams can finalize the document/job
@@ -475,8 +504,8 @@ export function createAgentSettled(
           stage: meta.currentStage,
           reason: "advancedThisTurn=true, stage_advance already verified this turn",
         });
-        // Clear the flags to prevent residual state
-        ctx.session.updateMeta({ advancedThisTurn: undefined, reviewConclusionDeclared: undefined });
+        // 260 Phase 0 (S4): flag cleanup is centralized in the exit helper
+        // (`clearOwnerTurnFlagsAtExit` in the finally block).
         return;
       }
 
@@ -1354,6 +1383,9 @@ export function createAgentSettled(
         await applyVerifyFail(ctxWithPi, meta, meta.currentStage, sharedResult, "rule", ui, config);
       }
       } finally {
+        // 260 Phase 0 (S4/D1): every try-body exit clears the owner turn-level
+        // flags — early returns included — restoring "this turn" semantics.
+        await clearOwnerTurnFlagsAtExit(ctx);
         // 240 Phase 1 (Goal 1/2/5): the settle-tail queue consumption — every
         // exit path above (chat turn, wake replay, G5/review deferral, precheck,
         // ordinary advance) passes through here, so "queued but never consumed"

@@ -530,6 +530,8 @@ describe("createAgentSettled", () => {
 
     // C2 guard returns early — no wake
     expect(sentMessages.length).toBe(0);
+    // 260 Phase 0: the flag is cleared on exit (centralized exit helper)
+    expect(meta.advancedThisTurn).toBeUndefined();
 
     await rm(stageTmp, { recursive: true, force: true });
   });

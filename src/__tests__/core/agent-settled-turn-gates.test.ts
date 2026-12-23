@@ -4,7 +4,10 @@ import { makeTestConfig, makeTestMeta, createMockCtx } from "../helpers";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { initAuditLog } from "../../utils/auditLog";
+import { initAuditLog, __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
+import { createAutoHarness, deployHarnessAgents, HARNESS_DOCS } from "../auto-pipeline/auto-harness";
+import { __resetAutoJobLockForTests } from "../../core/auto-pipeline/config-overlay";
+import { __resetFinalizeStateForTests } from "../../core/auto-pipeline/finalize";
 import type { PipelineStage, SessionMeta } from "../../types";
 import { auditLogFileFor } from "../helpers";
 
@@ -712,5 +715,176 @@ describe("211 Phase 0: chat turn with a pending confirm gate", () => {
     expect(logContent).not.toContain("agent_settled_non_pipeline_turn");
 
     await rm(stageTmp, { recursive: true, force: true });
+  });
+});
+
+// ── 260 Phase 0 (S4/D1): owner turn-flag lifecycle at every settle exit ──────
+
+describe("260 Phase 0 (S4/D1): turn-level flags cleared at every owner settle exit", () => {
+  it("chat turn clears leaked flags (12-23 sequence) so the next trusted wake is not swallowed", async () => {
+    const stageTmp = join(tmpdir(), "pi-260-p0-chat-" + Date.now());
+    await mkdir(stageTmp, { recursive: true });
+    const config = makeTestConfig({ projectRoot: stageTmp });
+    await initAuditLog(config);
+
+    const meta = makeTestMeta({
+      currentStage: "develop",
+      pipelineId: "pipe-260-p0-chat",
+      advancedThisTurn: true,
+      reviewConclusionDeclared: true,
+    });
+    const ctx = createMockCtx(meta);
+    (ctx._ctx.sessionManager as any).getBranch = () => [
+      { type: "message", message: { role: "user", content: "just chatting" } },
+    ];
+
+    await createAgentSettled(config).handler(ctx as any);
+
+    expect(meta.advancedThisTurn).toBeUndefined();
+    expect(meta.reviewConclusionDeclared).toBeUndefined();
+    const auditPath = auditLogFileFor(join(stageTmp, ".pi", "audit"));
+    const firstLog = await readFile(auditPath, "utf-8");
+    expect(firstLog).toContain("agent_settled_non_pipeline_turn");
+    expect(firstLog).toContain("turn_flags_cleared_at_settle_exit");
+    expect(firstLog).not.toContain("hook_skip_after_manual_advance");
+
+    // Next turn is a trusted wake: no leaked C2 guard may swallow it.
+    meta.stageExecutorRun = { pendingWakeId: "wake-260-p0" } as any;
+    (ctx._ctx.sessionManager as any).getBranch = () => [
+      { type: "message", message: { role: "user", content: "pi-pipeline:owner-wake wake-260-p0" } },
+    ];
+    await createAgentSettled(config).handler(ctx as any);
+
+    const secondLog = await readFile(auditPath, "utf-8");
+    expect(secondLog).not.toContain("hook_skip_after_manual_advance");
+    expect(secondLog).not.toContain("agent_settled_owner_wake_replay_skipped");
+
+    await rm(stageTmp, { recursive: true, force: true });
+  });
+
+  it("child settle never clears the owner's flags on the shared pipeline meta", async () => {
+    const stageTmp = join(tmpdir(), "pi-260-p0-child-" + Date.now());
+    await mkdir(stageTmp, { recursive: true });
+    const config = makeTestConfig({ projectRoot: stageTmp });
+    await initAuditLog(config);
+
+    const meta = makeTestMeta({
+      currentStage: "develop",
+      pipelineId: "pipe-260-p0-child",
+      advancedThisTurn: true,
+    });
+    const ctx = createMockCtx(meta, {
+      sessionHeader: { parentSession: "/sessions/owner.jsonl" },
+      sessionFile: "/sessions/child.jsonl",
+      sessionName: "plan-executor#a1b2c3d4",
+    });
+
+    await createAgentSettled(config).handler(ctx as any);
+
+    expect(meta.advancedThisTurn).toBe(true);
+    const auditContent = await readFile(
+      auditLogFileFor(join(stageTmp, ".pi", "audit")),
+      "utf-8",
+    );
+    expect(auditContent).toContain("hook_skip_after_manual_advance");
+    expect(auditContent).not.toContain("turn_flags_cleared_at_settle_exit");
+
+    await rm(stageTmp, { recursive: true, force: true });
+  });
+
+  it("pre-try consumeAutoStopPending exit clears owner flags", async () => {
+    const stageTmp = join(tmpdir(), "pi-260-p0-prestop-" + Date.now());
+    await mkdir(stageTmp, { recursive: true });
+    const config = makeTestConfig({ projectRoot: stageTmp });
+    await initAuditLog(config);
+
+    const meta = makeTestMeta({
+      currentStage: "develop",
+      pipelineId: "pipe-260-p0-prestop",
+      advancedThisTurn: true,
+      reviewConclusionDeclared: true,
+      autoJobStopPending: {
+        reason: "design_review_manual_fail",
+        at: Date.now(),
+        pipelineId: "pipe-260-p0-prestop",
+      },
+    });
+    const ctx = createMockCtx(meta);
+
+    await createAgentSettled(config).handler(ctx as any);
+
+    expect(meta.advancedThisTurn).toBeUndefined();
+    expect(meta.reviewConclusionDeclared).toBeUndefined();
+    const auditContent = await readFile(
+      auditLogFileFor(join(stageTmp, ".pi", "audit")),
+      "utf-8",
+    );
+    expect(auditContent).toContain("turn_flags_cleared_at_settle_exit");
+
+    await rm(stageTmp, { recursive: true, force: true });
+  });
+
+  it("pre-try maybeEnterPendingDesignReview exit clears owner flags", async () => {
+    const stageTmp = join(tmpdir(), "pi-260-p0-predr-" + Date.now());
+    await mkdir(join(stageTmp, "docs", "design"), { recursive: true });
+    await writeFile(join(stageTmp, "docs", "design", "260_Feat.md"), "# Requirement\n", "utf-8");
+    await writeFile(join(stageTmp, "docs", "design", "260_Feat_Plan.md"), "# Plan\n", "utf-8");
+    const config = makeTestConfig({ projectRoot: stageTmp });
+    await initAuditLog(config);
+
+    const meta = makeTestMeta({
+      currentStage: "design-review",
+      pipelineId: "pipe-260-p0-predr",
+      requirementDoc: "docs/design/260_Feat.md",
+      advancedThisTurn: true,
+      reviewConclusionDeclared: true,
+      designReviewEntryPending: { at: Date.now(), pipelineId: "pipe-260-p0-predr" },
+    });
+    const ctx = createMockCtx(meta);
+
+    await createAgentSettled(config).handler(ctx as any);
+
+    expect(meta.designReview).toBeDefined();
+    expect(meta.advancedThisTurn).toBeUndefined();
+    expect(meta.reviewConclusionDeclared).toBeUndefined();
+    const auditContent = await readFile(
+      auditLogFileFor(join(stageTmp, ".pi", "audit")),
+      "utf-8",
+    );
+    expect(auditContent).toContain("turn_flags_cleared_at_settle_exit");
+
+    await rm(stageTmp, { recursive: true, force: true });
+  });
+
+  it("pre-try handleAutoSettle exit clears owner flags", async () => {
+    const harness = createAutoHarness();
+    try {
+      deployHarnessAgents(harness);
+      await harness.install();
+      __resetFinalizeStateForTests();
+      __setSafeWriteAuditLogOverride(async () => {});
+      harness.config.maxVerifyAttempts = 3;
+      await initAuditLog(harness.config);
+
+      const meta = makeTestMeta({
+        currentStage: "develop",
+        pipelineId: "pipe-260-p0-auto",
+        requirementDoc: HARNESS_DOCS[0],
+        verifyAttempts: 5,
+        advancedThisTurn: true,
+        reviewConclusionDeclared: true,
+      });
+      const ctx = createMockCtx(meta);
+
+      await createAgentSettled(harness.config).handler(ctx as any);
+
+      expect(meta.advancedThisTurn).toBeUndefined();
+      expect(meta.reviewConclusionDeclared).toBeUndefined();
+    } finally {
+      __setSafeWriteAuditLogOverride(null);
+      __resetFinalizeStateForTests();
+      __resetAutoJobLockForTests();
+      harness.dispose();
+    }
   });
 });
