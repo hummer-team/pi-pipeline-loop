@@ -23,6 +23,7 @@ import { isReviewExecutorLive } from "./review-exit-gate";
 import { runVerification } from "./auto-verifier";
 import { applyVerifyFail, autoAdvanceAfterVerify } from "./verify-advance";
 import {
+  autoWriteConfirmMarker,
   buildPlanConfirmMarkerRule,
   shouldDeferPlanMarkerRule,
   maybeHandleConfirmGate,
@@ -300,6 +301,12 @@ export async function retryDeferredAdvance(args: {
   if (!stageConfig) return false;
 
   const ctxForVerify = { ...ctx, pi: ctx.pi, config } as Parameters<typeof autoAdvanceAfterVerify>[1];
+  // CR-1-1 (260 fix round 1): mirror the shared verify entry's plan auto-confirm
+  // marker precondition (agent-settled.ts:1243 / stage-advancer.ts:2585) so a
+  // plan auto-mode G5 deferral is not misjudged as verify-fail when the plan doc
+  // has no marker yet. Respects confirm.mode: only auto/undefined writes.
+  const markerCtx = { ui: { notify: (msg: string) => ui.notify(ctx, msg) } };
+  await autoWriteConfirmMarker(config, markerCtx, meta, ui);
   const assistantMessages = extractAssistantMessages(ctx._ctx);
   const toolCallRecords = extractToolCallRecords(ctx._ctx);
   const deferPatterns = shouldDeferPlanMarkerRule(record.fromStage, stageConfig)

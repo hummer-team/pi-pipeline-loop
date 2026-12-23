@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from "bun:test";
 import { applyVerifyPass, applyVerifyFail, isConfigError, autoAdvanceAfterVerify } from "../../core/verify-advance";
 import { consumePendingSpawns } from "../../utils/subagent-rpc";
-import { seedCompletionEvidence, makeTestConfig, makeTestMeta, createMockCtx } from "../helpers";
+import { seedCompletionEvidence, makeTestConfig, makeTestMeta, createMockCtx, deployDispatchAssets } from "../helpers";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -328,6 +328,52 @@ describe("applyVerifyPass", () => {
     expect(match).toContain("rulesSource=docs/design/test_plan_verify.md");
     expect(match).toContain("rulesParsed=true");
     expect(match).toContain("selfVerifySkip=false");
+  });
+});
+
+describe("applyVerifyPass — due visit persistence", () => {
+  it("a QUEUED executor defers the pass and persists the deferred-advance debt", async () => {
+    const config = makeTestConfig({ projectRoot: TMP });
+    deployDispatchAssets(config);
+    await initAuditLog(config);
+    const meta = makeTestMeta({
+      currentStage: "develop",
+      pipelineId: "pipe-260-va-defer",
+      pendingSpawns: { develop: { agentName: "test-agent", requestedAt: 1, attempts: 0 } },
+    });
+    const ctx = createCtx(meta, config);
+    const sharedResult = {
+      structuredResult: { failures: [] },
+      ruleMissing: [],
+      verifyResult: { structured: { passed: true }, llm: null, overallPassed: true },
+    };
+
+    const result = await applyVerifyPass(
+      ctx as any,
+      meta,
+      "develop",
+      "review" as PipelineStage,
+      sharedResult,
+      { method: "rule", handleTerminal: false, returnResult: true, ui: ctx.pipelineUI },
+    );
+
+    expect(result!.success).toBe(false);
+    expect(result!.passed).toBe(true);
+    expect(result!.message).toContain("Advance deferred");
+    const after = ctx.session.getMeta()!;
+    expect(after.currentStage).toBe("develop");
+    expect(after.deferredAdvance).toMatchObject({
+      fromStage: "develop",
+      stageStartTime: meta.stageStartTime,
+      entry: "apply_verify_pass",
+      basis: "queued",
+    });
+    const logContent = await readFile(
+      auditLogFileFor(join(TMP, ".pi", "audit"), "pipe-260-va-defer"),
+      "utf-8",
+    );
+    expect(logContent).toContain("deferred_advance_recorded");
+    expect(logContent).toContain("entry=apply_verify_pass");
   });
 });
 

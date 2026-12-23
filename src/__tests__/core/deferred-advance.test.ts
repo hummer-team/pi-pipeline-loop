@@ -301,6 +301,59 @@ describe("260 Phase 2 (S1/S5b): deferred-advance terminal seam", () => {
     expect(h.audits.filter((a) => a.event === "deferred_advance_retry_failed").length).toBe(1);
   });
 
+  it("plan auto confirm G5 deferral repays after auto-writing the missing marker (CR-1-1)", async () => {
+    const { config, root } = makeConfigWithAgents();
+    mkdirSync(join(root, "docs", "design"), { recursive: true });
+    writeFileSync(join(root, "docs", "design", "260_Feat.md"), "# 260_Feat\n", "utf-8");
+    // Plan doc WITHOUT the bilingual confirm marker.
+    writeFileSync(join(root, "docs", "design", "260_Feat_Plan.md"), "# Plan\ncontent\n", "utf-8");
+    mkdirSync(join(root, "references", "spec"), { recursive: true });
+    writeFileSync(
+      join(root, "references", "spec", "verify.md"),
+      '---\nrules:\n  path: "docs/design/*_Plan.md"\n  groups:\n    - name: plan-ready\n      ruleMode: and\n      rules:\n        - type: requiredFile\n        - type: fileContentPattern\n          patterns: ["^## (用户确认|User Confirmation)"]\n---\nplan verify\n',
+      "utf-8",
+    );
+    const base = makeTestConfig({ projectRoot: root });
+    const planConfig = {
+      ...config,
+      stages: {
+        ...config.stages,
+        plan: {
+          ...base.stages.plan,
+          nextStage: "design-review" as PipelineStage,
+          allowedWritePaths: ["docs/"],
+          confirm: { mode: "auto" as const },
+          verify: { require: true, verifyFile: "references/spec/verify.md", mode: "hook" as const },
+        },
+      },
+    } as PipelineConfig;
+    await initAuditLog(planConfig);
+
+    const stageStart = Date.now();
+    const meta = makeTestMeta({
+      currentStage: "plan",
+      pipelineId: "pipe-260-cr11",
+      requirementDoc: "docs/design/260_Feat.md",
+      stageStartTime: stageStart,
+    });
+    const record = validRecord(meta, { entry: "settle_g5" });
+    meta.deferredAdvance = record;
+    const ctx = createMockCtx(meta);
+    (ctx as unknown as { pi: unknown }).pi = { sendUserMessage: () => {} };
+
+    const ok = await retryDeferredAdvance({
+      config: planConfig,
+      ctx: ctx as never,
+      record,
+      ui: createPipelineUI(planConfig),
+    });
+
+    const after = ctx.session.getMeta()!;
+    expect(ok).toBe(true);
+    expect(after.currentStage).toBe("design-review");
+    expect(after.verifyAttempts ?? 0).toBe(0);
+  });
+
   it("manual confirm mode presents the human gate instead of advancing", async () => {
     const base = makeTestConfig();
     const { config, root } = makeConfigWithAgents({
