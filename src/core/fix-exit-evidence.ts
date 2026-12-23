@@ -76,7 +76,7 @@ export function readNoOpDeclaration(summaryContent: string): { reason: string } 
 }
 
 /** Minimum `**no-op**:` reason length (plan task 6). */
-const NO_OP_REASON_MIN = 10;
+export const NO_OP_REASON_MIN = 10;
 
 /**
  * The shared fix-exit evidence check. Emits one executable feedback per

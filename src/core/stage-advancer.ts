@@ -118,6 +118,8 @@ import {
 import { emitFeedback, type FeedbackEnvelope } from "./feedback/envelope";
 // 227 Phase 5 (D-11/D-12): the five-evidence completion gate.
 import { enforceCompletionGate } from "./auto-pipeline/completion-gate";
+// 262 Phase 1 (Q2-A): the shared ④ → fix redirect seam.
+import { routeCompletionGateFixRedirect } from "./auto-pipeline/completion-gate-redirect";
 
 /**
  * 227 Phase 3 (D-4): human-readable cause for a rejected forward target.
@@ -1114,7 +1116,8 @@ export async function routeReviewFailAuto(
 /**
  * Handles the "approved" outcome of the confirm gate.
  * Writes bilingual confirmation marker, resets rejection counter, advances to next stage.
- * Returns true if advanced successfully; false on failure.
+ * Returns "advanced" when the transition committed, "routed" when a completion
+ * gate ④ failure was routed back to fix, "pending" otherwise.
  */
 async function advanceConfirmApproved(
   config: PipelineConfig,
@@ -1123,7 +1126,7 @@ async function advanceConfirmApproved(
   fromStage: PipelineStage,
   toStage: PipelineStage,
   pipelineUI: { notify: (ctx: unknown, msg: string) => void; transition?: (ctx: unknown, from: string, to: string) => void },
-): Promise<boolean> {
+): Promise<"advanced" | "routed" | "pending"> {
   // Resolve the stage document for writing marker
   const docPath = await resolveStageDocPath(config, meta, fromStage);
   if (docPath) {
@@ -1154,7 +1157,7 @@ async function advanceConfirmApproved(
       // writeConfirmMarker has already written audit + notified the user.
       // Counter is NOT reset — rejection count stays intact so the next attempt
       // continues from the current value (consistent with "reset only on success").
-      return false;
+      return "pending";
     }
   }
 
@@ -1180,7 +1183,7 @@ async function advanceConfirmApproved(
         entry: "advance_confirm_approved",
         reason: boundWrite.reason,
       }, "warn");
-      return false;
+      return "pending";
     }
     if (boundWrite.status === "not-bound") {
       ctx.session.updateMeta({ confirmRejections: undefined, confirmGateDeferredAt: undefined });
@@ -1218,10 +1221,23 @@ async function advanceConfirmApproved(
     { skipPassAudit: true, caller: "confirm_approve" },
   );
 
-  // 216 P1 (F3 / review R6-10): a refused bound exit did NOT advance — report
-  // it as pending and do NOT clear the status bar (the old unconditional
-  // `return true` + clearStage was the confirm-gate twin of the hook's lie).
-  if (!outcome.advanced) return false;
+  if (!outcome.advanced) {
+    // 262 Phase 1 (Q2-A): a completion gate ④ failure is repairable by FIX —
+    // route review → fix (entry: "confirm_approve") instead of dead-ending the
+    // approved confirmation.
+    if (outcome.completionGate?.redirectStage === "fix" && fromStage === "review") {
+      const routed = await routeCompletionGateFixRedirect(config, ctx, meta, {
+        entry: "confirm_approve",
+        code: outcome.completionGate.code,
+        ui: pipelineUI,
+      });
+      return routed ? "routed" : "pending";
+    }
+    // 216 P1 (F3 / review R6-10): a refused bound exit did NOT advance — report
+    // it as pending and do NOT clear the status bar (the old unconditional
+    // `return true` + clearStage was the confirm-gate twin of the hook's lie).
+    return "pending";
+  }
 
   // Phase 3 (162): when advancing to completed, clear the stage display
   // (mirrors stage-advancer.ts terminal branch at line 867).
@@ -1232,7 +1248,7 @@ async function advanceConfirmApproved(
   // Phase 1 (169): spawn removed from here — autoAdvanceAfterVerify (called above)
   // now handles spawn centrally, preventing double-trigger with confirm approve path.
 
-  return true;
+  return "advanced";
 }
 
 /**
@@ -1683,9 +1699,13 @@ export async function maybeHandleConfirmGate(
       ? (stageConfig.nextStage ?? "develop")
       : "completed";
 
-    const ok = await advanceConfirmApproved(config, ctx, meta, currentStage, toStage, ui);
-    if (ok) {
+    const outcome = await advanceConfirmApproved(config, ctx, meta, currentStage, toStage, ui);
+    if (outcome === "advanced") {
       return { result: "handled", action: "advanced", toStage };
+    }
+    if (outcome === "routed") {
+      // 262 (DR-1-3): carry toStage so downstream hints never degrade to "rework".
+      return { result: "handled", action: "routed", toStage: "fix" };
     }
     // Advance failed — fall through to pending
     return { result: "handled", action: "pending" };

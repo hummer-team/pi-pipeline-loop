@@ -25,6 +25,9 @@ import { safeWriteAuditLog } from "../../utils/auditLog";
 import { evaluateReviewExitGate } from "../review-exit-gate";
 import { checkCommitProof } from "../commit-proof";
 import { readSummaryCommitIds } from "../stage-evidence";
+// 262 (Q1=A): the no-op declaration + threshold are the SINGLE source shared
+// with the fix exit (fix-exit-evidence does not import this module).
+import { readNoOpDeclaration, NO_OP_REASON_MIN } from "../fix-exit-evidence";
 import { isDegradedPassBound } from "./degraded-pass";
 import { stopAutoDocOnHardFailure } from "./stop-policy";
 // 238 (W12/I1): every gate failure emits its executable feedback.
@@ -156,35 +159,52 @@ export async function evaluateCompletionGate(
     return fail("pending_debt", `the pipeline is blocked (${meta.blockedReason ?? "unknown"}).`);
   }
 
-  // ④ — fix commits must reconcile with git.
+  // ④ — fix commits must reconcile with git, OR a compliant no-op declaration
+  // exempts the commit evidence (single source: checkFixExitEvidence semantics).
   if (visited.has("fix")) {
-    const ids = await readSummaryCommitIds(meta.summaries?.fix?.path);
-    if (!ids || ids.length === 0) {
-      return fail("fix_commit_unproven", "the fix summary has no readable commit ids.");
-    }
-    const fromStats = meta.stageStats?.fix?.startedAt;
-    const baseline = fromStats ?? meta.pipelineStartedAt ?? 0;
-    if (baseline <= 0) {
-      return fail("fix_commit_unproven", "no trustworthy fix entry clock (stageStats.fix.startedAt / pipelineStartedAt absent).");
-    }
-    if (!execFn) {
-      return fail("fix_commit_unproven", "no shell execution available to reconcile the fix commits.");
-    }
-    const proof = await checkCommitProof({
-      projectRoot: config.projectRoot,
-      execFn,
-      stage: "fix",
-      stageStartTime: baseline,
-      stageStartLabel: fromStats !== undefined ? "stageStats.fix.startedAt" : "pipelineStartedAt",
-      commitIds: ids,
-      ...(meta.summaries?.fix?.path ? { commitDocPath: meta.summaries.fix.path } : {}),
-    });
-    if (proof.error) return fail("fix_commit_unproven", proof.error);
-    if (proof.violations.length > 0) {
-      return fail(
-        "fix_commit_unproven",
-        proof.violations.map((v) => v.detail).join("; "),
-      );
+    const summaryPath = meta.summaries?.fix?.path;
+    const content = summaryPath
+      ? await fs.readFile(summaryPath, "utf-8").catch(() => null)
+      : null;
+    const noOp = content !== null ? readNoOpDeclaration(content) : null;
+    if (noOp !== null && noOp.reason.length >= NO_OP_REASON_MIN) {
+      // The waiver is audited so a skipped commit reconciliation stays traceable.
+      await safeWriteAuditLog("completion_gate_noop_exempt", {
+        pipelineId: meta.pipelineId ?? "",
+        stage: "fix",
+        summaryPath: summaryPath ?? "",
+      });
+    } else {
+      // Existing ids + checkCommitProof path UNCHANGED (non-compliant/absent
+      // declaration still requires readable, reconcilable commit ids).
+      const ids = await readSummaryCommitIds(summaryPath);
+      if (!ids || ids.length === 0) {
+        return fail("fix_commit_unproven", "the fix summary has no readable commit ids.");
+      }
+      const fromStats = meta.stageStats?.fix?.startedAt;
+      const baseline = fromStats ?? meta.pipelineStartedAt ?? 0;
+      if (baseline <= 0) {
+        return fail("fix_commit_unproven", "no trustworthy fix entry clock (stageStats.fix.startedAt / pipelineStartedAt absent).");
+      }
+      if (!execFn) {
+        return fail("fix_commit_unproven", "no shell execution available to reconcile the fix commits.");
+      }
+      const proof = await checkCommitProof({
+        projectRoot: config.projectRoot,
+        execFn,
+        stage: "fix",
+        stageStartTime: baseline,
+        stageStartLabel: fromStats !== undefined ? "stageStats.fix.startedAt" : "pipelineStartedAt",
+        commitIds: ids,
+        ...(meta.summaries?.fix?.path ? { commitDocPath: meta.summaries.fix.path } : {}),
+      });
+      if (proof.error) return fail("fix_commit_unproven", proof.error);
+      if (proof.violations.length > 0) {
+        return fail(
+          "fix_commit_unproven",
+          proof.violations.map((v) => v.detail).join("; "),
+        );
+      }
     }
   }
 
@@ -266,9 +286,12 @@ export async function evaluateCompletionGate(
  * (`routeConfirmReject`), so ④ (`fix_commit_unproven`) becomes a repairable
  * detour instead of a dead end. Each failure also emits its executable
  * feedback (`completion_gate:<code>`, ownerStage by evidence attribution) —
- * I1: no hard stop without feedback. With the fix-exit evidence check
- * (checkFixExitEvidence) running BEFORE this gate on both fix exits, ④ is
- * unreachable for NEW runs; it remains as the legacy/resume safety net.
+ * I1: no hard stop without feedback. Evidence ④ is converged from two sides:
+ * a compliant `**no-op**` fix declaration exempts the commit evidence (same
+ * single-source rule and threshold as `checkFixExitEvidence`), and
+ * `checkFixExitEvidence` runs BEFORE this gate on both fix exits; a
+ * non-compliant or absent declaration still demands readable, reconcilable
+ * commit ids.
  */
 export async function enforceCompletionGate(
   input: CompletionGateInput,
