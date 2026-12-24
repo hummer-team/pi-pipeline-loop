@@ -212,6 +212,49 @@ export function isBarePipelineTurn(
   return parseBarePipelineTurn(message, requirementDoc, relaxTail, pipelineId) !== null;
 }
 
+/** A parsed mention-form clarify turn: the referenced document token + raw args. */
+export interface ClarifyMentionTurn {
+  /** Document token following the @agent mention. */
+  doc: string;
+  /** Raw args substring following the document token (trimmed). */
+  args: string;
+}
+
+/**
+ * 264 Phase 2 (DR-1-1): single-source parser for the mention form
+ * `@<agent> <doc> <args...>`. Shared by `parseClarifyTurnArgs`, the manual
+ * clarify trigger and the misrouted-turn warning so the `@agent <doc>`
+ * doc-token rule can never drift into a second regex.
+ *
+ * @param message - Last user message text
+ * @param agentName - Resolved clarify agent mention (null disables parsing)
+ * @returns The document token + args, or undefined when the mention is incomplete
+ */
+export function parseClarifyMention(
+  message: string,
+  agentName: string | null,
+): ClarifyMentionTurn | undefined {
+  if (!agentName || !message) return undefined;
+  const escaped = escapeRegExp(agentName);
+  const match = new RegExp(`@${escaped}\\s+(\\S+)\\s+(.+)$`, "m").exec(message);
+  const doc = match?.[1];
+  const args = match?.[2]?.trim();
+  return doc && args ? { doc, args } : undefined;
+}
+
+/**
+ * 264 Phase 2: extracts the LEADING round token from mention args
+ * (`<n> 答` / `full-und?` / `<n>`), dropping trailing prose. Single source
+ * shared by the manual clarify trigger and the misrouted-turn warning.
+ *
+ * @param args - Raw args substring after the document token
+ * @returns The leading round token (trimmed), or undefined when not round args
+ */
+export function parseClarifyRoundArgs(args: string): string | undefined {
+  const roundMatch = /^(\d+\s*答|full-und\?|\d+)/.exec(args.trim());
+  return roundMatch ? roundMatch[1]?.trim() : undefined;
+}
+
 /**
  * Phase 4 / 177 (D7③): Extracts the current-round clarify args from a user
  * message of the form `@<agent> <file> <args...>`.
@@ -221,9 +264,5 @@ export function isBarePipelineTurn(
  * @returns The args substring, or undefined when the message does not match
  */
 export function parseClarifyTurnArgs(message: string, agentName: string | null): string | undefined {
-  if (!agentName || !message) return undefined;
-  const escaped = agentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = message.match(new RegExp(`@${escaped}\\s+\\S+\\s+(.+)$`, "m"));
-  const args = match?.[1]?.trim();
-  return args ? args : undefined;
+  return parseClarifyMention(message, agentName)?.args;
 }

@@ -22,14 +22,13 @@ import { isDormant } from "./dormancy";
 import { extractLastUserMessageEntry } from "./session-state";
 import { verifyOwnerWakeTurn } from "./stage-executor/turn-source";
 import { resolveAgentMention, enqueuePendingSpawn } from "../utils/subagent-rpc";
-import { parseClarifyTurnArgs, parseBarePipelineTurn } from "../utils/clarify-args";
+import { parseClarifyMention, parseClarifyRoundArgs, parseBarePipelineTurn } from "../utils/clarify-args";
 import { hasQueuedExecutor, scanActiveSpawnEvidence } from "../utils/spawn-evidence";
 import { CLARIFY_DISPATCH_DEDUPE_MS } from "./auto-pipeline/clarify-dispatch";
 import { computeStringHash } from "../utils/hash";
 import { safeWriteAuditLog } from "../utils/auditLog";
 import { shouldEmitWithinWindow } from "../utils/audit-throttle";
 import { AUDIT_THROTTLE_WINDOW_MS } from "../constants";
-import { escapeRegExp } from "../utils/regex-utils";
 
 /** Machine-readable skip reasons (audit + tests). */
 export type ManualClarifySkipReason =
@@ -60,18 +59,17 @@ function recognizeClarifyTurn(
   clarifyAgent: string | null,
   pipelineId?: string,
 ): Recognition {
-  // Mention form: `@<agent> <doc> <args...>`.
+  // Mention form: `@<agent> <doc> <args...>` (doc token extraction shares the
+  // single-source parser in clarify-args; no second regex here).
   if (clarifyAgent) {
-    const rawArgs = parseClarifyTurnArgs(text, clarifyAgent);
-    if (rawArgs !== undefined) {
-      const docMatch = new RegExp(`@${escapeRegExp(clarifyAgent)}\\s+(\\S+)`).exec(text);
-      const docToken = docMatch?.[1];
-      if (!docToken || path.normalize(docToken) !== path.normalize(requirementDoc)) {
+    const mention = parseClarifyMention(text, clarifyAgent);
+    if (mention !== undefined) {
+      if (path.normalize(mention.doc) !== path.normalize(requirementDoc)) {
         return { kind: "skip", reason: "not_pipeline_turn" };
       }
-      const roundMatch = /^(\d+\s*答|full-und\?|\d+)/.exec(rawArgs.trim());
-      if (!roundMatch) return { kind: "skip", reason: "not_round_args" };
-      return { kind: "round", shape: "mention", args: roundMatch[1].trim() };
+      const roundArgs = parseClarifyRoundArgs(mention.args);
+      if (!roundArgs) return { kind: "skip", reason: "not_round_args" };
+      return { kind: "round", shape: "mention", args: roundArgs };
     }
   }
 

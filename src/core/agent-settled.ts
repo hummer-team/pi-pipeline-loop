@@ -97,6 +97,8 @@ import { boundActiveRun } from "./stage-executor/transition-commit";
 import { maybeTriggerManualClarify } from "./manual-clarify-trigger";
 // 264 Phase 1: clarify document-state fallback (new logic lives in its module).
 import { maybeTriggerClarifyDocFallback } from "./clarify-doc-fallback";
+// 264 Phase 2: visible misrouted-turn warning in child sessions.
+import { maybeWarnMisroutedPipelineTurn } from "./misrouted-turn-warning";
 import { recordStageExitRefusal } from "./stage-exit/stage-exit-refusal";
 
 /**
@@ -200,6 +202,22 @@ export function createAgentSettled(
       // tool-advance / hook-advance emitters.
       if (rawMeta) {
         await finalizeHumanPipelineCompletion(ctx as never, config);
+      }
+
+      // 264 Phase 2 (R1-Q2-A): visible misrouted-turn warning for child
+      // sessions — placed BEFORE the dormant short-circuit so an already-
+      // dormant old child session still surfaces the misplaced reply. No meta
+      // write, no cross-session forwarding. Fail-open.
+      if (rawMeta) {
+        try {
+          await maybeWarnMisroutedPipelineTurn(ctx, config, rawMeta, ui);
+        } catch (err) {
+          await writeAuditLog("misrouted_turn_warning_error", {
+            pipelineId: rawMeta.pipelineId,
+            stage: rawMeta.currentStage,
+            error: err instanceof Error ? err.message : String(err),
+          }, "error");
+        }
       }
 
       if (!rawMeta || isDormant(rawMeta)) return;
