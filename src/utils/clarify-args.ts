@@ -160,18 +160,29 @@ export function resolveClarifyDescription(
  *   The plugin appends an instruction + `Pipeline: <id>` suffix after its own
  *   dispatch args, so a trailing suffix must not demote its own turn to
  *   ordinary chat. The STRICT branch stays byte-identical for humans.
+ * @param pipelineId - 264 Phase 0: the bound pipeline id. When supplied, the
+ *   STRICT branch first strips an EXACT ` Pipeline: <pipelineId>` tail (single
+ *   space, exact id — no prose, no other id) so the plugin recognises its own
+ *   first-round dispatch prompt. Without it the strict path is byte-identical
+ *   to the historical regex; the relaxed branch is untouched.
  * @returns The captured round args token (trimmed), or null when not a turn
  */
 export function parseBarePipelineTurn(
   message: string,
   requirementDoc: string | undefined,
   relaxTail: boolean,
+  pipelineId?: string,
 ): string | null {
   if (!requirementDoc) return null;
   const doc = escapeRegExp(requirementDoc);
   // strict: the historical source, byte-identical (human behaviour must not move).
   if (!relaxTail) {
-    const match = new RegExp(`^${doc}\\s*(\\d+\\s*答|full-und\\?|\\d+$)`).exec(message);
+    let text = message;
+    if (pipelineId) {
+      const suffix = ` Pipeline: ${pipelineId}`;
+      if (text.endsWith(suffix)) text = text.slice(0, -suffix.length).trimEnd();
+    }
+    const match = new RegExp(`^${doc}\\s*(\\d+\\s*答|full-und\\?|\\d+$)`).exec(text);
     return match ? match[1].trim() : null;
   }
   // relaxed (auto only): the self-dispatched prompt carries a trailing
@@ -196,8 +207,9 @@ export function isBarePipelineTurn(
   message: string,
   requirementDoc: string | undefined,
   relaxTail: boolean,
+  pipelineId?: string,
 ): boolean {
-  return parseBarePipelineTurn(message, requirementDoc, relaxTail) !== null;
+  return parseBarePipelineTurn(message, requirementDoc, relaxTail, pipelineId) !== null;
 }
 
 /**

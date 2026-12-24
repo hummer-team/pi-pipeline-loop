@@ -58,6 +58,7 @@ function recognizeClarifyTurn(
   text: string,
   requirementDoc: string,
   clarifyAgent: string | null,
+  pipelineId?: string,
 ): Recognition {
   // Mention form: `@<agent> <doc> <args...>`.
   if (clarifyAgent) {
@@ -76,7 +77,7 @@ function recognizeClarifyTurn(
 
   // Bare form: strict regex (human track never relaxes the tail). Single-source
   // args extraction shares the recognition rule with `isBarePipelineTurn`.
-  const bareArgs = parseBarePipelineTurn(text, requirementDoc, false);
+  const bareArgs = parseBarePipelineTurn(text, requirementDoc, false, pipelineId);
   if (bareArgs !== null) {
     return { kind: "round", shape: "bare", args: bareArgs };
   }
@@ -131,7 +132,12 @@ export async function maybeTriggerManualClarify(
 
   const clarifyAgent = resolveAgentMention(config, "clarify");
   if (!clarifyAgent) return skip("not_pipeline_turn");
-  const recognition = recognizeClarifyTurn(entry.text, meta.requirementDoc, clarifyAgent);
+  const recognition = recognizeClarifyTurn(
+    entry.text,
+    meta.requirementDoc,
+    clarifyAgent,
+    meta.pipelineId,
+  );
   if (recognition.kind === "skip") return skip(recognition.reason);
 
   // Fresh meta read: earlier settle work may have changed queue/live state.

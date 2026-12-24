@@ -423,7 +423,7 @@ export function createAgentSettled(
             // message loses the prefix (bare "docs/x.md 2 答"). Only relax when
             // requirementDoc is bound and the message starts with that exact path —
             // precise prefix matching keeps pure chat from false-hitting.
-            if (!isBarePipelineTurn(lastUserMsg, meta.requirementDoc, !!meta.autoJob)) {
+            if (!isBarePipelineTurn(lastUserMsg, meta.requirementDoc, !!meta.autoJob, meta.pipelineId)) {
               // 211 Phase 0: owner-side re-presentation of a gate suppressed in
               // a child session. Runs BEFORE the non-pipeline audit so a
               // presented gate is never mislabelled as ordinary chat (mutually

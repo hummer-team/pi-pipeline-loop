@@ -4,7 +4,7 @@
  * anchors (declaration-is-behavior). All patterns are injected via anchors.
  */
 import { describe, it, expect } from "bun:test";
-import { deriveClarifyForwardArgs, resolveClarifyDescription, parseClarifyTurnArgs } from "../../utils/clarify-args";
+import { deriveClarifyForwardArgs, resolveClarifyDescription, parseClarifyTurnArgs, parseBarePipelineTurn } from "../../utils/clarify-args";
 import type { VerifyContractAnchors } from "../../utils/contract-loader";
 
 /** Decodes \uXXXX sequences stored by the source-file encoding. */
@@ -235,5 +235,35 @@ describe("Phase 4 / 177 (D7): clarify two-state description", () => {
     expect(parseClarifyTurnArgs("@clarify-agent docs/req.md 2 答", "clarify-agent")).toBe("2 答");
     expect(parseClarifyTurnArgs("no mention here", "clarify-agent")).toBeUndefined();
     expect(parseClarifyTurnArgs("@clarify-agent docs/req.md 2 答", null)).toBeUndefined();
+  });
+});
+
+// ── 264 Phase 0 (RC2): strict branch accepts its own exact Pipeline-id suffix ─
+
+describe("264 Phase 0: strict bare-turn parser — exact Pipeline-id suffix", () => {
+  const DOC = "docs/design/x.md";
+  const PID = "pipe-1798033387322-c05whj";
+
+  it("accepts the plugin's own dispatch prompt with the exact suffix", () => {
+    expect(parseBarePipelineTurn(`${DOC} 1 Pipeline: ${PID}`, DOC, false, PID)).toBe("1");
+    expect(parseBarePipelineTurn(`${DOC} 2 Pipeline: ${PID}`, DOC, false, PID)).toBe("2");
+  });
+
+  it("bare-number branch: wrong id or trailing prose after the suffix → null", () => {
+    expect(parseBarePipelineTurn(`${DOC} 1 Pipeline: pipe-other-000000`, DOC, false, PID)).toBeNull();
+    expect(parseBarePipelineTurn(`${DOC} 1 Pipeline: ${PID} and more prose`, DOC, false, PID)).toBeNull();
+  });
+
+  it("without the 4th argument the strict path is the historical regex", () => {
+    expect(parseBarePipelineTurn(`${DOC} 1 Pipeline: ${PID}`, DOC, false)).toBeNull();
+    expect(parseBarePipelineTurn(`${DOC} 1`, DOC, false)).toBe("1");
+  });
+
+  it("`2 答` / `full-und?` branches keep their existing semantics with or without suffix", () => {
+    expect(parseBarePipelineTurn(`${DOC} 2 答`, DOC, false, PID)).toBe("2 答");
+    expect(parseBarePipelineTurn(`${DOC} full-und?`, DOC, false, PID)).toBe("full-und?");
+    expect(parseBarePipelineTurn(`${DOC} 2 答 Pipeline: ${PID}`, DOC, false, PID)).toBe("2 答");
+    expect(parseBarePipelineTurn(`${DOC} 2 答 Pipeline: pipe-other-000000`, DOC, false, PID)).toBe("2 答");
+    expect(parseBarePipelineTurn(`${DOC} full-und? Pipeline: ${PID}`, DOC, false, PID)).toBe("full-und?");
   });
 });
