@@ -1157,6 +1157,9 @@ export interface SessionMeta {
    */
   lastManualClarifyTrigger?: { messageKey: string; at: number };
 
+  /** 264: one-shot clarify doc-state fallback stamp (stage visit + doc hash double key). */
+  clarifyDocFallback?: { stageStartTime: number; docHash: string; at: number };
+
   /**
    * Phase 2 / 186 task 6: Per-stage dedup flag for the allowedReadOnlyPaths ∩
    * allowedWritePaths overlap warning. Maps stage name → true once the warning

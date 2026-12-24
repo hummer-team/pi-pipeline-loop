@@ -95,6 +95,8 @@ import { boundActiveRun } from "./stage-executor/transition-commit";
 // 216 P3 (T2.3): single counting/escalation/fuse entry for the deferred refusal
 // 261 W3: plugin-owned manual clarify trigger at settle.
 import { maybeTriggerManualClarify } from "./manual-clarify-trigger";
+// 264 Phase 1: clarify document-state fallback (new logic lives in its module).
+import { maybeTriggerClarifyDocFallback } from "./clarify-doc-fallback";
 import { recordStageExitRefusal } from "./stage-exit/stage-exit-refusal";
 
 /**
@@ -442,18 +444,37 @@ export function createAgentSettled(
                   error: err instanceof Error ? err.message : String(err),
                 }, "warn");
               }
-              await writeAuditLog("agent_settled_non_pipeline_turn", {
+              // 264 Phase 1 (R1-Q1-A): clarify document-state fallback. Placed
+              // AFTER the confirm-gate reprompt attempt and BEFORE the
+              // ordinary-chat early return; a triggered fallback falls through
+              // to the existing verify path without the bare-turn audit.
+              let fallbackTriggered = false;
+              try {
+                const fallback = await maybeTriggerClarifyDocFallback(ctx, config, meta);
+                fallbackTriggered = fallback.triggered;
+              } catch (err) {
+                await writeAuditLog("clarify_doc_fallback_error", {
+                  pipelineId: meta.pipelineId,
+                  stage: meta.currentStage,
+                  operation: "settle_wiring",
+                  error: err instanceof Error ? err.message : String(err),
+                }, "error");
+              }
+              if (!fallbackTriggered) {
+                await writeAuditLog("agent_settled_non_pipeline_turn", {
+                  pipelineId: meta.pipelineId,
+                  stage: meta.currentStage,
+                  messagePreview: lastUserMsg.substring(0, 100),
+                });
+                return;
+              }
+            } else {
+              await writeAuditLog("agent_settled_bare_turn_matched", {
                 pipelineId: meta.pipelineId,
                 stage: meta.currentStage,
                 messagePreview: lastUserMsg.substring(0, 100),
               });
-              return;
             }
-            await writeAuditLog("agent_settled_bare_turn_matched", {
-              pipelineId: meta.pipelineId,
-              stage: meta.currentStage,
-              messagePreview: lastUserMsg.substring(0, 100),
-            });
           }
         }
         // Empty message or extraction failure → fail-open (treat as pipeline turn)
