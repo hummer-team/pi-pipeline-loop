@@ -225,6 +225,52 @@ describe("stageDocCandidateFilter", () => {
   });
 });
 
+// ─── 263 (R1-Q2-A / G1): develop-commit docs are not clarify/plan candidates ──
+
+describe("263 commit-doc exclusion", () => {
+  it("clarify filter rejects new/legacy commit docs, still accepts requirement docs", () => {
+    const f = stageDocCandidateFilter("clarify");
+    expect(f("263_Feat_Develop_Commit.md")).toBe(false);
+    expect(f("263_Feat_commit.md")).toBe(false);
+    expect(f("263_Feat.md")).toBe(true);
+  });
+
+  it("plan filter rejects new/legacy commit docs too (shared filter)", () => {
+    const f = stageDocCandidateFilter("plan");
+    expect(f("263_Feat_Develop_Commit.md")).toBe(false);
+    expect(f("263_Feat_commit.md")).toBe(false);
+    expect(f("263_Feat.md")).toBe(true);
+  });
+
+  it("other stage filters are unchanged (commit docs stay legal for review etc.)", () => {
+    const commitDoc = "263_Feat_Develop_Commit.md";
+    expect(stageDocCandidateFilter("review")(commitDoc)).toBe(true);
+    expect(stageDocCandidateFilter("design-review")("263_Feat_Plan.md")).toBe(true);
+    expect(stageDocCandidateFilter("design-review")(commitDoc)).toBe(false);
+    expect(stageDocCandidateFilter("develop")("263_Feat_Plan.md")).toBe(true);
+    expect(stageDocCandidateFilter("develop")(commitDoc)).toBe(false);
+    expect(stageDocCandidateFilter("fix")("Code_Review_263_Feat_Develop_Commit_1.md")).toBe(true);
+  });
+
+  it("findLatestDocForStage channel-1 skips commit docs and picks the newest requirement doc", async () => {
+    await touch("docs/design/263_Feat_Develop_Commit.md", NOW);
+    await touch("docs/design/263_Feat_commit.md", NOW - 200);
+    await touch("docs/design/263_Feat.md", NOW - 1000);
+    const latest = await findLatestDocForStage(config, "clarify");
+    expect(latest?.relPath).toBe("docs/design/263_Feat.md");
+  });
+
+  it("findLatestDocForStage cross-archive fallback skips commit docs too", async () => {
+    // Stage dir empty → channel 2 scans archiveDirs recursively.
+    await touch("docs/archive/263_Feat_Develop_Commit.md", NOW);
+    await touch("docs/archive/263_Feat_commit.md", NOW - 200);
+    await touch("docs/archive/263_Feat.md", NOW - 1000);
+    const cfg = makeTestConfig({ projectRoot: ROOT, archiveDirs: ["docs/archive"] });
+    const latest = await findLatestDocForStage(cfg, "clarify");
+    expect(latest?.relPath).toBe("docs/archive/263_Feat.md");
+  });
+});
+
 describe("listDocCandidates", () => {
   it("returns newest-first candidates from the stage dir", async () => {
     await touch("docs/design/201_Old.md", NOW - 3000);

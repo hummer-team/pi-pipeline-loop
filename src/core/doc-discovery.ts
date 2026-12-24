@@ -30,6 +30,7 @@ import {
 import { docsDirsOf, resolveStageDirOverride } from "../docs-paths";
 import {
   CODE_REVIEW_DOC_PREFIX,
+  LEGACY_COMMIT_RE,
   MD_FILE_EXTENSION_RE,
   NEW_CODE_REVIEW_RE,
   NEW_COMMIT_RE,
@@ -130,7 +131,16 @@ export function resolveStageDocDir(
  *
  * - `clarify` / `plan`: requirement docs only — `^\d+_.+\.md$`, EXCLUDING
  *   `*_Plan.md` (plans are not requirement inputs) and `^Code_Review_`
- *   (review reports are never requirement inputs).
+ *   (review reports are never requirement inputs). 263 (R1-Q2-A): develop
+ *   commit docs are not requirement inputs either — both the new
+ *   `*_Develop_Commit.md` (`NEW_COMMIT_RE`) and the legacy `*_commit.md`
+ *   (`LEGACY_COMMIT_RE`) are excluded through the single-source doc-naming
+ *   matchers (shared with the plan menu and the `findLatestDocForStage`
+ *   archive fallback, which converge on the same expected behaviour).
+ *   Known boundary (DR-1-5): the exported commit matchers are case-sensitive,
+ *   so a `.MD`-extension commit doc (e.g. `263_Feat_Develop_Commit.MD`) is NOT
+ *   excluded — the single-source matcher semantics are used verbatim, no `/i`
+ *   variant is invented here.
  * - `design-review` / `develop`: plan docs — `*_Plan.md` (file-name form of
  *   `PLAN_DOC_GLOB`).
  * - `review`: develop/fix commit docs — `*_Develop_Commit.md` (file-name form
@@ -149,10 +159,13 @@ export function stageDocCandidateFilter(stage: PipelineStage): (fileName: string
     case "clarify":
     case "plan":
       // Q3-1 方案 A: requirement doc pattern minus Plan/Code_Review derivatives
+      // 263 (R1-Q2-A): commit docs (new + legacy) are not requirement inputs
       return (fileName: string) =>
         REQUIREMENT_DOC_FILE_RE.test(fileName)
         && !PLAN_DOC_FILE_RE.test(fileName)
-        && !fileName.startsWith(CODE_REVIEW_DOC_PREFIX);
+        && !fileName.startsWith(CODE_REVIEW_DOC_PREFIX)
+        && !NEW_COMMIT_RE.test(fileName)
+        && !LEGACY_COMMIT_RE.test(fileName);
     case "design-review":
     case "develop":
       // *_Plan.md (file-name form of PLAN_DOC_GLOB)
