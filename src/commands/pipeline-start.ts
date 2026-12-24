@@ -101,6 +101,8 @@ import {
   mapSpawnResultToOutcome,
   type StartDispatchOutcome,
 } from "../core/auto-pipeline/start-stage-dispatch";
+// 263 Phase 2 (G2/G3): clarify menu signal input (normalization + dialog loop)
+import { promptClarifySignal } from "./pipeline-start-signal";
 
 /**
  * Checks that all 5 active stages have agentPath configured.
@@ -1533,6 +1535,20 @@ export async function startNewPipeline(
       };
     }
     docFile = selected;
+    // 263 (R1-Q5-A): clarify-only signal input; covers ALL three menu exits
+    // (list pick / manual path / cross-archive auto-select) in one place.
+    if (startStage === "clarify") {
+      const signal = await promptClarifySignal(ctx, ui, docFile);
+      if (signal === null) {
+        // Signal cancel aborts the same way as a doc-selection cancel (original
+        // error string kept for backward compatibility — DR-1-7 disposition).
+        return {
+          success: false,
+          error: "run /pipeline-start <doc_file> start pipeline loop",
+        };
+      }
+      if (signal !== "") forwardArgs = signal; // user args win; "" keeps derivation
+    }
   }
 
   // Step 1: Read requirement file

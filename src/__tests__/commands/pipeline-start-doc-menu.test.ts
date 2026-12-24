@@ -223,7 +223,10 @@ describe("pipeline-start doc-candidate menu (206 Phase 2)", () => {
     // No candidate in the stage dir so the manual branch is offered directly,
     // then the host input dialog returns a project-relative path.
     const ctx = makeDocMenuCtx(freshMeta(), "Manual input path");
-    (ctx.ui as NonNullable<DocMenuCtx["ui"]>).input = async () => doc;
+    // 263 Phase 2: ui.input is called in order — 1st = doc path, 2nd = clarify
+    // signal encoding ("" keeps the document-state derivation).
+    const inputs = [doc, ""];
+    (ctx.ui as NonNullable<DocMenuCtx["ui"]>).input = async () => inputs.shift();
 
     const result: any = await createPipelineStartCommand(makeTestConfig({ projectRoot: ROOT })).execute(
       {},
@@ -244,7 +247,9 @@ describe("pipeline-start doc-candidate menu (206 Phase 2)", () => {
       await fsp.writeFile(abs, "# outside requirement\n", "utf-8");
 
       const ctx = makeDocMenuCtx(freshMeta(), "Manual input path");
-      (ctx.ui as NonNullable<DocMenuCtx["ui"]>).input = async () => abs;
+      // 263 Phase 2: 1st call = absolute doc path, 2nd = "" (default derivation).
+      const inputs = [abs, ""];
+      (ctx.ui as NonNullable<DocMenuCtx["ui"]>).input = async () => inputs.shift();
 
       const result: any = await createPipelineStartCommand(makeTestConfig({ projectRoot: ROOT })).execute(
         {},
