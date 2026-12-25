@@ -9,16 +9,16 @@ If you are looking for an engineering-grade pipeline-loop development plugin, th
 ## Workflow
 
 ```
-┌─────────┐   ┌──────┐   ┌───────────────┐   ┌─────────┐   ┌────────┐   ┌─────┐
-│ clarify │──▶│ plan │──▶│ design-review │──▶│ develop │──▶│ review │──▶│ fix │
-└─────────┘   └──────┘   │   (optional)  │   └─────────┘   └────────┘   └─────┘
-                         └───────────────┘
-                                                              │    ▲       │
-                                                              │    └───────┘
-                                                              ▼
-                                                        ┌───────────┐   fix loops back to review
-                                                        │ completed │   (bounded by budget)
-                                                        └───────────┘
+┌─────────┐   ┌─────────┐   ┌──────┐   ┌───────────────┐   ┌─────────┐   ┌────────┐       ┌─────┐
+│  user   │──▶│ clarify │──▶│ plan │──▶│ design-review │──▶│ develop │──▶│ review │──————▶│ fix │
+└────┬────┘   └────┬────┘   └──┬───┘   └──────────┬────┘   └─────────┘   └────┬───┘       └──┬──┘
+     │◀─────Loop───┤           │◀───────Loop──────┤                           │◀─────Loop────┤
+                                                                                      │
+                                                                                      ▼
+                                                                                ┌───────────┐
+                                                                                │ completed │
+                                                                                └───────────┘
+
 ```
 
 The quality loop is `review ⇄ fix`: `fix` always returns to `review` for re-verification (it never jumps straight to the terminal state), and `review` is the only stage that routes to `completed`.
