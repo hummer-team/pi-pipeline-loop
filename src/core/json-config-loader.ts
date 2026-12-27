@@ -193,6 +193,8 @@ export function loadJsonConfig(jsonPath: string): PipelineJsonConfig {
     ...parseTopLevelBooleanSwitch(json.sopCoreInline, "sopCoreInline"),
     // 261 W3: manual clarify auto-dispatch gate — same passthrough contract.
     ...parseTopLevelBooleanSwitch(json.manualClarifyAutoDispatch, "manualClarifyAutoDispatch"),
+    // 265: design-review terminal auto-consume opt-out — same passthrough contract.
+    ...parseTopLevelBooleanSwitch(json.designReviewTerminalAutoConsume, "designReviewTerminalAutoConsume"),
   };
 }
 
@@ -1810,6 +1812,8 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
     ...parseTopLevelBooleanSwitch(json.sopCoreInline, "sopCoreInline"),
     // 261 W3: manual clarify auto-dispatch gate — same attach-only contract.
     ...parseTopLevelBooleanSwitch(json.manualClarifyAutoDispatch, "manualClarifyAutoDispatch"),
+    // 265: design-review terminal auto-consume opt-out — same attach-only contract.
+    ...parseTopLevelBooleanSwitch(json.designReviewTerminalAutoConsume, "designReviewTerminalAutoConsume"),
   };
 
   // 234: startup canonicalize validation — a non-empty allowOutsideRoot list

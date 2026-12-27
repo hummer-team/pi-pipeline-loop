@@ -2405,6 +2405,15 @@ export interface PipelineConfig {
   manualClarifyAutoDispatch?: boolean;
 
   /**
+   * 265: plugin-driven design-review terminal auto-consume. When enabled
+   * (default), the owner-side terminal handler consumes a trusted PASS review
+   * outcome directly (routing develop via design-review handoff) instead of
+   * waiting for the owner model turn. Explicit `false` keeps the pre-feature
+   * writeback + wake behaviour byte-identical.
+   */
+  designReviewTerminalAutoConsume?: boolean;
+
+  /**
    * 192 Phase 0: diagnostic record of the ORIGINAL configured nextStage targets
    * for the "plan" and "design-review" stages, captured by the JSON loader
    * BEFORE disabled-target reconnection rewrites them. Used to detect a
@@ -2865,6 +2874,13 @@ export interface PipelineJsonConfig {
    * Non-boolean values warn and are ignored.
    */
   manualClarifyAutoDispatch?: boolean;
+
+  /**
+   * 265: design-review terminal auto-consume switch (default true). Explicit
+   * `false` restores the pre-feature writeback + wake behaviour. Non-boolean
+   * values warn and are ignored.
+   */
+  designReviewTerminalAutoConsume?: boolean;
 
   /**
    * Maximum time (ms) to wait for a live same-named subagent to settle before
