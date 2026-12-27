@@ -134,15 +134,158 @@ flowchart TB
 
 ## 4. stage 时序
 
-（Phase 1 补全）
+各 stage 共用同构的阶段生命周期（图 3），差异只在 verify 规则与 confirm 策略（见第 6 章表 2）。评审回环单独成图（图 4）。
+
+### 4.1 通用阶段生命周期（图 3）
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as 用户命令或上一阶段 advance
+  participant OH as Owner hooks
+  participant G as Spawn gates
+  participant C as Child stage subagent
+  participant V as Verifier auto-verifier
+  participant CG as Confirm gate
+  participant M as Meta 事务
+  participant W as Owner wake 投递
+
+  U->>OH: /pipeline-start 或 advance 触发 dispatchAfterResume / stage executor
+  OH->>G: 请求派发阶段（spawn-dispatch-gate / spawn-queue-gate）
+  G->>C: spawnStageSubagent RPC，写入 spawn 台账与 terminal observer
+  C->>C: 执行 stage skill 并产出交付物
+  C-->>OH: child agent_settled（child 不推进阶段）
+  OH->>OH: boundActiveRun 延迟（executor 存活时走 deferred-advance）
+  OH->>V: runVerification 读取 verify.md 规则
+  alt 验证 PASS
+    V-->>OH: PASS
+    OH->>CG: maybeHandleConfirmGate（plan 需 ## 用户确认 标记）
+    alt confirm 通过或无需 confirm
+      CG-->>OH: 放行
+      OH->>V: autoAdvanceAfterVerify
+      V->>M: strictCommitMeta 推进 currentStage
+      M->>W: 触发 owner 唤醒（ownerTurnSeq 去重）
+      W-->>OH: deliverOwnerWake followUp
+      OH->>G: 派发下一阶段（executor 存活时延迟推进）
+    else confirm 未满足
+      CG-->>OH: defer 挂起并重新提示 owner
+    end
+  else 验证 FAIL
+    V-->>OH: FAIL
+    OH->>M: applyVerifyFail 写入 verifyFailures
+    Note over M: 不推进阶段
+  end
+```
+
+链路要点：
+
+1. 触发入口：用户命令（`src/commands/pipeline-start.ts`）或上一阶段 advance；恢复场景由 `dispatchAfterResume` 与 stage executor（`src/core/stage-executor/runtime-binding.ts`）进入。
+2. spawn 门控：`src/core/spawn-dispatch-gate.ts` / `src/core/spawn-queue-gate.ts`；排队项在 settle 尾部消费（`src/core/settle-tail-consume.ts`）。
+3. 派发：`spawnStageSubagent`（`src/utils/subagent-rpc.ts`）创建 child 会话执行 stage skill；spawn 台账三源写入 + terminal observer（`src/utils/spawn-ledger.ts`，注册顺序为契约：wake observer 先于 ledger terminal observer）。
+4. owner `agent_settled`（`src/core/agent-settled.ts`）：child settle 不直接推进，由 `boundActiveRun` 延迟并走 `src/core/stage-executor/transition-commit.ts`。
+5. 验证：`runVerification`（`src/core/auto-verifier.ts`）解析 verify.md 规则；PASS 经 confirm gate（`maybeHandleConfirmGate`，plan 阶段需 `^## (用户确认|User Confirmation)` 标记，`src/core/stage-advancer.ts`）后由 `autoAdvanceAfterVerify`（`src/core/verify-advance.ts`）推进；FAIL 由 `applyVerifyFail` 写 `verifyFailures`，不推进。
+6. 推进落盘：meta 事务（`src/core/pipeline-meta-transaction.ts`）→ owner 唤醒（`src/core/owner-wake-dedupe.ts` 按 `ownerTurnSeq` 去重）→ 下一阶段派发；executor 存活时使用 `src/core/deferred-advance.ts` 与 `src/core/executor-exit-guard.ts` 延迟推进。
+
+### 4.2 评审回环（图 4）
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant RV as Review 阶段
+  participant V as Verifier
+  participant ADV as stage-advancer
+  participant FX as Fix 阶段
+  participant DR as design-review coordinator
+  participant PU as Plan update
+  participant M as Meta 严格事务
+  participant GATE as 预算与收敛门
+  participant H as 人工决策
+
+  RV->>V: review settle 后验证
+  V-->>ADV: verdict 解析（review-conclusion.ts）
+  alt review PASS
+    ADV->>M: 推进至 completed
+  else review FAIL
+    ADV->>FX: routeReviewFailAuto 派发 fix
+    FX->>FX: 修复并提交 fix commit
+    FX-->>RV: fix-executor-completion 触发复审
+  end
+  opt design-review 启用（配置 stages.plan.nextStage 或 overlay designReview.enabled）
+    DR->>V: design-review 报告验证（身份绑定 + 问题账本）
+    alt FAIL 且 action 为 revise-plan
+      DR->>M: strictCommitMeta design-review→plan（phase=update_running，创建 UPDATE op）
+      DR->>PU: 恰一次派发计划修订
+      PU->>PU: 修订 plan 并写独立回执 Design_Review_Update_{index}_{operationId}_{reqBase}_Design.md
+      PU->>DR: UPDATE 完成
+      DR->>M: strictCommitMeta plan→design-review（round+1，phase=review_running）
+      DR-->>RV: 派发复审（ctx.ui.transition 仅为 UI 显示投影）
+    else FAIL 且 action 为 request-human
+      DR->>H: 人工决策菜单（不自动修订）
+    end
+  end
+  GATE-->>ADV: 预算耗尽 / 无进展 / 收敛门命中
+  ADV->>H: 硬停或升级人工（loop-breaker 熔断）
+```
+
+回环要点：
+
+- review FAIL → `routeReviewFailAuto`（`src/core/stage-advancer.ts`）→ fix 派发 → fix 完成（`src/core/fix-executor-completion.ts`）→ 回 review 复审；结论解析在 `src/utils/review-conclusion.ts`（verify 规则 `runtime: verdict` 锚点）。
+- design-review FAIL + `action: revise-plan` → AUTHORIZED UPDATE：`src/core/design-review/authorization.ts`、`src/core/design-review/update-preparation.ts` → meta 阶段切换 design-review→plan（`src/core/design-review/coordinator.ts`）→ 计划修订 + 独立回执（`src/core/design-review/update-receipt.ts`，命名契约 `src/core/naming/doc-naming.ts`）→ update 完成 meta 切换 plan→design-review 复审；`request-human` 进入人工决策。
+- 预算/收敛门：`src/core/auto-pipeline/round-budget.ts`、`src/core/auto-pipeline/loop-exhaustion.ts`、`src/core/auto-pipeline/review-no-progress.ts`；`src/core/loop-breaker.ts` 对 tool_result 熔断；超限触发硬停或人工升级（`src/core/feedback/hard-stop-audit.ts`、`src/core/owner-escalation.ts`）。
+- 报告身份绑定：design-review 报告须含 pipeline/plan/round/operationId/baselinePlanHash（`src/template/references/design-review_spec/verify.md` groups 规则与 `src/core/verifiers/design-review-verifier.ts` 同一快照判定）。
 
 ## 5. 状态机
 
-（Phase 1 补全）
+图 5 覆盖全部 8 态；`design-review` 默认不在链上，由配置或 overlay 建立 plan→design-review 边；`awaiting_human` 仅兜底/人工轨。
+
+```mermaid
+stateDiagram-v2
+  [*] --> clarify
+  clarify --> plan
+  plan --> develop: 默认 plan.nextStage
+  plan --> design-review: 配置启用或 UPDATE 完成复审（meta 严格提交，round+1）
+  design-review --> develop: PASS 或 UPDATE 完成后承接原目标
+  design-review --> plan: FAIL 且 action 为 revise-plan（meta 严格提交回退，phase=update_running）
+  develop --> review
+  review --> fix: FAIL
+  fix --> review: fix 完成
+  review --> completed: PASS
+  review --> awaiting_human: 兜底（carried 阻塞债务降级）
+  completed --> [*]
+  note right of awaiting_human
+    仅兜底/人工轨：不在正常 nextStage 链上
+    auto job 被 resolveLegalNextStage 拒绝进入
+  end note
+  note right of clarify
+    resume 恢复入口：frozen 决策菜单（flow-state.ts）
+    经 resume-dispatch.ts 每决策恰一次派发
+  end note
+  note right of design-review
+    状态机权威是 meta 严格提交
+    ctx.ui.transition 仅为 UI 显示投影
+  end note
+```
+
+状态机要点：
+
+- 8 态定义：`src/types.ts#PipelineStage`（clarify / plan / design-review / develop / review / fix / awaiting_human / completed）。
+- 默认前向链（`src/template/pipeline_loop.json`）：clarify→plan→develop→review→completed；fix→review；completed / awaiting_human 的 nextStage 为 null。模板内置 design-review 阶段块（nextStage=`develop`），但 plan.nextStage=`develop`，故 design-review 默认不在链上。启用机制：① 配置设 `stages.plan.nextStage = "design-review"`；② auto-pipeline overlay `designReview.enabled`（`src/core/auto-pipeline/config-overlay.ts`）为 true 时指向 design-review，为 false 时指向 `design-review.nextStage ?? "develop"` 移除该边，未设置则不动拓扑。`src/core/json-config-loader.ts` 不含插入逻辑，仅留档 `drOriginalTargets` 并对被禁用阶段做 nextStage 前向重接与环检测告警。
+- 回环边：review FAIL→fix（图 4）；design-review FAIL + `action: revise-plan` 为真实 meta 阶段回退 design-review→plan（`src/core/design-review/coordinator.ts` 严格提交 `previousStage: "design-review"`、`currentStage: "plan"`，phase 置 `update_running` 并创建 UPDATE operation，恰一次派发计划修订，返回 `toStage: "plan"`）；UPDATE 完成 → 真实 meta 前向边 plan→design-review（严格提交 `previousStage: "plan"`、`currentStage: "design-review"`，round+1、phase=`review_running` 并派发复审）。`ctx.ui.transition` 仅为 UI 显示同步，状态机权威是 meta 提交。
+- `awaiting_human` 仅兜底/人工轨（`resolveLegalNextStage` 拒绝 auto job 进入）；`completed` 为插件专属写入（完成门后由 `src/core/auto-pipeline/completion-gate.ts` 与 `src/utils/stage-sequence.ts` 判定）；人工完成释放由 `src/core/human-completion.ts#finalizeHumanPipelineCompletion` 处理。
+- resume 恢复入口：frozen 冻结/决策菜单（`src/core/flow-state.ts`）→ `src/core/resume-dispatch.ts` DI seam 每 resume 决策恰一次派发；可恢复性判定在 `src/core/resume/resumability.ts`。
 
 ## 6. stage 验证差异表
 
-（Phase 1 补全）
+表 2 事实基准为 `src/template/references/{stage}_spec/verify.md`；develop 与 fix 使用同一套 commit-ready 规则。
+
+| stage | 验证对象 | 关键规则 |
+|---|---|---|
+| clarify | `{requirementDoc}` | 轮标题 h1/h2 + 方案条目 + 答复结构（roundHeading section 规则） |
+| plan | `{designDir}/*_Plan.md` | requiredFile + `^## (用户确认\|User Confirmation)`；confirm gate 按需 defer |
+| design-review | `{designDir}/Design_Review_*_*.md` | verdict 锚点 + pipeline/plan/round/operationId/baselinePlanHash 全量身份绑定 + issueHeading 锚点 + 四节完整性 |
+| develop | `{designDir}/*_Develop_Commit.md` | `**plan doc**:` 行 + `**pipeline**: {pipelineId}` 行 + requiredGit cleanWorkingTree |
+| fix | `{designDir}/*_Develop_Commit.md` | 与 develop 完全相同（同一 commit-ready 规则组） |
+| review | `{reviewDir}/Code_Review_*.md` | verdict 锚点（双语多形态）+ pipelineId 行 |
 
 ## 7. 事实来源与交叉引用
 
