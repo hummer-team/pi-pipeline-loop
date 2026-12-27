@@ -289,4 +289,66 @@ stateDiagram-v2
 
 ## 7. 事实来源与交叉引用
 
-（Phase 2 补全）
+本文以当前 `src/` 为唯一事实来源；`AGENTS.md` 中的模块计数概述已过时。表 3 将图 1–5 中的标识符、节点与边映射到具体源码或模板文件。
+
+表 3 标识符与源码交叉引用表：
+
+| 图/章节 | 标识符或边 | 事实来源 |
+|---|---|---|
+| 图 1 | `pi.on` 7 工厂 hook 注册 + `model_select` 观察者 | `src/index.ts`（hooks 数组与注册循环、`model_select` 回调）、`src/core/usage-recorder.ts` |
+| 图 1 | `pi.registerTool`（6 常设 + 条件 `pipeline_verify`） | `src/index.ts`、`src/core/stage-advancer.ts`、`src/core/loop-checker.ts`、`src/core/pipeline-state.ts`、`src/tools/generate-summary.ts`、`src/tools/validate-summary.ts`、`src/tools/pipeline-handoff.ts`、`src/tools/pipeline-verify.ts` |
+| 图 1 | `pi.registerCommand`（7 个用户命令） | `src/index.ts`、`src/commands/`（status/start/init/quit/resume/archive/auto） |
+| 图 1 | `pi.exec` 包装为 `ExecFn` | `src/index.ts`、`src/types.ts`、`src/core/auto-verifier.ts` |
+| 图 1 | `pi.sendUserMessage` followUp 唤醒 owner | `src/index.ts`、`src/core/owner-delivery.ts`、`src/core/owner-wake.ts` |
+| 图 1 | `spawnStageSubagent` RPC 派发 child | `src/utils/subagent-rpc.ts`、`src/core/stage-executor/runtime-binding.ts` |
+| 图 1 | `subagents:created` / `subagents:ready` | `src/index.ts`、`src/utils/subagent-availability.ts`、`src/utils/subagent-identity.ts` |
+| 图 1 | owner / child 会话角色 | `src/core/session-role.ts`、`src/index.ts` |
+| 图 1 | `.pi/pipeline_loop.json` 与 `verify.md` | `src/core/json-config-loader.ts`、`src/constants.ts`、`src/core/verify-path-resolver.ts` |
+| 图 1 | `.pi/audit/{pipelineId}/meta.json` | `src/core/agent-settled.ts`、`src/core/pipeline-meta-transaction.ts`、`src/core/session-state.ts` |
+| 图 1 | `.pi/audit/{pipelineId}/log/YYYYMMDD_audit.log` | `src/utils/auditLog.ts` |
+| 图 1 | `.pi/auto_pipeline/{jobId}/state.json` 与 `lock.json` | `src/constants.ts`、`src/core/auto-pipeline/job-state.ts` |
+| 图 1 | `docs/design` / `docs/review` 产物 | `src/constants.ts`、`src/docs-paths.ts` |
+| 图 2 | D1 装配与 DI seams | `src/index.ts`、`src/core/resume-dispatch.ts`、`src/utils/subagent-rpc.ts`、`src/utils/stage-progress-sink.ts` |
+| 图 2 | D1 配置留档、禁用阶段重接与环检测 | `src/core/json-config-loader.ts`、`src/core/auto-pipeline/config-overlay.ts` |
+| 图 2 | D2 生命周期 hooks 与 `ownerTurnSeq` | `src/core/session-starter.ts`、`src/core/agent-settled.ts`、`src/core/session-shutdown.ts`、`src/core/usage-recorder.ts`、`src/index.ts` |
+| 图 2 | D3 提示注入与命名约束 | `src/core/prompt-injector.ts`、`src/core/pipeline-prompt-boundary.ts`、`src/core/prompt-config.ts`、`src/core/sop-core-rules.ts`、`src/core/misrouted-turn-warning.ts` |
+| 图 2 | D4 阶段推进、状态机与 meta 事务 | `src/types.ts`、`src/core/stage-advancer.ts`、`src/core/verify-advance.ts`、`src/core/flow-state.ts`、`src/core/pipeline-meta-transaction.ts`、`src/utils/stage-sequence.ts` |
+| 图 2 | D5 评审循环、账本与熔断 | `src/core/design-review/`、`src/core/code-review/report-contract.ts`、`src/core/feedback/envelope.ts`、`src/utils/review-conclusion.ts`、`src/utils/review-round.ts`、`src/core/loop-breaker.ts`、`src/core/loop-checker.ts` |
+| 图 2 | D6 执行器、subagent 与台账 | `src/core/stage-executor/`、`src/utils/subagent-rpc.ts`、`src/core/spawn-dispatch-gate.ts`、`src/core/spawn-queue-gate.ts`、`src/utils/spawn-ledger.ts`、`src/utils/subagent-lifecycle-registry.ts` |
+| 图 2 | D7 owner 唤醒、去重、投递与升级 | `src/core/owner-wake.ts`、`src/core/owner-delivery-registry.ts`、`src/core/owner-delivery.ts`、`src/core/owner-escalation.ts`、`src/core/owner-wake-dedupe.ts`、`src/core/deferred-advance.ts` |
+| 图 2 | D8 tool_call 拦截与写保护 | `src/core/tool-guard.ts`、`src/core/write-scope/`、`src/utils/protect.ts`、`src/utils/git-protect.ts`、`src/utils/bash-parse.ts`、`src/utils/destructive-command.ts` |
+| 图 2 | D9 verify.md 解析与证据校验 | `src/core/auto-verifier.ts`、`src/core/verify-file-parser.ts`、`src/core/verify-frontmatter.ts`、`src/core/verify-path-resolver.ts`、`src/core/verifiers/`、`src/core/commit-proof.ts`、`src/tools/pipeline-verify.ts` |
+| 图 2 | D10 恢复、看门狗与停滞 | `src/core/resume/`、`src/core/resume-dispatch.ts`、`src/core/stage-watchdog.ts`、`src/core/pending-spawn-stall.ts`、`src/core/dormancy.ts`、`src/core/executor-exit-guard.ts` |
+| 图 2 | D11 auto-pipeline 覆写 nextStage 与预算门 | `src/core/auto-pipeline/config-overlay.ts`、`src/core/auto-pipeline/round-budget.ts`、`src/core/auto-pipeline/loop-exhaustion.ts`、`src/core/auto-pipeline/review-no-progress.ts`、`src/core/auto-pipeline/completion-gate.ts` |
+| 图 2 | D12 命令、UI、审计与归档 | `src/commands/`、`src/core/pipeline-ui.ts`、`src/utils/auditLog.ts`、`src/core/archive/`、`src/core/naming/doc-naming.ts` |
+| 图 2 边 | D2 经 `agent_settled` 触发 D9 验证 | `src/core/agent-settled.ts`、`src/core/auto-verifier.ts` |
+| 图 2 边 | D9 驱动 D4 推进 / FAIL 路由 | `src/core/verify-advance.ts`、`src/core/stage-advancer.ts` |
+| 图 2 边 | D4 推进后触发 D7 唤醒 | `src/core/stage-advancer.ts`、`src/core/owner-wake.ts`、`src/core/owner-wake-dedupe.ts` |
+| 图 2 边 | D4 派发 D6，D5 派发 D6 | `src/core/stage-executor/runtime-binding.ts`、`src/core/design-review/dispatch.ts`、`src/core/fix-executor-completion.ts` |
+| 图 2 边 | D6 terminal 证据供 D7 研判 | `src/utils/spawn-ledger.ts`、`src/index.ts`、`src/core/owner-wake.ts` |
+| 图 2 边 | D8 在 tool_call 拦截写域 | `src/core/tool-guard.ts`、`src/index.ts`、`src/constants.ts` |
+| 图 2 边 | D10 resume 单次派发 | `src/core/resume-dispatch.ts`、`src/core/resume/resumability.ts`、`src/commands/pipeline-start.ts` |
+| 图 2 边 | D12 命令触发与状态栏同步 | `src/commands/pipeline-start.ts`、`src/core/pipeline-ui.ts` |
+| 图 3 | 命令触发 `dispatchAfterResume` | `src/commands/pipeline-start.ts`、`src/core/resume-dispatch.ts` |
+| 图 3 | spawn 门控与排队消费 | `src/core/spawn-dispatch-gate.ts`、`src/core/spawn-queue-gate.ts`、`src/core/settle-tail-consume.ts` |
+| 图 3 | child settle 不推进与延迟推进 | `src/core/agent-settled.ts`、`src/core/stage-executor/transition-commit.ts`、`src/core/deferred-advance.ts`、`src/core/executor-exit-guard.ts` |
+| 图 3 | `runVerification` / `autoAdvanceAfterVerify` / `applyVerifyFail` | `src/core/auto-verifier.ts`、`src/core/verify-advance.ts`、`src/core/verify-path-resolver.ts` |
+| 图 3 | confirm gate 与 plan 用户确认标记 | `src/core/stage-advancer.ts`、`src/core/confirm-gate-owner-reprompt.ts`、`src/core/confirm-gate-escalation.ts`、`src/template/references/plan_spec/verify.md` |
+| 图 3 | meta 严格提交与 owner wake 去重 | `src/core/pipeline-meta-transaction.ts`、`src/core/owner-wake-dedupe.ts`、`src/core/owner-delivery.ts` |
+| 图 4 | review verdict 解析与 FAIL 自动路由 | `src/utils/review-conclusion.ts`、`src/core/code-review/report-contract.ts`、`src/core/stage-advancer.ts` |
+| 图 4 | fix 完成回 review | `src/core/fix-executor-completion.ts`、`src/utils/subagent-rpc.ts` |
+| 图 4 | design-review FAIL 与 AUTHORIZED UPDATE | `src/core/design-review/coordinator.ts`、`src/core/design-review/authorization.ts`、`src/core/design-review/update-preparation.ts` |
+| 图 4 | UPDATE 独立回执命名与验证 | `src/core/design-review/update-receipt.ts`、`src/core/naming/doc-naming.ts`、`src/core/verifiers/design-review-update-verifier.ts` |
+| 图 4 | `request-human` 人工决策 | `src/core/design-review/coordinator.ts`、`src/core/design-review/human-decision.ts` |
+| 图 4 | 预算、收敛门、熔断与硬停 | `src/core/auto-pipeline/round-budget.ts`、`src/core/auto-pipeline/loop-exhaustion.ts`、`src/core/auto-pipeline/review-no-progress.ts`、`src/core/loop-breaker.ts`、`src/core/feedback/hard-stop-audit.ts`、`src/core/owner-escalation.ts` |
+| 图 4 | design-review 报告身份绑定 | `src/template/references/design-review_spec/verify.md`、`src/core/design-review/report-contract.ts`、`src/core/verifiers/design-review-verifier.ts` |
+| 图 5 | 8 态 `PipelineStage` 定义 | `src/types.ts#PipelineStage` |
+| 图 5 | 默认前向链与阶段块 | `src/template/pipeline_loop.json`、`src/core/json-config-loader.ts` |
+| 图 5 | design-review 启用/移除边 | `src/core/auto-pipeline/config-overlay.ts`、`src/core/json-config-loader.ts` |
+| 图 5 | design-review↔plan 真实 meta 回环 | `src/core/design-review/coordinator.ts`、`src/core/pipeline-meta-transaction.ts` |
+| 图 5 | 合法前向目标与终态 | `src/utils/stage-sequence.ts`、`src/core/stage-advancer.ts`、`src/core/auto-pipeline/completion-gate.ts` |
+| 图 5 | `awaiting_human` 兜底与人工完成释放 | `src/types.ts`、`src/core/flow-state.ts`、`src/core/human-completion.ts`、`src/core/auto-pipeline/degraded-pass.ts` |
+| 图 5 | resume 入口与可恢复性判定 | `src/core/flow-state.ts`、`src/core/resume-dispatch.ts`、`src/core/resume/resumability.ts` |
+| 表 2 | 六类 stage verify 规则 | `src/template/references/clarify_spec/verify.md`、`plan_spec/verify.md`、`design-review_spec/verify.md`、`develop_spec/verify.md`、`fix_spec/verify.md`、`review_spec/verify.md` |
+| 表 2 | verify 规则执行器与组校验 | `src/core/auto-verifier.ts`、`src/core/verify-file-parser.ts`、`src/core/verifiers/file-verifier.ts`、`src/core/verifiers/command-verifier.ts`、`src/core/verifiers/git-verifier.ts`、`src/core/verifiers/keyword-verifier.ts`、`src/core/verifiers/group-verifier.ts` |
+| 表 1 / 图 1–2 | 工具注册清单与订阅数 | `src/index.ts`、`src/core/stage-advancer.ts`、`src/core/loop-checker.ts`、`src/core/pipeline-state.ts`、`src/tools/` |
