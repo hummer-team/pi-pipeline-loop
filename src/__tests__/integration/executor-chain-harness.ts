@@ -40,6 +40,7 @@ import { handleDesignReviewOperationTerminal } from "../../core/design-review/co
 import {
   setDesignReviewTerminalHandler,
   type DesignReviewTerminalHandler,
+  type DesignReviewTerminalOwnerContext,
 } from "../../utils/subagent-rpc";
 import { markSubagentsReady, __resetSubagentsReady } from "../../utils/subagent-availability";
 import { initAuditLog, __resetAuditDirPath } from "../../utils/auditLog";
@@ -287,6 +288,8 @@ export interface ChainHarness {
   childToolCtx(): unknown;
   /** ctx for an owner-session tool entry. */
   ownerToolCtx(): unknown;
+  /** 265 Phase 2: the ownerContext (5th arg) each watcher handler call received. */
+  terminalOwnerContexts: Array<DesignReviewTerminalOwnerContext | undefined>;
   /** Drive the real chain to finished + trusted develop executor run. */
   driveToDevelopHandoff(): Promise<void>;
   cleanup(): void;
@@ -396,8 +399,12 @@ export function makeChainHarness(opts?: ChainHarnessOptions): ChainHarness {
   // I/O, which under full-suite load can outlive any fixed grace and let a
   // later assertion race the wake commit.
   const inFlightTerminals = new Set<Promise<void>>();
-  const trackingTerminalHandler: DesignReviewTerminalHandler = (pi, config, session, evt) => {
-    const task = handleDesignReviewOperationTerminal(pi, config, session, evt);
+  const terminalOwnerContexts: Array<DesignReviewTerminalOwnerContext | undefined> = [];
+  // 265 Phase 2: forward ALL parameters (incl. the 5th ownerContext) so the
+  // production evidence shape reaches the handler (never swallow it).
+  const trackingTerminalHandler: DesignReviewTerminalHandler = (pi, config, session, evt, ownerContext) => {
+    terminalOwnerContexts.push(ownerContext);
+    const task = handleDesignReviewOperationTerminal(pi, config, session, evt, ownerContext);
     inFlightTerminals.add(task);
     void task.then(
       () => inFlightTerminals.delete(task),
@@ -508,6 +515,10 @@ export function makeChainHarness(opts?: ChainHarnessOptions): ChainHarness {
     state: () => session.getMeta()?.designReview,
     run: () => session.getMeta()?.stageExecutorRun,
     settle: async (userMessage?: string) => {
+      // 265 Phase 2: the watcher terminal handler now runs async consumption.
+      // A settle models the owner's LATER turn, so wait for any in-flight
+      // terminal transaction to reach its durable result before the hook runs.
+      await flush();
       if (userMessage !== undefined) branchUserMessage = userMessage;
       await hook.handler(hookCtx as never);
       await flush();
@@ -592,6 +603,7 @@ export function makeChainHarness(opts?: ChainHarnessOptions): ChainHarness {
       ui: { notify: () => {}, setStatus: () => {} },
       _ctx: { sessionManager: ownerHookManager },
     }),
+    terminalOwnerContexts,
     driveToDevelopHandoff: async () => {
       // Step 1: real menu authorization on the ordinary plan settle.
       await harness.settle();
@@ -619,6 +631,33 @@ export function makeChainHarness(opts?: ChainHarnessOptions): ChainHarness {
     },
   };
   return harness;
+}
+
+/**
+ * Read the day-rotated audit text for the harness project root. Audit appends
+ * are async, so when `expectMarker` is given poll until it lands (or a
+ * generous deadline) before returning.
+ */
+export async function auditTextForHarness(h: Pick<ChainHarness, "projectRoot">, expectMarker?: string): Promise<string> {
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    const auditDir = path.join(h.projectRoot, ".pi", "audit");
+    const contents: string[] = [];
+    if (fs.existsSync(auditDir)) {
+      for (const entry of fs.readdirSync(auditDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const logDir = path.join(auditDir, entry.name, "log");
+        if (!fs.existsSync(logDir)) continue;
+        for (const file of fs.readdirSync(logDir).filter((f) => f.endsWith("_audit.log"))) {
+          contents.push(fs.readFileSync(path.join(logDir, file), "utf-8"));
+        }
+      }
+    }
+    const text = contents.join("\n");
+    if (!expectMarker || text.includes(expectMarker)) return text;
+    if (Date.now() >= deadline) return text;
+    await new Promise((r) => setTimeout(r, 25));
+  }
 }
 
 /**

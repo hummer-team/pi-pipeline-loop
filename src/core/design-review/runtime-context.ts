@@ -57,6 +57,17 @@ interface PipelineUiLike {
   transition?: (ctx: unknown, from: string, to: string) => void;
 }
 
+/**
+ * 265 Phase 2: pre-resolved role evidence supplied by the terminal handler
+ * (the spawn-carried owner actor, already validated against the persisted run
+ * binding). When present the builder adopts it as-is and NEVER re-derives the
+ * role from `roleCtx` (a CoordinatorContext cannot be re-detected).
+ */
+export interface DesignReviewPreResolvedRoleEvidence {
+  actor?: DesignReviewActorInput;
+  roleIsChild?: boolean;
+}
+
 export interface DesignReviewRuntimeInput {
   config: PipelineConfig;
   /** The session state adapter (strict-commit capable in production). */
@@ -68,6 +79,8 @@ export interface DesignReviewRuntimeInput {
   interactionSource: DesignReviewInteractionSource;
   /** Raw entry ctx (RuntimeCtx or ExtensionContext-like) for role detection. */
   roleCtx?: unknown;
+  /** 265 Phase 2: pre-resolved role evidence — skips `roleCtx` detection. */
+  preResolvedRole?: DesignReviewPreResolvedRoleEvidence;
   /** Raw SDK UI object — select/notify/transition bound receiver-preserving. */
   rawUi?: unknown;
   /** Gated PipelineUI for command/startup entries (preferred notify channel). */
@@ -193,10 +206,21 @@ export function createDesignReviewRuntimeContext(
   //    as NO evidence — the coordinator resolves that to "unknown" and fails
   //    closed (pending stays pending; a child NEVER gets menu/choice/advance
   //    privileges either way). ──────────────────────────────────────────────
-  const role = detectRoleEvidence(input.roleCtx);
+  const role = input.preResolvedRole !== undefined ? undefined : detectRoleEvidence(input.roleCtx);
   // 212 Phase 0: the parent reference joins the actor evidence so a child can
   // SPEAK FOR its owner later — it is never the child's own identity.
-  const actor = role !== undefined ? actorFromRole(role) : undefined;
+  const actor =
+    input.preResolvedRole !== undefined
+      ? input.preResolvedRole.actor
+      : role !== undefined
+        ? actorFromRole(role)
+        : undefined;
+  const roleIsChild =
+    input.preResolvedRole !== undefined
+      ? input.preResolvedRole.roleIsChild
+      : role !== undefined
+        ? role.isChild
+        : undefined;
 
   // 213 Phase 0 (D18): resolve the host-declared interactive capability ONCE
   // (a function-form declaration must answer identically everywhere).
@@ -213,7 +237,7 @@ export function createDesignReviewRuntimeContext(
     ...(actor !== undefined ? { actor } : {}),
     // 227 review fix (issue 2): explicit role evidence for owner-only
     // transactions (hard-stop ownership); absent = no evidence (owner default).
-    ...(role !== undefined ? { roleIsChild: role.isChild } : {}),
+    ...(roleIsChild !== undefined ? { roleIsChild } : {}),
     ...(input.pi !== undefined ? { pi: input.pi } : {}),
     ...(input.spawnOverride !== undefined ? { spawnOverride: input.spawnOverride } : {}),
     ...(input.verificationResult !== undefined ? { verificationResult: input.verificationResult } : {}),

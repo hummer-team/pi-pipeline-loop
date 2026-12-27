@@ -597,11 +597,21 @@ export interface DesignReviewTerminalEvent {
   agentId?: string;
 }
 
+/**
+ * 265 Phase 2: owner evidence forwarded from the spawn closure to the
+ * terminal handler — the entry-resolved actor + the owner UI surface.
+ */
+export interface DesignReviewTerminalOwnerContext {
+  actor?: import("../core/design-review/decision-types").DesignReviewActorInput;
+  ui?: import("../core/design-review/coordinator").CoordinatorContext["ui"];
+}
+
 export type DesignReviewTerminalHandler = (
   pi: unknown,
   config: PipelineConfig,
   session: SpawnSession,
   evt: DesignReviewTerminalEvent,
+  ownerContext?: DesignReviewTerminalOwnerContext,
 ) => Promise<void>;
 
 /**
@@ -746,6 +756,12 @@ export async function spawnStageSubagent(
     description?: string;
     /** 192 Phase 1: design-review operation identity to bind this spawn to */
     operationContext?: SpawnOperationContext;
+    /**
+     * 265 Phase 2: the entry-resolved owner actor — forwarded to the terminal
+     * handler so the owner-side watcher can prove the owner session without
+     * re-deriving a role from the CoordinatorContext.
+     */
+    ownerActor?: import("../core/design-review/decision-types").DesignReviewActorInput;
   },
 ): Promise<{
   spawned: boolean;
@@ -1223,6 +1239,9 @@ export async function spawnStageSubagent(
             operationContext: opts.operationContext,
             event,
             agentId: spawnResult.id,
+          }, {
+            actor: opts.ownerActor,
+            ui: opts.ui,
           });
         }
         cleanup();

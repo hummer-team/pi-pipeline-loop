@@ -23,6 +23,7 @@ import type {
   VerifyFailureItem,
   ConfirmMode,
   DesignReviewVerificationOutcome,
+  StageExecutorRun,
 } from "../../types";
 import { docsDirsOf } from "../../docs-paths";
 import { extractReportIssues } from "./report";
@@ -132,9 +133,11 @@ import {
   isDesignReviewRoundBudgetExhausted,
   noteDesignReviewDispatch,
 } from "../auto-pipeline/round-budget";
-import { spawnStageSubagent, type DesignReviewTerminalEvent, type StageDispatchOutcome } from "../../utils/subagent-rpc";
+import { spawnStageSubagent, type DesignReviewTerminalEvent, type DesignReviewTerminalOwnerContext, type StageDispatchOutcome } from "../../utils/subagent-rpc";
+// 265 Phase 2: the ONE builder for the terminal-triggered coordinator context.
+import { createDesignReviewRuntimeContext } from "./runtime-context";
 // 194 Phase 3 (tasks 2/3): closed-loop executor run lifecycle + trusted wake.
-import { issueExecutorRunOnDispatch, applyExecutorTerminal, isHandoffReceiptFinal } from "../stage-executor/terminal";
+import { issueExecutorRunOnDispatch, applyExecutorTerminal, isHandoffReceiptFinal, type TerminalAction } from "../stage-executor/terminal";
 import { parkExecutorFailure } from "../stage-executor/recovery";
 import { sendTrustedOwnerWake } from "../stage-executor/turn-source";
 import { safeWriteAuditLog } from "../../utils/auditLog";
@@ -3313,15 +3316,19 @@ async function handlePaused(
  *   evidence; late events of superseded operations are ignored.
  * - Requires a trusted dispatched receipt (agentId match) — pure chat or
  *   untracked completions never fabricate completion.
- * - Records evidence only: the CHILD never advances stages; the OWNER's
- *   normal settle/verification path consumes the result afterwards. A
- *   followUp wake is sent through the existing owner wake channel.
+ * - 265 Phase 2: after the writeback a REVIEW terminal is consumed directly
+ *   on the owner side (trusted PASS → develop handoff, wake② suppressed);
+ *   every other outcome falls back to the bound owner wake (`strict-commit`
+ *   + durable dedup). Replayed terminals wake nobody. Explicit
+ *   `designReviewTerminalAutoConsume: false` keeps the legacy followUp wake
+ *   byte-identical.
  */
 export async function handleDesignReviewOperationTerminal(
   pi: unknown,
   config: PipelineConfig,
   session: StrictCommitSession,
   evt: DesignReviewTerminalEvent,
+  ownerContext?: DesignReviewTerminalOwnerContext,
 ): Promise<void> {
   const meta = session.getMeta();
   const state = meta?.designReview;
@@ -3380,9 +3387,21 @@ export async function handleDesignReviewOperationTerminal(
     return;
   }
 
+  // 265 Phase 2: a REPLAYED review terminal (duplicate_ignored) must reach the
+  // replay-silence branch below instead of the dispatch receipt gate (the
+  // first terminal already moved the op off `dispatched`). Opt-out/update keep
+  // the pre-feature gate verbatim.
+  const reviewReplay =
+    config.designReviewTerminalAutoConsume !== false
+    && op.kind === "review"
+    && terminal.action === "duplicate_ignored";
+
   // Terminal evidence may only attach to a TRUSTED dispatched operation with
   // the SAME agent id. An operation with unknown dispatch stays unverifiable.
-  if (op.dispatchState !== "dispatched" || !op.agentId || (evt.agentId && op.agentId !== evt.agentId)) {
+  if (
+    !reviewReplay
+    && (op.dispatchState !== "dispatched" || !op.agentId || (evt.agentId && op.agentId !== evt.agentId))
+  ) {
     await safeWriteAuditLog("design_review_terminal", {
       action: "event_unverified",
       operationId: op.operationId,
@@ -3405,25 +3424,170 @@ export async function handleDesignReviewOperationTerminal(
     operationId: op.operationId,
     kind: op.kind,
     event: evt.event,
-    agentId: op.agentId,
+    agentId: op.agentId ?? "none",
     round: String(state.round),
   }, updated ? undefined : "error");
 
+  // 265 Phase 2: plugin-driven terminal consumption for REVIEW operations.
+  // Update and develop-handoff terminals keep their existing wake paths; the
+  // opt-out switch restores the pre-feature followUp wake byte-identically.
+  if (config.designReviewTerminalAutoConsume !== false && op.kind === "review") {
+    await deliverReviewTerminalOutcome({ pi, config, session, evt, state, op, terminal, ownerContext });
+    return;
+  }
+
   // Wake the OWNER through the existing followUp channel so the settle chain
   // re-verifies via the shared entry points. Never spawn a second review.
+  if (op.kind !== "develop-handoff") {
+    sendLegacyReviewFollowUpWake(pi, op.kind, state.round, evt.event);
+  }
+}
+
+/** 265 Phase 2: the pre-feature followUp wake text (opt-out / no-run paths). */
+function sendLegacyReviewFollowUpWake(
+  pi: unknown,
+  kind: DesignReviewOperationKind,
+  round: number,
+  event: "completed" | "failed",
+): void {
   const sendUserMessage = (pi as {
     sendUserMessage?: (msg: string, opts?: { deliverAs?: string }) => void;
   })?.sendUserMessage;
-  if (typeof sendUserMessage === "function" && op.kind !== "develop-handoff") {
-    try {
-      sendUserMessage(
-        `[plugin auto-settle] Design-review ${op.kind} round ${state.round} finished (${evt.event}). Re-verify the stage result now.`,
-        { deliverAs: "followUp" },
-      );
-    } catch {
-      // Wake is best-effort; the settle path still verifies on next turn.
+  if (typeof sendUserMessage !== "function") return;
+  try {
+    sendUserMessage(
+      `[plugin auto-settle] Design-review ${kind} round ${round} finished (${event}). Re-verify the stage result now.`,
+      { deliverAs: "followUp" },
+    );
+  } catch {
+    // Wake is best-effort; the settle path still verifies on next turn.
+  }
+}
+
+/**
+ * 265 Phase 2: proves the owner actor carried from the dispatch entry —
+ * non-child, non-empty normalized session file, EQUAL to the persisted run's
+ * owner binding. Anything else fails closed (no consumption attempt).
+ */
+function verifyTerminalOwnerActor(
+  ownerContext: DesignReviewTerminalOwnerContext | undefined,
+  run: StageExecutorRun,
+): { ok: true; actor: DesignReviewActorInput } | { ok: false } {
+  const actor = ownerContext?.actor;
+  if (!actor || actor.isChild !== false) return { ok: false };
+  const actorFile = normalizeSessionFile(actor.sessionFile);
+  const boundFile = normalizeSessionFile(run.binding.ownerSessionFile);
+  if (!actorFile || !boundFile || actorFile !== boundFile) return { ok: false };
+  return { ok: true, actor };
+}
+
+/** 265 Phase 2: review terminal → auto-consume, bound fallback wake, or replay silence. */
+async function deliverReviewTerminalOutcome(args: {
+  pi: unknown;
+  config: PipelineConfig;
+  session: StrictCommitSession;
+  evt: DesignReviewTerminalEvent;
+  state: DesignReviewState;
+  op: DesignReviewOperation;
+  terminal: TerminalAction;
+  ownerContext: DesignReviewTerminalOwnerContext | undefined;
+}): Promise<void> {
+  const { pi, config, session, evt, state, op, terminal, ownerContext } = args;
+
+  if (terminal.action === "duplicate_ignored") {
+    // Replay of an already-applied terminal: zero consumption, zero wake.
+    await safeWriteAuditLog("design_review_terminal", {
+      action: "terminal_replay_no_wake",
+      operationId: op.operationId,
+      event: evt.event,
+    });
+    return;
+  }
+
+  if (terminal.action !== "applied") {
+    // No bindable run (no_run / late_ignored / commit_failed): keep the legacy
+    // followUp wake verbatim, with an audit so the defensive branch is visible.
+    await safeWriteAuditLog("design_review_terminal", {
+      action: "terminal_fallback_wake_legacy",
+      operationId: op.operationId,
+      runTerminal: terminal.action,
+    });
+    sendLegacyReviewFollowUpWake(pi, op.kind, state.round, evt.event);
+    return;
+  }
+
+  if (evt.event === "completed") {
+    const actorCheck = verifyTerminalOwnerActor(ownerContext, terminal.run);
+    if (!actorCheck.ok) {
+      await safeWriteAuditLog("design_review_terminal", {
+        action: "terminal_consume_skipped",
+        operationId: op.operationId,
+        reason: "actor_unproven",
+      }, "warn");
+    } else {
+      try {
+        // Re-read the phase inside the guard: applyExecutorTerminal /
+        // parkExecutorFailure may have moved the domain state (e.g. a failed
+        // terminal pauses the review).
+        const freshPhase = session.getMeta()?.designReview?.phase ?? state.phase;
+        if (freshPhase === "review_running") {
+          const ctx = createDesignReviewRuntimeContext({
+            config,
+            session,
+            interactionSource: "terminal",
+            preResolvedRole: { actor: actorCheck.actor, roleIsChild: false },
+            rawUi: ownerContext?.ui,
+            pi: pi as CoordinatorContext["pi"],
+          });
+          const freshMeta = session.getMeta();
+          if (!freshMeta) throw new Error("fresh_meta_unavailable");
+          const result = await coordinateDesignReview(ctx, freshMeta, "terminal");
+          if (result.status === "handled" && result.action === "advanced" && result.toStage === "develop") {
+            await safeWriteAuditLog("design_review_terminal", {
+              action: "terminal_wake_suppressed",
+              operationId: op.operationId,
+              toStage: result.toStage,
+            });
+            return;
+          }
+          let pendingReason = "not_applicable";
+          if (result.status === "handled") {
+            if (result.action === "advanced" || result.action === "routed") {
+              pendingReason = result.toStage;
+            } else if (result.action === "verify_failed") {
+              pendingReason = "verify_failed";
+            } else {
+              pendingReason = result.reason;
+            }
+          }
+          await safeWriteAuditLog("design_review_terminal", {
+            action: "terminal_consume_pending",
+            operationId: op.operationId,
+            coordinatorStatus: result.status,
+            reason: pendingReason,
+          });
+        }
+      } catch (err) {
+        // The terminal handler is a watcher callback: a consumption exception
+        // must never undo the writeback evidence above.
+        await safeWriteAuditLog("design_review_terminal", {
+          action: "terminal_consume_failed",
+          operationId: op.operationId,
+          error: err instanceof Error ? err.message : String(err),
+        }, "error");
+      }
     }
   }
+
+  // Consumption skipped or unsuccessful (or event/phase not eligible): fall
+  // back to the bound owner wake (strict-commit + durable per-run dedup).
+  await sendTrustedOwnerWake({
+    pi,
+    session,
+    config,
+    run: terminal.run,
+    status: terminal.run.status,
+  });
 }
 
 /**
@@ -3910,6 +4074,9 @@ async function spawnDesignReviewAgent(
         exactPrompt: finalPrompt,
         description: spawnDescription,
         operationContext,
+        // 265 Phase 2: the entry-resolved owner actor is the ONLY owner
+        // evidence source for the terminal handler (no role re-detection).
+        ownerActor: ctx.actor,
       });
 
   const outcome = spawnResult.dispatchOutcome ?? (
