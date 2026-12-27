@@ -267,18 +267,159 @@ export interface CoordinatorContext {
 }
 
 /**
+ * 265 Phase 1: what triggered a design-review coordination call. `"terminal"`
+ * is the owner-side watcher terminal trigger — PASS-only (entry gate with zero
+ * persisted side effects on skip) and its skips fall back to the bound owner
+ * wake in the terminal handler.
+ */
+export type DesignReviewCoordinatorTrigger = "settle" | "advance" | "verify" | "handoff" | "terminal";
+
+/**
+ * 265 Phase 1: single-flight guard for the terminal trigger. Only one terminal
+ * consumption attempt may be in flight; a concurrent second attempt is skipped
+ * with an audit and a pending result. Cross-entry races (terminal vs settle/
+ * advance/verify) are covered by the persisted phase/identity/liveness gates
+ * and strict commit — no extra persisted consumption token is added.
+ */
+let _terminalConsumeInFlight = false;
+
+/**
  * Main coordinator entry point.
- * Called by stage-advancer, agent-settled, pipeline-verify, pipeline-handoff.
- * 
+ * Called by stage-advancer, agent-settled, pipeline-verify, pipeline-handoff,
+ * and (265) the design-review terminal handler.
+ *
  * @param ctx - Coordinator context
  * @param meta - Current session metadata
- * @param trigger - What triggered this call ("settle", "advance", "verify", "handoff")
+ * @param trigger - What triggered this call
  * @returns CoordinatorResult indicating action taken or not-applicable
  */
 export async function coordinateDesignReview(
   ctx: CoordinatorContext,
   meta: SessionMeta,
-  trigger: "settle" | "advance" | "verify" | "handoff",
+  trigger: DesignReviewCoordinatorTrigger,
+): Promise<CoordinatorResult> {
+  if (trigger !== "terminal") {
+    return await coordinateDesignReviewInner(ctx, meta, trigger);
+  }
+  if (_terminalConsumeInFlight) {
+    await safeWriteAuditLog("design_review_coordinator", {
+      trigger,
+      action: "terminal_consume_skipped",
+      reason: "in_flight",
+    }, "warn");
+    return { status: "handled", action: "pending", reason: "in_flight" };
+  }
+  _terminalConsumeInFlight = true;
+  await safeWriteAuditLog("design_review_coordinator", {
+    trigger,
+    action: "terminal_consume_started",
+  });
+  try {
+    const result = await coordinateDesignReviewInner(ctx, meta, trigger);
+    await auditTerminalConsumeResult(result);
+    return result;
+  } finally {
+    _terminalConsumeInFlight = false;
+  }
+}
+
+/** 265 Phase 1: records the outcome of a terminal-triggered consumption attempt. */
+async function auditTerminalConsumeResult(result: CoordinatorResult): Promise<void> {
+  if (result.status !== "handled") return;
+  if (result.action === "advanced" || result.action === "routed") {
+    await safeWriteAuditLog("design_review_coordinator", {
+      trigger: "terminal",
+      action: "terminal_consume_advanced",
+      toStage: result.toStage,
+    });
+    return;
+  }
+  await safeWriteAuditLog("design_review_coordinator", {
+    trigger: "terminal",
+    action: "terminal_consume_pending",
+    coordinatorAction: result.action,
+    reason: result.action === "verify_failed" ? "verify_failed" : result.reason,
+  });
+}
+
+type TerminalConsumeGate =
+  | { blocked: true; result: CoordinatorResult }
+  | { blocked: false; verification: VerificationRunResult };
+
+/** 265 Phase 1: classifies why a verified outcome may NOT auto-consume. */
+function terminalConsumeSkipReason(
+  outcome: DesignReviewVerificationOutcome | undefined,
+  drState: DesignReviewState,
+): string | null {
+  if (!outcome) return "outcome_missing";
+  if (outcome.kind === "invalid") return "outcome_invalid";
+  if (outcome.kind === "paused") return "outcome_paused";
+  if (outcome.kind !== "report") return "outcome_invalid";
+  if (
+    outcome.identity.operationId !== drState.operation?.operationId
+    || outcome.identity.round !== drState.round
+    || outcome.identity.authorizationId !== drState.authorizationId
+  ) {
+    return "identity_stale";
+  }
+  return outcome.verdict === "pass" ? null : "pass_only";
+}
+
+async function skipTerminalConsume(
+  drState: DesignReviewState,
+  reason: string,
+  result: CoordinatorResult,
+): Promise<TerminalConsumeGate> {
+  await safeWriteAuditLog("design_review_coordinator", {
+    trigger: "terminal",
+    action: "terminal_consume_skipped",
+    reason,
+    phase: drState.phase,
+    round: String(drState.round),
+  });
+  return { blocked: true, result };
+}
+
+/**
+ * 265 Phase 1: entry-level PASS-only gate for the terminal trigger. Runs
+ * BEFORE the round-counting block — any skip returns with zero persisted
+ * writes (autoJob counters and the job sidecar stay untouched).
+ */
+async function evaluateTerminalConsumeGate(
+  ctx: CoordinatorContext,
+  meta: SessionMeta,
+  drState: DesignReviewState,
+): Promise<TerminalConsumeGate> {
+  if (drState.phase !== "review_running") {
+    return skipTerminalConsume(drState, "phase_not_review_running", { status: "not-applicable" });
+  }
+  if (drState.operation?.kind !== "review") {
+    return skipTerminalConsume(drState, "not_review_operation", { status: "not-applicable" });
+  }
+  if (designReviewOperationIsLive(meta, ctx.config).live) {
+    return skipTerminalConsume(drState, "operation_live", {
+      status: "handled",
+      action: "pending",
+      reason: "design_review_operation_live",
+    });
+  }
+  const verification = ctx.verificationResult
+    ?? (await runVerification(ctx.config, meta, [], ctx.verificationOptions));
+  const skip = terminalConsumeSkipReason(verification.designReviewOutcome, drState);
+  if (skip !== null) {
+    return skipTerminalConsume(drState, skip, {
+      status: "handled",
+      action: "pending",
+      reason: "terminal_pass_only",
+    });
+  }
+  return { blocked: false, verification };
+}
+
+async function coordinateDesignReviewInner(
+  ctx: CoordinatorContext,
+  meta: SessionMeta,
+  trigger: DesignReviewCoordinatorTrigger,
 ): Promise<CoordinatorResult> {
   // 192 Phase 0: strict narrowing distinguishes "not this feature" (absent)
   // from "this feature present but identity invalid" (blocked). A blocked
@@ -304,6 +445,19 @@ export async function coordinateDesignReview(
       phase: drState.phase,
     });
     return { status: "not-applicable" };
+  }
+
+  // 265 Phase 1: terminal trigger (owner-side watcher) — entry-level
+  // PASS-only gate BEFORE the round-counting block so a skipped terminal
+  // leaves zero persisted side effects.
+  if (trigger === "terminal") {
+    const gate = await evaluateTerminalConsumeGate(ctx, meta, drState);
+    if (gate.blocked) {
+      return gate.result;
+    }
+    // Reuse the single snapshot outcome downstream — handleReviewRunning
+    // prefers ctx.verificationResult and never re-parses.
+    ctx = { ...ctx, verificationResult: gate.verification };
   }
 
   // the exhausted-loop RE-ENTRY ban — a design-review

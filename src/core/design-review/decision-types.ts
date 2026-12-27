@@ -167,11 +167,12 @@ export interface DesignReviewActorInput {
  * - "auto"    — hooks / automatic advance (agent-settled, stage-advancer auto);
  * - "tool"    — model-invoked tools (stage_advance, pipeline_verify, pipeline_handoff);
  * - "resume"  — explicit human commands (/pipeline-resume, /pipeline-start re-dispatch);
- * - "startup" — session_start recovery (session-starter).
+ * - "startup" — session_start recovery (session-starter);
+ * - "terminal" — owner-side watcher terminal consumption (265 terminal trigger).
  * Only "resume" may re-present a pending decision menu (task 4); every other
  * source keeps the pending pause read-only.
  */
-export type DesignReviewInteractionSource = "auto" | "tool" | "resume" | "startup";
+export type DesignReviewInteractionSource = "auto" | "tool" | "resume" | "startup" | "terminal";
 
 /**
  * 193 Phase 3 (task 6): the RECHECK barrier left behind when an upstream
