@@ -347,6 +347,16 @@ async function auditTerminalConsumeResult(result: CoordinatorResult): Promise<vo
   });
 }
 
+/**
+ * 265 fix (CR-1-3): the current operation already carries a persisted terminal
+ * writeback (`completed` / `failed`) — the terminal event itself proved the
+ * run ended, so a stale probe record must not defer consumption.
+ */
+function operationHasPersistedTerminal(drState: DesignReviewState): boolean {
+  return drState.operation?.dispatchState === "completed"
+    || drState.operation?.dispatchState === "failed";
+}
+
 type TerminalConsumeGate =
   | { blocked: true; result: CoordinatorResult }
   | { blocked: false; verification: VerificationRunResult };
@@ -401,7 +411,14 @@ async function evaluateTerminalConsumeGate(
   if (drState.operation?.kind !== "review") {
     return skipTerminalConsume(drState, "not_review_operation", { status: "not-applicable" });
   }
-  if (designReviewOperationIsLive(meta, ctx.config).live) {
+  // 265 fix (CR-1-3): an applied terminal already wrote back the persisted
+  // operation state (`completed` / `failed`) — that IS the run's terminal
+  // evidence, and the writeback just refreshed `operation.updatedAt`. Probing
+  // the manager registry here could still read `live`/`unknown` (a lagging
+  // record) and the elapsed time is ≈ 0, so the probe would silently win and
+  // defer consumption forever. Re-check liveness only while the persisted
+  // operation is not terminal.
+  if (!operationHasPersistedTerminal(drState) && designReviewOperationIsLive(meta, ctx.config).live) {
     return skipTerminalConsume(drState, "operation_live", {
       status: "handled",
       action: "pending",
@@ -845,27 +862,33 @@ async function handleReviewRunning(
   // terminal writeback + owner wake re-drive this handler. Never changes
   // `phase`, never writes `paused`, never increments round (D1's success
   // signal is "no more paused:no-change while the executor runs").
-  const liveness = designReviewOperationIsLive(meta, ctx.config);
-  if (liveness.live) {
-    await auditOperationLiveDefer({
-      pipelineId: meta.pipelineId,
-      stage: meta.currentStage,
-      round: drState.round,
-      action: "consume_deferred",
-      trigger,
-      operationId: drState.operation?.operationId ?? "-",
-    }, liveness);
-    return { status: "handled", action: "pending", reason: "design_review_operation_live" };
-  }
-  if (liveness.escapedByTimeout) {
-    await auditOperationLivenessEscape({
-      pipelineId: meta.pipelineId,
-      stage: meta.currentStage,
-      round: drState.round,
-      action: "consume_escaped",
-      trigger,
-      operationId: drState.operation?.operationId ?? "-",
-    }, liveness);
+  // 265 fix (CR-1-3): the terminal trigger on an ALREADY written-back
+  // operation skips the probe re-check for the same reason as the entry gate
+  // (the persisted terminal is the run's own terminal evidence).
+  const terminalSettledOperation = trigger === "terminal" && operationHasPersistedTerminal(drState);
+  if (!terminalSettledOperation) {
+    const liveness = designReviewOperationIsLive(meta, ctx.config);
+    if (liveness.live) {
+      await auditOperationLiveDefer({
+        pipelineId: meta.pipelineId,
+        stage: meta.currentStage,
+        round: drState.round,
+        action: "consume_deferred",
+        trigger,
+        operationId: drState.operation?.operationId ?? "-",
+      }, liveness);
+      return { status: "handled", action: "pending", reason: "design_review_operation_live" };
+    }
+    if (liveness.escapedByTimeout) {
+      await auditOperationLivenessEscape({
+        pipelineId: meta.pipelineId,
+        stage: meta.currentStage,
+        round: drState.round,
+        action: "consume_escaped",
+        trigger,
+        operationId: drState.operation?.operationId ?? "-",
+      }, liveness);
+    }
   }
   // Obtain the trusted outcome through the SHARED verification service.
   let outcome = ctx.verificationResult?.designReviewOutcome;
@@ -3532,7 +3555,13 @@ async function deliverReviewTerminalOutcome(args: {
         // parkExecutorFailure may have moved the domain state (e.g. a failed
         // terminal pauses the review).
         const freshPhase = session.getMeta()?.designReview?.phase ?? state.phase;
-        if (freshPhase === "review_running") {
+        if (freshPhase !== "review_running") {
+          await safeWriteAuditLog("design_review_terminal", {
+            action: "terminal_consume_skipped",
+            operationId: op.operationId,
+            reason: "phase_not_review_running",
+          }, "warn");
+        } else {
           const ctx = createDesignReviewRuntimeContext({
             config,
             session,
@@ -3579,6 +3608,14 @@ async function deliverReviewTerminalOutcome(args: {
         }, "error");
       }
     }
+  } else {
+    // 265 fix (CR-1-2): only a completed terminal can be auto-consumed; a
+    // failed event is skipped with an audit so the fallback wake is traceable.
+    await safeWriteAuditLog("design_review_terminal", {
+      action: "terminal_consume_skipped",
+      operationId: op.operationId,
+      reason: "event_not_completed",
+    }, "warn");
   }
 
   // Consumption skipped or unsuccessful (or event/phase not eligible): fall

@@ -633,6 +633,52 @@ export function makeChainHarness(opts?: ChainHarnessOptions): ChainHarness {
   return harness;
 }
 
+// ─── Shared test-lifecycle helpers (265 fix CR-1-4) ─────────────────────────
+// Both 265 terminal integration files need the same tracked harness factory
+// and the same strict design-review state mutation; keeping ONE copy here
+// avoids the duplicated-code drift the review flagged.
+
+const trackedHarnesses: ChainHarness[] = [];
+
+/** Build a chain harness and register it for {@link cleanupTrackedChainHarnesses}. */
+export function makeTrackedChainHarness(opts?: ChainHarnessOptions): ChainHarness {
+  const h = makeChainHarness(opts);
+  trackedHarnesses.push(h);
+  return h;
+}
+
+/** Clean up every harness created by {@link makeTrackedChainHarness}. */
+export function cleanupTrackedChainHarnesses(): void {
+  while (trackedHarnesses.length > 0) trackedHarnesses.pop()!.cleanup();
+}
+
+/**
+ * Strict-commit a design-review state mutation against the current identity
+ * (pipeline/authorization/round/operation/phase/revision) — fails loudly on
+ * conflict so fixtures never silently keep the old state.
+ */
+export function strictMutateDesignReviewState(
+  h: ChainHarness,
+  mutate: (dr: NonNullable<SessionMeta["designReview"]>) => NonNullable<SessionMeta["designReview"]>,
+): void {
+  const meta = h.meta();
+  const dr = meta.designReview!;
+  const result = h.session.updateMetaVerified!(
+    { designReview: mutate(dr) },
+    {
+      pipelineId: meta.pipelineId ?? "unknown",
+      authorizationId: dr.authorizationId,
+      round: dr.round,
+      operationId: dr.operation?.operationId,
+      phase: dr.phase,
+      stateUpdatedAt: dr.updatedAt,
+    },
+  );
+  if (result.status !== "persisted") {
+    throw new Error(`strict state mutation failed: ${result.reason ?? result.status}`);
+  }
+}
+
 /**
  * Read the day-rotated audit text for the harness project root. Audit appends
  * are async, so when `expectMarker` is given poll until it lands (or a

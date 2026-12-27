@@ -16,7 +16,13 @@ import type { CoordinatorContext } from "../../core/design-review/coordinator";
 import { coordinateDesignReview } from "../../core/design-review/coordinator";
 import { deriveReportPath } from "../../core/design-review/state";
 import { writebackDesignReviewTerminal } from "../helpers";
-import { makeChainHarness, type ChainHarness } from "./executor-chain-harness";
+import {
+  auditTextForHarness,
+  cleanupTrackedChainHarnesses,
+  makeTrackedChainHarness,
+  strictMutateDesignReviewState,
+  type ChainHarness,
+} from "./executor-chain-harness";
 import {
   acquireJobLock,
   releaseJobLock,
@@ -29,17 +35,9 @@ import {
 } from "../../core/auto-pipeline/job-state";
 import { hashJobBytes, parseAutoJob } from "../../core/auto-pipeline/job-schema";
 
-const live: ChainHarness[] = [];
-
-function mk(): ChainHarness {
-  const h = makeChainHarness();
-  live.push(h);
-  return h;
-}
-
 afterEach(() => {
   __resetAutoJobLockForTests();
-  while (live.length > 0) live.pop()!.cleanup();
+  cleanupTrackedChainHarnesses();
 });
 
 function terminalCtx(h: ChainHarness, extra?: Partial<CoordinatorContext>): CoordinatorContext {
@@ -72,7 +70,7 @@ async function dispatchReview(h: ChainHarness): Promise<{ operationId: string; a
 function markReviewTerminal(
   h: ChainHarness,
   op: { operationId: string; agentId: string },
-  status: "completed" | "failed" = "completed",
+  status: "completed" | "failed" | "running" = "completed",
 ): void {
   writebackDesignReviewTerminal(h.session, op.operationId, op.agentId);
   const manager = (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:manager")] as
@@ -80,54 +78,6 @@ function markReviewTerminal(
     | undefined;
   const record = manager?.getRecord?.(op.agentId);
   if (record) record.status = status;
-}
-
-function strictMutateState(
-  h: ChainHarness,
-  mutate: (dr: NonNullable<SessionMeta["designReview"]>) => NonNullable<SessionMeta["designReview"]>,
-): void {
-  const meta = h.meta();
-  const dr = meta.designReview!;
-  const result = h.session.updateMetaVerified!(
-    { designReview: mutate(dr) },
-    {
-      pipelineId: meta.pipelineId ?? "unknown",
-      authorizationId: dr.authorizationId,
-      round: dr.round,
-      operationId: dr.operation!.operationId,
-      phase: dr.phase,
-      stateUpdatedAt: dr.updatedAt,
-    },
-  );
-  if (result.status !== "persisted") {
-    throw new Error(`strict state mutation failed: ${result.reason ?? result.status}`);
-  }
-}
-
-async function auditText(h: ChainHarness, expectMarker?: string): Promise<string> {
-  const deadline = Date.now() + 2000;
-  let text = "";
-  for (;;) {
-    text = readAuditText(h);
-    if (!expectMarker || text.includes(expectMarker)) return text;
-    if (Date.now() >= deadline) return text;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-}
-
-function readAuditText(h: ChainHarness): string {
-  const auditDir = path.join(h.projectRoot, ".pi", "audit");
-  const contents: string[] = [];
-  if (!fs.existsSync(auditDir)) return "";
-  for (const entry of fs.readdirSync(auditDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const logDir = path.join(auditDir, entry.name, "log");
-    if (!fs.existsSync(logDir)) continue;
-    for (const file of fs.readdirSync(logDir).filter((f) => f.endsWith("_audit.log"))) {
-      contents.push(fs.readFileSync(path.join(logDir, file), "utf-8"));
-    }
-  }
-  return contents.join("\n");
 }
 
 const JOB_ID = "job_265";
@@ -198,7 +148,7 @@ async function activateJobSidecar(h: ChainHarness): Promise<{ sidecarPath: strin
 
 describe("265 Phase 1: coordinator terminal trigger", () => {
   it("trusted PASS → advances to develop via handoff, done phase finished, replay not-applicable", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     const op = await dispatchReview(h);
     h.writeReport("PASS");
     markReviewTerminal(h, op);
@@ -210,7 +160,7 @@ describe("265 Phase 1: coordinator terminal trigger", () => {
     expect(h.state()?.phase).toBe("finished");
     expect(h.meta().currentStage).toBe("develop");
 
-    const audit = await auditText(h, "action=terminal_consume_advanced");
+    const audit = await auditTextForHarness(h, "action=terminal_consume_advanced");
     expect(audit).toContain("action=terminal_consume_started");
     expect(audit).toContain("action=terminal_consume_advanced");
 
@@ -222,7 +172,7 @@ describe("265 Phase 1: coordinator terminal trigger", () => {
   });
 
   it("same review round counted once across settle and terminal triggers", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     const op = await dispatchReview(h);
     const job = await activateJobSidecar(h);
     try {
@@ -318,7 +268,7 @@ describe("265 Phase 1: coordinator terminal trigger", () => {
     ];
 
     for (const c of cases) {
-      const h = mk();
+      const h = makeTrackedChainHarness();
       const op = await dispatchReview(h);
       const job = await activateJobSidecar(h);
       try {
@@ -337,7 +287,7 @@ describe("265 Phase 1: coordinator terminal trigger", () => {
         expect(JSON.stringify(h.meta())).toBe(metaBefore);
         await new Promise((r) => setTimeout(r, 10));
         expect(fs.readFileSync(job.sidecarPath, "utf-8")).toBe(sidecarBefore);
-        const audit = await auditText(h, "action=terminal_consume_skipped");
+        const audit = await auditTextForHarness(h, "action=terminal_consume_skipped");
         expect(audit).toContain(`reason=${c.expectedReason}`);
         expect(audit).not.toContain("action=terminal_consume_advanced");
       } finally {
@@ -347,7 +297,7 @@ describe("265 Phase 1: coordinator terminal trigger", () => {
   });
 
   it("live operation skip leaves zero side effects", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await dispatchReview(h);
     const metaBefore = JSON.stringify(h.meta());
     const result = await coordinateDesignReview(terminalCtx(h), h.meta(), "terminal");
@@ -357,40 +307,53 @@ describe("265 Phase 1: coordinator terminal trigger", () => {
       reason: "design_review_operation_live",
     });
     expect(JSON.stringify(h.meta())).toBe(metaBefore);
-    const audit = await auditText(h, "action=terminal_consume_skipped");
+    const audit = await auditTextForHarness(h, "action=terminal_consume_skipped");
     expect(audit).toContain("reason=operation_live");
+  });
+
+  it("PASS terminal is consumed even when the manager probe record still reads running", async () => {
+    // 265 fix (CR-1-3): the persisted terminal writeback (dispatchState
+    // completed/failed) is the run's terminal evidence; a lagging registry
+    // record must not route the applied terminal into `operation_live`.
+    const h = makeTrackedChainHarness();
+    const op = await dispatchReview(h);
+    h.writeReport("PASS");
+    markReviewTerminal(h, op, "running");
+    const result = await coordinateDesignReview(terminalCtx(h), h.meta(), "terminal");
+    expect(result).toEqual({ status: "handled", action: "advanced", toStage: "develop" });
+    expect(h.state()?.phase).toBe("finished");
   });
 
   it("non-review_running phases are not-applicable with zero writes", async () => {
     const phases = ["review_ready", "update_ready", "update_running", "pass_ready", "paused"] as const;
     for (const phase of phases) {
-      const h = mk();
+      const h = makeTrackedChainHarness();
       await dispatchReview(h);
-      strictMutateState(h, (dr) => ({ ...dr, phase }));
+      strictMutateDesignReviewState(h, (dr) => ({ ...dr, phase }));
       expect(h.state()?.phase).toBe(phase);
       const metaBefore = JSON.stringify(h.meta());
       const result = await coordinateDesignReview(terminalCtx(h), h.meta(), "terminal");
       expect(result).toEqual({ status: "not-applicable" });
       expect(JSON.stringify(h.meta())).toBe(metaBefore);
-      const audit = await auditText(h, "action=terminal_consume_skipped");
+      const audit = await auditTextForHarness(h, "action=terminal_consume_skipped");
       expect(audit).toContain("reason=phase_not_review_running");
     }
   });
 
   it("non-review operation kind in review_running is not-applicable with zero writes", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await dispatchReview(h);
-    strictMutateState(h, (dr) => ({ ...dr, operation: { ...dr.operation!, kind: "update" } }));
+    strictMutateDesignReviewState(h, (dr) => ({ ...dr, operation: { ...dr.operation!, kind: "update" } }));
     const metaBefore = JSON.stringify(h.meta());
     const result = await coordinateDesignReview(terminalCtx(h), h.meta(), "terminal");
     expect(result).toEqual({ status: "not-applicable" });
     expect(JSON.stringify(h.meta())).toBe(metaBefore);
-    const audit = await auditText(h, "action=terminal_consume_skipped");
+    const audit = await auditTextForHarness(h, "action=terminal_consume_skipped");
     expect(audit).toContain("reason=not_review_operation");
   });
 
   it("concurrent second terminal call is skipped as in_flight", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     const op = await dispatchReview(h);
     h.writeReport("FAIL", ["Missing error handling"]);
     markReviewTerminal(h, op, "failed");
@@ -405,7 +368,7 @@ describe("265 Phase 1: coordinator terminal trigger", () => {
     const firstResult = await first;
     expect(firstResult).toEqual({ status: "handled", action: "pending", reason: "terminal_pass_only" });
 
-    const audit = await auditText(h, "reason=in_flight");
+    const audit = await auditTextForHarness(h, "reason=in_flight");
     expect(audit).toContain("action=terminal_consume_skipped");
     expect(audit).toContain("reason=in_flight");
   });

@@ -18,21 +18,15 @@ import type {
 } from "../../utils/subagent-rpc";
 import {
   auditTextForHarness,
-  makeChainHarness,
+  cleanupTrackedChainHarnesses,
+  makeTrackedChainHarness,
   operationContextFromState,
+  strictMutateDesignReviewState,
   type ChainHarness,
 } from "./executor-chain-harness";
 
-const live: ChainHarness[] = [];
-
-function mk(): ChainHarness {
-  const h = makeChainHarness();
-  live.push(h);
-  return h;
-}
-
 afterEach(() => {
-  while (live.length > 0) live.pop()!.cleanup();
+  cleanupTrackedChainHarnesses();
 });
 
 function recordingPi(record: string[]) {
@@ -59,31 +53,9 @@ function terminalEvent(h: ChainHarness, event: "completed" | "failed" = "complet
   };
 }
 
-function strictMutateState(
-  h: ChainHarness,
-  mutate: (dr: NonNullable<SessionMeta["designReview"]>) => NonNullable<SessionMeta["designReview"]>,
-): void {
-  const meta = h.meta();
-  const dr = meta.designReview!;
-  const result = h.session.updateMetaVerified!(
-    { designReview: mutate(dr) },
-    {
-      pipelineId: meta.pipelineId ?? "unknown",
-      authorizationId: dr.authorizationId,
-      round: dr.round,
-      operationId: dr.operation?.operationId,
-      phase: dr.phase,
-      stateUpdatedAt: dr.updatedAt,
-    },
-  );
-  if (result.status !== "persisted") {
-    throw new Error(`strict state mutation failed: ${result.reason ?? result.status}`);
-  }
-}
-
 describe("265 Phase 2: terminal-driven review consumption + wake coordination", () => {
   it("accident replay: trusted PASS terminal advances to develop without an owner turn and suppresses wake②", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await h.settle(); // menu → review dispatched
     const st = h.state()!;
     expect(st.phase).toBe("review_running");
@@ -116,7 +88,7 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
   });
 
   it("FAIL terminal sends the bound wake (pendingWakeId persisted); a replay wakes nobody", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await h.settle();
     h.writeReport("FAIL", ["Missing error handling"]);
     const rpcBefore = h.rpcCount();
@@ -151,7 +123,7 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
   });
 
   it("opt-out switch false keeps the pre-feature followUp behaviour byte-identical", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     h.config.designReviewTerminalAutoConsume = false;
     await h.settle();
     h.writeReport("PASS");
@@ -173,7 +145,7 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
   });
 
   it("update terminal keeps the legacy followUp wake and its replay behaviour", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await h.settle();
     h.writeReport("FAIL", ["Missing error handling"]);
     h.emitTerminal("completed");
@@ -208,7 +180,7 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
   });
 
   it("develop-handoff terminal keeps the handoff_receipt_final branch unchanged", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await h.driveToDevelopHandoff();
     expect(h.state()?.operation?.kind).toBe("develop-handoff");
     const wakesBefore = h.wakeMessages.length;
@@ -237,7 +209,7 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
       { name: "blank session file", ownerContext: { actor: { isChild: false, sessionFile: "   " } } },
     ];
     for (const c of cases) {
-      const h = mk();
+      const h = makeTrackedChainHarness();
       await h.settle();
       h.writeReport("PASS");
       const st = h.state()!;
@@ -273,7 +245,7 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
   });
 
   it("failed terminal event does not consume and sends the bound wake", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await h.settle();
     const st = h.state()!;
     const rpcBefore = h.rpcCount();
@@ -301,16 +273,19 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
     expect(h.state()?.phase).toBe("paused");
     expect(h.run()?.pendingWakeId).toBeDefined();
     expect(recordCalls.filter((m) => m.startsWith("pi-pipeline:owner-wake ")).length).toBe(1);
-    const audit = await auditTextForHarness(h);
+    const audit = await auditTextForHarness(h, "reason=event_not_completed");
+    // 265 fix (CR-1-2): the non-completed skip branch is auditable.
+    expect(audit).toContain("action=terminal_consume_skipped");
+    expect(audit).toContain("reason=event_not_completed");
     expect(audit).not.toContain("terminal_wake_suppressed");
     expect(audit).not.toContain("terminal_consume_started");
   });
 
   it("completed terminal while not review_running skips consumption and sends the bound wake", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await h.settle();
     h.writeReport("PASS");
-    strictMutateState(h, (dr) => ({ ...dr, phase: "paused" }));
+    strictMutateDesignReviewState(h, (dr) => ({ ...dr, phase: "paused" }));
     const st = h.state()!;
     const rpcBefore = h.rpcCount();
     const recordCalls: string[] = [];
@@ -330,13 +305,16 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
     expect(h.rpcCount()).toBe(rpcBefore);
     expect(h.state()?.phase).toBe("paused");
     expect(recordCalls.filter((m) => m.startsWith("pi-pipeline:owner-wake ")).length).toBe(1);
-    const audit = await auditTextForHarness(h);
+    const audit = await auditTextForHarness(h, "reason=phase_not_review_running");
+    // 265 fix (CR-1-2): the non-review_running skip branch is auditable.
+    expect(audit).toContain("action=terminal_consume_skipped");
+    expect(audit).toContain("reason=phase_not_review_running");
     expect(audit).not.toContain("terminal_wake_suppressed");
     expect(audit).not.toContain("terminal_consume_started");
   });
 
   it("stale operation terminal is late_event_ignored with zero consumption and zero wake", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await h.settle();
     h.writeReport("PASS");
     const runBefore = JSON.stringify(h.run());
@@ -362,7 +340,7 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
   });
 
   it("a consumption exception is caught, audited and still falls back to the bound wake", async () => {
-    const h = mk();
+    const h = makeTrackedChainHarness();
     await h.settle();
     h.writeReport("PASS");
     const base = h.session;
