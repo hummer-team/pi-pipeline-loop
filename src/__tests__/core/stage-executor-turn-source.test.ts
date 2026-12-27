@@ -365,3 +365,53 @@ describe("194 Phase 3 (C5): record awaiting state before a skip", () => {
     expect(h.session.getMeta()!.stageExecutorRun!.consumption).toBeUndefined();
   });
 });
+
+// ─── 265 Phase 3: optional nextActionHint suffix ─────────────────────────────
+
+describe("265 Phase 3: nextActionHint wake suffix", () => {
+  const BASELINE =
+    `${OWNER_WAKE_SIGNATURE} wake-1\n` +
+    `Stage executor "develop" finished (completed). ` +
+    `Consume the verified result now — the executor is not re-dispatched by this message.`;
+
+  it("without a hint the wake text stays byte-identical to the baseline", async () => {
+    h = makeHarness();
+    const run = makeRun();
+    seed(baseMeta({ stageExecutorRun: run }));
+    const pi = {
+      sendUserMessage: (msg: string, opts?: Record<string, unknown>) => h!.sent.push({ msg, opts }),
+      appendEntry: () => {},
+    };
+    const res = await sendTrustedOwnerWake({
+      pi: pi as never,
+      session: h.session,
+      config: h.config,
+      run,
+      status: "completed",
+      issueWakeId: () => "wake-1",
+    });
+    expect(res.sent).toBe(true);
+    expect(h.sent[0]!.msg).toBe(BASELINE);
+  });
+
+  it("with a hint it is appended at the end of the wake text", async () => {
+    h = makeHarness();
+    const run = makeRun();
+    seed(baseMeta({ stageExecutorRun: run }));
+    const pi = {
+      sendUserMessage: (msg: string, opts?: Record<string, unknown>) => h!.sent.push({ msg, opts }),
+      appendEntry: () => {},
+    };
+    const res = await sendTrustedOwnerWake({
+      pi: pi as never,
+      session: h.session,
+      config: h.config,
+      run,
+      status: "completed",
+      nextActionHint: "HINT-265",
+      issueWakeId: () => "wake-1",
+    });
+    expect(res.sent).toBe(true);
+    expect(h.sent[0]!.msg).toBe(`${BASELINE}\nHINT-265`);
+  });
+});

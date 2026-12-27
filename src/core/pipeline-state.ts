@@ -13,6 +13,7 @@ import { isDormant, DORMANT_NO_PIPELINE_MESSAGE } from "./dormancy";
 import {
   buildDesignReviewPendingDecisionView,
   DESIGN_REVIEW_PENDING_RESUME_INSTRUCTION,
+  DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT,
 } from "./design-review/decision-display";
 // 213 Phase 0 (D17-③): the ONE shared display-actor reader (read-only identity
 // evidence, never an authority) so the JSON surface gets the honest three-state
@@ -93,6 +94,12 @@ export function createPipelineState(config: PipelineConfig): Tool {
 
       const result = {
         pipelineId: meta.pipelineId,
+        // 265 Phase 3: actionable next step ONLY when an executor result
+        // awaits a declaration and no pending human decision owns the
+        // read-only window (the pending-decision presentation wins).
+        ...(executorView?.consumptionState === "awaiting-declaration" && pendingDecision === null
+          ? { nextAction: DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT }
+          : {}),
         stage: {
           current: currentStage,
           previous: meta.previousStage ?? null,

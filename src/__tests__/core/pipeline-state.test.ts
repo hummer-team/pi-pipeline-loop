@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { createPipelineState } from "../../core/pipeline-state";
+import { DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT } from "../../core/design-review/decision-display";
 import { makeTestConfig, makeTestMeta } from "../helpers";
 import { writeFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -174,6 +175,62 @@ describe("createPipelineState", () => {
       const reviewCheck = result.summaryIntegrity.find((c: any) => c.stage === "review");
       expect(reviewCheck).toBeDefined();
       expect(reviewCheck.status).toBe("missing");
+    });
+  });
+
+  // ─── 265 Phase 3: actionable nextAction hint ────────────────────────────────
+
+  describe("265 Phase 3: nextAction hint", () => {
+    const runWith = (consumptionState: string) =>
+      ({
+        binding: {
+          runId: "run-1",
+          pipelineId: "pipe-test-001",
+          ownerSessionFile: "/sessions/owner.jsonl",
+          stage: "design-review",
+          stageVisitId: 1,
+          operationId: "op-1",
+          agentId: "agent-1",
+        },
+        status: "completed",
+        recovery: "none",
+        consecutiveFailures: 0,
+        terminalConsumed: false,
+        consumption: { state: consumptionState },
+      }) as never;
+
+    it("awaiting-declaration without a pending decision exposes nextAction mentioning stage_advance", async () => {
+      const config = makeTestConfig();
+      const meta = makeTestMeta({ stageExecutorRun: runWith("awaiting-declaration") });
+      const result = (await createPipelineState(config).execute({}, createCtx(meta) as any)) as any;
+      expect(result.nextAction).toBe(DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT);
+      expect(result.nextAction).toContain("stage_advance");
+    });
+
+    it("pending decision presentation suppresses nextAction", async () => {
+      const config = makeTestConfig();
+      const meta = makeTestMeta({
+        currentStage: "design-review",
+        stageExecutorRun: runWith("awaiting-declaration"),
+        designReview: {
+          phase: "paused",
+          pauseReason: "decision-pending",
+          round: 1,
+          planDoc: "docs/design/x_Plan.md",
+          reportDoc: "docs/design/Design_Review_1_x_Design.md",
+          authorizationId: "auth-1",
+        } as never,
+      });
+      const result = (await createPipelineState(config).execute({}, createCtx(meta) as any)) as any;
+      expect(result.designReview?.decision).toBeDefined();
+      expect("nextAction" in result).toBe(false);
+    });
+
+    it("other consumption states expose no nextAction", async () => {
+      const config = makeTestConfig();
+      const meta = makeTestMeta({ stageExecutorRun: runWith("awaiting-owner-tool") });
+      const result = (await createPipelineState(config).execute({}, createCtx(meta) as any)) as any;
+      expect("nextAction" in result).toBe(false);
     });
   });
 });

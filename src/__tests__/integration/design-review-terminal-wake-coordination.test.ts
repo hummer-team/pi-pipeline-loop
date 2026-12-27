@@ -11,6 +11,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { SessionMeta } from "../../types";
 import { handleDesignReviewOperationTerminal } from "../../core/design-review/coordinator";
+import { DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT } from "../../core/design-review/decision-display";
 import type {
   DesignReviewTerminalEvent,
   DesignReviewTerminalOwnerContext,
@@ -128,6 +129,9 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
     expect(h.run()?.pendingWakeId).toBeDefined();
     const boundWakes = h.wakeMessages.filter((m) => m.startsWith("pi-pipeline:owner-wake "));
     expect(boundWakes.length).toBe(1);
+    // 265 Phase 3: the review fallback wake carries the shared nextAction hint
+    // appended at the end of the message.
+    expect(boundWakes[0]!.endsWith(`\n${DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT}`)).toBe(true);
     expect(h.wakeMessages.filter((m) => m.includes("Re-verify"))).toEqual([]);
 
     // Replay the same terminal event for the same run: zero new messages.
@@ -186,6 +190,8 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
     expect(followUps[followUps.length - 1]).toContain(
       "[plugin auto-settle] Design-review update round 1 finished (completed). Re-verify the stage result now.",
     );
+    // Update wake text stays hint-free (byte-identical to pre-265).
+    expect(followUps[followUps.length - 1]).not.toContain(DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT);
 
     // Replay of the update terminal keeps the existing (pre-feature) path.
     const record: string[] = [];
@@ -213,6 +219,9 @@ describe("265 Phase 2: terminal-driven review consumption + wake coordination", 
 
     expect(h.wakeMessages.length).toBe(wakesBefore + 1);
     expect(h.wakeMessages[h.wakeMessages.length - 1]).toContain("pi-pipeline:owner-wake ");
+    // Develop-handoff wake text stays hint-free (byte-identical to pre-265).
+    expect(h.wakeMessages[h.wakeMessages.length - 1]).not.toContain(DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT);
+    expect(h.wakeMessages[h.wakeMessages.length - 1]!.endsWith("not re-dispatched by this message.")).toBe(true);
     expect(h.run()?.pendingWakeId).toBeDefined();
     const audit = await auditTextForHarness(h, "action=handoff_receipt_final");
     expect(audit).toContain("handoff_receipt_final");

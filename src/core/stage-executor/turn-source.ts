@@ -86,6 +86,8 @@ export async function sendTrustedOwnerWake(
     run: StageExecutorRun;
     /** Terminal status to announce in the wake text. */
     status: StageExecutorStatus;
+    /** 265 Phase 3: optional actionable suffix appended to the wake text. */
+    nextActionHint?: string;
     issueWakeId?: () => string;
   },
 ): Promise<OwnerWakeResult> {
@@ -140,7 +142,8 @@ export async function sendTrustedOwnerWake(
     const text =
       `${OWNER_WAKE_SIGNATURE} ${taken.wakeId}\n` +
       `Stage executor "${currentRun.binding.stage}" finished (${deps.status}). ` +
-      `Consume the verified result now — the executor is not re-dispatched by this message.`;
+      `Consume the verified result now — the executor is not re-dispatched by this message.` +
+      (deps.nextActionHint !== undefined ? `\n${deps.nextActionHint}` : "");
 
     // Local entry: the durable source evidence for the settle gate even if
     // the message text gets rewritten/truncated by the transport.

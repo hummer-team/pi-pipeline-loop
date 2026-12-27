@@ -136,6 +136,8 @@ import {
 import { spawnStageSubagent, type DesignReviewTerminalEvent, type DesignReviewTerminalOwnerContext, type StageDispatchOutcome } from "../../utils/subagent-rpc";
 // 265 Phase 2: the ONE builder for the terminal-triggered coordinator context.
 import { createDesignReviewRuntimeContext } from "./runtime-context";
+// 265 Phase 3: shared actionable next-step hint (same constant as pipeline_state).
+import { DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT } from "./decision-display";
 // 194 Phase 3 (tasks 2/3): closed-loop executor run lifecycle + trusted wake.
 import { issueExecutorRunOnDispatch, applyExecutorTerminal, isHandoffReceiptFinal, type TerminalAction } from "../stage-executor/terminal";
 import { parkExecutorFailure } from "../stage-executor/recovery";
@@ -3580,13 +3582,15 @@ async function deliverReviewTerminalOutcome(args: {
   }
 
   // Consumption skipped or unsuccessful (or event/phase not eligible): fall
-  // back to the bound owner wake (strict-commit + durable per-run dedup).
+  // back to the bound owner wake (strict-commit + durable per-run dedup) with
+  // the actionable next-step hint (265 Phase 3).
   await sendTrustedOwnerWake({
     pi,
     session,
     config,
     run: terminal.run,
     status: terminal.run.status,
+    nextActionHint: DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT,
   });
 }
 

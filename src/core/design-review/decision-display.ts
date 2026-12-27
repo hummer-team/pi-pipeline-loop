@@ -52,6 +52,14 @@ export const DESIGN_REVIEW_PENDING_RESUME_INSTRUCTION =
   `(${HUMAN_DECISION_OPTIONS.join(" / ")}) opens at most once automatically in the owner ` +
   `session; /pipeline-resume always re-opens it. The pipeline continues only after a recorded choice.`;
 
+/**
+ * 265 Phase 3: actionable next-step hint for a finished executor result that
+ * still awaits consumption. Single source shared by `pipeline_state`'s
+ * `nextAction` field and the design-review bound fallback wake suffix.
+ */
+export const DESIGN_REVIEW_TERMINAL_NEXT_ACTION_HINT =
+  "The design-review executor result is ready to consume: call stage_advance (or pipeline_verify) now — do not explore the plugin source.";
+
 /** Bounded read-only view of the pending human decision for display surfaces. */
 export interface DesignReviewPendingDecisionView {
   /** `pending` (no choice yet) or `chosen` (persisted, action not yet finished) */
