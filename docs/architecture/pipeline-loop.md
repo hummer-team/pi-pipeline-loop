@@ -21,7 +21,7 @@
 - **pi SDK 宿主内插件形态**（本文档主体）：插件随 pi 会话加载，通过 `pi.on` 订阅事件、通过 `pi.registerTool` / `pi.registerCommand` 暴露能力，通过 `pi.exec`（包装为 `ExecFn`）执行校验命令，通过 `pi.sendUserMessage(msg, { deliverAs: "followUp" })` 唤醒 owner 会话。
 - **OpenCode 主 agent 编排形态**（`.opencode/references/sop.md`）：宿主侧流程规范，描述 stage 派发与评审回环约定；它不是 `src/` 的实现，本文不展开其内部机制。
 
-peer 依赖 `@earendil-works/pi-coding-agent` 与 `pi-ai` 不安装在本仓库 `node_modules`；插件以内部 `Hook` / `Tool` / `Command` 接口加注册桥接编译（`src/index.ts` 中 `pi.on`、`pi.registerTool`、`pi.registerCommand` 的 cast 桥接）。
+peer 依赖 `@earendil-works/pi-coding-agent` 与 `@earendil-works/pi-ai` 声明在 `package.json` 的 `peerDependencies`（`>=1.4.0`）；本仓库 `devDependencies` 另声明 `@earendil-works/pi-coding-agent`，当前 `node_modules` 中两包均已安装（版本 1.4.0，含 `dist` 类型）。代码直接导入 `@earendil-works/pi-coding-agent` 的事件/上下文类型（`src/index.ts`、`src/core/tool-guard.ts`）；插件内部以 `Hook` / `Tool` / `Command` 接口（`src/types.ts`）配合 `src/index.ts` 的 cast 桥接完成编译与注册。
 
 ## 2. 系统上下文图
 
@@ -41,7 +41,7 @@ flowchart LR
     CONFIG[".pi/pipeline_loop.json 与 .pi/references/{stage}_spec/verify.md"]
     META[".pi/audit/{pipelineId}/meta.json"]
     AUDIT[".pi/audit/{pipelineId}/log/YYYYMMDD_audit.log"]
-    JOBS[".pi/auto_pipeline/{jobId}/state.json 与 lock.json"]
+    JOBS[".pi/auto_pipeline/{jobId}/state.json（job 侧车）与 .pi/auto_pipeline/lock.json（进程级锁）"]
     DESIGN["docs/design 产物"]
     REVIEW["docs/review 报告"]
   end
@@ -102,16 +102,22 @@ flowchart TB
   D2 -->|"agent_settled 触发 settle 验证"| D9
   D9 -->|"PASS/FAIL 驱动推进"| D4
   D4 -->|"advance 后唤醒"| D7
-  D4 -->|"派发下一阶段"| D6
+  D4 -->|"派发下一阶段（含 review FAIL → fix）"| D6
   D4 -->|"review FAIL 路由"| D5
-  D5 -->|"fix / 计划修订派发"| D6
+  D5 -->|"设计评审 / 计划修订派发"| D6
   D6 -->|"terminal 证据与台账"| D7
-  D8 -->|"tool_call 写域拦截"| D2
+  D8 -->|"写域策略 write-policy"| D5
+  D8 -->|"lifecycle-access 写权限判定"| D6
+  D8 -->|"冻结态与流形态查询"| D4
+  D8 -->|"交付物豁免查询"| D9
+  D8 -->|"pipeline-ui 与审计日志"| D12
   D10 -->|"resume 单次派发"| D6
   D11 -->|"overlay 覆写 nextStage"| D4
   D11 -->|"预算/收敛门判定"| D5
   D12 -->|"命令触发与状态栏同步"| D4
 ```
+
+> 图 2 说明：`tool_call` hook 由 D8 自身工厂 `src/core/tool-guard.ts` 定义（`event: "tool_call"`），再由 D1 装配根 `src/index.ts` 注册到 `pi.on`；D2 生命周期文件不处理 `tool_call` 事件，故不画 D8→D2 边。
 
 表 1 核心模块域职责表：
 
@@ -199,12 +205,17 @@ sequenceDiagram
   participant PU as Plan update
   participant M as Meta 严格事务
   participant GATE as 预算与收敛门
+  participant CG as Confirm / 完成门
   participant H as 人工决策
 
   RV->>V: review settle 后验证
   V-->>ADV: verdict 解析（review-conclusion.ts）
   alt review PASS
-    ADV->>M: 推进至 completed
+    ADV->>CG: maybeHandleConfirmGate（review 模板 confirm.mode=manual）
+    CG-->>ADV: 放行（确认后）
+    ADV->>CG: enforceCompletionGate（完成门）
+    CG-->>ADV: 放行
+    ADV->>M: strictCommitMeta 推进至 completed
   else review FAIL
     ADV->>FX: routeReviewFailAuto 派发 fix
     FX->>FX: 修复并提交 fix commit
@@ -230,6 +241,7 @@ sequenceDiagram
 回环要点：
 
 - review FAIL → `routeReviewFailAuto`（`src/core/stage-advancer.ts`）→ fix 派发 → fix 完成（`src/core/fix-executor-completion.ts`）→ 回 review 复审；结论解析在 `src/utils/review-conclusion.ts`（verify 规则 `runtime: verdict` 锚点）。
+- review PASS 不直接落盘：先经 review 阶段 confirm gate（模板 `review.confirm.mode="manual"`，confirm gate 仅对 plan/review 生效，`src/core/stage-advancer.ts#maybeHandleConfirmGate`），再经完成门 `enforceCompletionGate`（`src/core/auto-pipeline/completion-gate.ts`，`verify-advance.ts` / `stage-advancer.ts` 在 `toStage === "completed"` 时调用）放行后才严格提交 `completed`。
 - design-review FAIL + `action: revise-plan` → AUTHORIZED UPDATE：`src/core/design-review/authorization.ts`、`src/core/design-review/update-preparation.ts` → meta 阶段切换 design-review→plan（`src/core/design-review/coordinator.ts`）→ 计划修订 + 独立回执（`src/core/design-review/update-receipt.ts`，命名契约 `src/core/naming/doc-naming.ts`）→ update 完成 meta 切换 plan→design-review 复审；`request-human` 进入人工决策。
 - 预算/收敛门：`src/core/auto-pipeline/round-budget.ts`、`src/core/auto-pipeline/loop-exhaustion.ts`、`src/core/auto-pipeline/review-no-progress.ts`；`src/core/loop-breaker.ts` 对 tool_result 熔断；超限触发硬停或人工升级（`src/core/feedback/hard-stop-audit.ts`、`src/core/owner-escalation.ts`）。
 - 报告身份绑定：design-review 报告须含 pipeline/plan/round/operationId/baselinePlanHash（`src/template/references/design-review_spec/verify.md` groups 规则与 `src/core/verifiers/design-review-verifier.ts` 同一快照判定）。
@@ -244,12 +256,14 @@ stateDiagram-v2
   clarify --> plan
   plan --> develop: 默认 plan.nextStage
   plan --> design-review: 配置启用或 UPDATE 完成复审（meta 严格提交，round+1）
-  design-review --> develop: PASS 或 UPDATE 完成后承接原目标
+  design-review --> develop: PASS / UPDATE 完成 / 耗尽 degraded release
   design-review --> plan: FAIL 且 action 为 revise-plan（meta 严格提交回退，phase=update_running）
   develop --> review
   review --> fix: FAIL
   fix --> review: fix 完成
-  review --> completed: PASS
+  fix --> completed: loop-exhaustion advance（降级通过，零 Blocker/High）
+  fix --> awaiting_human: loop-exhaustion advance（仍有 Blocker/High）
+  review --> completed: PASS（confirm gate 放行 + 完成门通过后严格提交）
   review --> awaiting_human: 兜底（carried 阻塞债务降级）
   completed --> [*]
   note right of awaiting_human
@@ -271,6 +285,7 @@ stateDiagram-v2
 - 8 态定义：`src/types.ts#PipelineStage`（clarify / plan / design-review / develop / review / fix / awaiting_human / completed）。
 - 默认前向链（`src/template/pipeline_loop.json`）：clarify→plan→develop→review→completed；fix→review；completed / awaiting_human 的 nextStage 为 null。模板内置 design-review 阶段块（nextStage=`develop`），但 plan.nextStage=`develop`，故 design-review 默认不在链上。启用机制：① 配置设 `stages.plan.nextStage = "design-review"`；② auto-pipeline overlay `designReview.enabled`（`src/core/auto-pipeline/config-overlay.ts`）为 true 时指向 design-review，为 false 时指向 `design-review.nextStage ?? "develop"` 移除该边，未设置则不动拓扑。`src/core/json-config-loader.ts` 不含插入逻辑，仅留档 `drOriginalTargets` 并对被禁用阶段做 nextStage 前向重接与环检测告警。
 - 回环边：review FAIL→fix（图 4）；design-review FAIL + `action: revise-plan` 为真实 meta 阶段回退 design-review→plan（`src/core/design-review/coordinator.ts` 严格提交 `previousStage: "design-review"`、`currentStage: "plan"`，phase 置 `update_running` 并创建 UPDATE operation，恰一次派发计划修订，返回 `toStage: "plan"`）；UPDATE 完成 → 真实 meta 前向边 plan→design-review（严格提交 `previousStage: "plan"`、`currentStage: "design-review"`，round+1、phase=`review_running` 并派发复审）。`ctx.ui.transition` 仅为 UI 显示同步，状态机权威是 meta 提交。
+- 循环耗尽出口（`src/core/flow-state.ts` 的 `advance` 决策以 `fromStage = meta.currentStage` 运行，`src/core/auto-pipeline/loop-exhaustion.ts#isReviewFixStage` 含 `review` 与 `fix`）：review/fix 侧仅能退出到 `completed`（degraded pass，零 Blocker/High）或 `awaiting_human`（仍有 Blocker/High）；design-review 侧经 degraded release（`src/core/design-review/degraded-release.ts`）释放并派发到 `design-review.nextStage`（`develop`）。
 - `awaiting_human` 仅兜底/人工轨（`resolveLegalNextStage` 拒绝 auto job 进入）；`completed` 为插件专属写入（完成门后由 `src/core/auto-pipeline/completion-gate.ts` 与 `src/utils/stage-sequence.ts` 判定）；人工完成释放由 `src/core/human-completion.ts#finalizeHumanPipelineCompletion` 处理。
 - resume 恢复入口：frozen 冻结/决策菜单（`src/core/flow-state.ts`）→ `src/core/resume-dispatch.ts` DI seam 每 resume 决策恰一次派发；可恢复性判定在 `src/core/resume/resumability.ts`。
 
@@ -306,7 +321,8 @@ stateDiagram-v2
 | 图 1 | `.pi/pipeline_loop.json` 与 `verify.md` | `src/core/json-config-loader.ts`、`src/constants.ts`、`src/core/verify-path-resolver.ts` |
 | 图 1 | `.pi/audit/{pipelineId}/meta.json` | `src/core/agent-settled.ts`、`src/core/pipeline-meta-transaction.ts`、`src/core/session-state.ts` |
 | 图 1 | `.pi/audit/{pipelineId}/log/YYYYMMDD_audit.log` | `src/utils/auditLog.ts` |
-| 图 1 | `.pi/auto_pipeline/{jobId}/state.json` 与 `lock.json` | `src/constants.ts`、`src/core/auto-pipeline/job-state.ts` |
+| 图 1 | `.pi/auto_pipeline/{jobId}/state.json`（job 状态侧车） | `src/constants.ts`、`src/core/auto-pipeline/job-state.ts` |
+| 图 1 | `.pi/auto_pipeline/lock.json`（进程级单实例锁） | `src/constants.ts`（`AUTO_PIPELINE_LOCK_FILE`）、`src/core/auto-pipeline/config-overlay.ts` |
 | 图 1 | `docs/design` / `docs/review` 产物 | `src/constants.ts`、`src/docs-paths.ts` |
 | 图 2 | D1 装配与 DI seams | `src/index.ts`、`src/core/resume-dispatch.ts`、`src/utils/subagent-rpc.ts`、`src/utils/stage-progress-sink.ts` |
 | 图 2 | D1 配置留档、禁用阶段重接与环检测 | `src/core/json-config-loader.ts`、`src/core/auto-pipeline/config-overlay.ts` |
@@ -324,9 +340,10 @@ stateDiagram-v2
 | 图 2 边 | D2 经 `agent_settled` 触发 D9 验证 | `src/core/agent-settled.ts`、`src/core/auto-verifier.ts` |
 | 图 2 边 | D9 驱动 D4 推进 / FAIL 路由 | `src/core/verify-advance.ts`、`src/core/stage-advancer.ts` |
 | 图 2 边 | D4 推进后触发 D7 唤醒 | `src/core/stage-advancer.ts`、`src/core/owner-wake.ts`、`src/core/owner-wake-dedupe.ts` |
-| 图 2 边 | D4 派发 D6，D5 派发 D6 | `src/core/stage-executor/runtime-binding.ts`、`src/core/design-review/dispatch.ts`、`src/core/fix-executor-completion.ts` |
+| 图 2 边 | D4 派发 D6（含 review FAIL → fix） | `src/core/stage-advancer.ts`（`routeReviewFailAuto` → `routeConfirmReject` → `spawnStageSubagent`）、`src/core/verify-advance.ts`（`autoAdvanceAfterVerify` → `spawnStageSubagent`）、`src/core/stage-executor/runtime-binding.ts` |
+| 图 2 边 | D5 派发 D6（设计评审 / 计划修订） | `src/core/design-review/coordinator.ts`（`spawnStageSubagent`）、`src/core/design-review/dispatch.ts` |
 | 图 2 边 | D6 terminal 证据供 D7 研判 | `src/utils/spawn-ledger.ts`、`src/index.ts`、`src/core/owner-wake.ts` |
-| 图 2 边 | D8 在 tool_call 拦截写域 | `src/core/tool-guard.ts`、`src/index.ts`、`src/constants.ts` |
+| 图 2 边 | D8 写域依赖（D8→D5/D6/D4/D9/D12）与 `tool_call` hook 归属 | `src/core/tool-guard.ts`（imports 与 `event: "tool_call"` 工厂）、`src/index.ts` |
 | 图 2 边 | D10 resume 单次派发 | `src/core/resume-dispatch.ts`、`src/core/resume/resumability.ts`、`src/commands/pipeline-start.ts` |
 | 图 2 边 | D12 命令触发与状态栏同步 | `src/commands/pipeline-start.ts`、`src/core/pipeline-ui.ts` |
 | 图 3 | 命令触发 `dispatchAfterResume` | `src/commands/pipeline-start.ts`、`src/core/resume-dispatch.ts` |
@@ -336,6 +353,7 @@ stateDiagram-v2
 | 图 3 | confirm gate 与 plan 用户确认标记 | `src/core/stage-advancer.ts`、`src/core/confirm-gate-owner-reprompt.ts`、`src/core/confirm-gate-escalation.ts`、`src/template/references/plan_spec/verify.md` |
 | 图 3 | meta 严格提交与 owner wake 去重 | `src/core/pipeline-meta-transaction.ts`、`src/core/owner-wake-dedupe.ts`、`src/core/owner-delivery.ts` |
 | 图 4 | review verdict 解析与 FAIL 自动路由 | `src/utils/review-conclusion.ts`、`src/core/code-review/report-contract.ts`、`src/core/stage-advancer.ts` |
+| 图 4 | review PASS 的 confirm gate 与完成门 | `src/template/pipeline_loop.json`（`review.confirm.mode="manual"`）、`src/core/stage-advancer.ts`（`maybeHandleConfirmGate`）、`src/core/auto-pipeline/completion-gate.ts` |
 | 图 4 | fix 完成回 review | `src/core/fix-executor-completion.ts`、`src/utils/subagent-rpc.ts` |
 | 图 4 | design-review FAIL 与 AUTHORIZED UPDATE | `src/core/design-review/coordinator.ts`、`src/core/design-review/authorization.ts`、`src/core/design-review/update-preparation.ts` |
 | 图 4 | UPDATE 独立回执命名与验证 | `src/core/design-review/update-receipt.ts`、`src/core/naming/doc-naming.ts`、`src/core/verifiers/design-review-update-verifier.ts` |
@@ -348,6 +366,7 @@ stateDiagram-v2
 | 图 5 | design-review↔plan 真实 meta 回环 | `src/core/design-review/coordinator.ts`、`src/core/pipeline-meta-transaction.ts` |
 | 图 5 | 合法前向目标与终态 | `src/utils/stage-sequence.ts`、`src/core/stage-advancer.ts`、`src/core/auto-pipeline/completion-gate.ts` |
 | 图 5 | `awaiting_human` 兜底与人工完成释放 | `src/types.ts`、`src/core/flow-state.ts`、`src/core/human-completion.ts`、`src/core/auto-pipeline/degraded-pass.ts` |
+| 图 5 | review/fix/design-review 循环耗尽退出（`advance` 降级释放） | `src/core/flow-state.ts`、`src/core/auto-pipeline/loop-exhaustion.ts`、`src/core/design-review/degraded-release.ts` |
 | 图 5 | resume 入口与可恢复性判定 | `src/core/flow-state.ts`、`src/core/resume-dispatch.ts`、`src/core/resume/resumability.ts` |
 | 表 2 | 六类 stage verify 规则 | `src/template/references/clarify_spec/verify.md`、`plan_spec/verify.md`、`design-review_spec/verify.md`、`develop_spec/verify.md`、`fix_spec/verify.md`、`review_spec/verify.md` |
 | 表 2 | verify 规则执行器与组校验 | `src/core/auto-verifier.ts`、`src/core/verify-file-parser.ts`、`src/core/verifiers/file-verifier.ts`、`src/core/verifiers/command-verifier.ts`、`src/core/verifiers/git-verifier.ts`、`src/core/verifiers/keyword-verifier.ts`、`src/core/verifiers/group-verifier.ts` |
