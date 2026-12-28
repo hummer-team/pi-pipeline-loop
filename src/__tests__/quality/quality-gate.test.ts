@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parseQualityConfig } from "../../core/quality/config";
 import { mergeGateOutcome, runQualityGate } from "../../core/quality/gate";
+import { resetPromptConfigCache } from "../../core/prompt-config";
 import type { QualityGateDeps } from "../../core/quality/gate";
 import type { QualityConfig, QualityGateOutcome } from "../../core/quality/types";
 import { runVerification } from "../../core/auto-verifier";
@@ -575,6 +576,32 @@ describe("quality gate — scan scope wiring", () => {
     expect(outcome.status).toBe("pass");
     const passAudit = auditEvents.find((e) => e.stage === "quality_gate_pass");
     expect(passAudit?.message?.trigger).toBe("manual-scan");
+  });
+});
+
+describe("quality gate — configurable repair prompt", () => {
+  it("uses a custom quality_repair_prompt template for the blocked detail", async () => {
+    const root = await makeRoot();
+    await mkdir(path.join(root, ".pi/references"), { recursive: true });
+    await writeFile(
+      path.join(root, ".pi/references/pipeline-stage-prompt.yml"),
+      "quality_repair_prompt: |\n  CUSTOM blocked: {issueCount} at {threshold} ({reportPath})\n  {issues}\n",
+      "utf-8",
+    );
+    resetPromptConfigCache();
+    try {
+      const outcome = await runQualityGate(
+        makeQualityConfig(),
+        makeCtx(root),
+        { execFn: reportWriterExec(root, blockingReport) },
+      );
+      expect(outcome.status).toBe("blocked");
+      const detail = outcome.failure?.detail ?? "";
+      expect(detail).toContain("CUSTOM blocked: 3 at high (docs/review/quality-report-2.md)");
+      expect(detail).toContain("[1] BLOCKER src/a.ts:1 sonar:S1");
+    } finally {
+      resetPromptConfigCache();
+    }
   });
 });
 

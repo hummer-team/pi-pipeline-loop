@@ -46,7 +46,14 @@
 #     — Fallback chain: conflict_check_prompt_{stage} → conflict_check_prompt → DEFAULT_CONFLICT_CHECK_PROMPT.
 #     — Not a stage template placeholder; read directly by runConflictCheck.
 #
-# Total: 32 keys (6 stage + 6 verify_{stage} + 6 verify_extract_{stage} + 6 stage_executor_{stage} + 6 stage_deliverable_{stage} + 1 verify_extract + 1 conflict_check_prompt)
+#   Quality gate repair prompt (1) — 268:
+#     quality_repair_prompt
+#     — Detail sent to the model when the quality gate blocks (strict single-key read).
+#     — Tokens: {issueCount} {issues} {reportPath} {dashboardUrl} {threshold}; {issues} is REQUIRED.
+#     — Missing file/key falls back to the built-in detail; malformed config falls back with a warn audit.
+#     — Not a stage template placeholder; read directly by core/quality/repair-prompt.
+#
+# Total: 33 keys (6 stage + 6 verify_{stage} + 6 verify_extract_{stage} + 6 stage_executor_{stage} + 6 stage_deliverable_{stage} + 1 verify_extract + 1 conflict_check_prompt + 1 quality_repair_prompt)
 #
 # Placeholder Protocol:
 #   Placeholders use the format {{key}} and are replaced at runtime with
@@ -353,6 +360,19 @@ design_review_smart_decision_prompt: |
    - A FAIL report without this exact section (or with a duplicated,
      contradictory, empty or placeholder variant) is rejected as INVALID and
      returned to you for correction — it is never routed anywhere.
+
+# 268: configurable quality-gate repair prompt. Strict read semantics: only a
+# missing FILE/KEY falls back silently to the built-in detail; an explicit
+# empty/non-string value, broken YAML, or a template without {issues} falls
+# back with a `quality_repair_prompt_fallback` warn audit. Gate verdicts never
+# depend on this config.
+quality_repair_prompt: |
+  Quality gate blocked: {issueCount} issue(s) at or above the configured severity threshold ({threshold}).
+  Issues:
+  {issues}
+  Report: {reportPath}
+  Sonar: {dashboardUrl}
+  Fix all listed blocking issues, then re-run verification to pass the quality gate.
 
 stage_executor_plan: |
   ## Stage Executor Scheduling

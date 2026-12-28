@@ -11,10 +11,11 @@ import type { EmitFeedbackInput } from "../feedback/envelope";
 import { emitFeedback } from "../feedback/envelope";
 import { safeWriteAuditLog } from "../../utils/auditLog";
 import { splitCommandLine } from "./config";
-import { buildDegradeEnvelope, buildQualityFailureDetail } from "./feedback";
+import { buildDegradeEnvelope } from "./feedback";
 import { parseQualityReport, selectBlockingIssues } from "./report-parser";
 import { renderHumanReport } from "./report-renderer";
 import { decideRepair, qualityIssueKey, type RepairDecisionUi } from "./repair-decision";
+import { resolveQualityRepairDetail } from "./repair-prompt";
 import { resolveScanScope, type ScanScopeResolution } from "./scan-scope";
 import type {
   QualityConfig,
@@ -40,6 +41,8 @@ export interface QualityGateContext {
   explicitPaths?: string[];
   /** Audit/behavior tag for the gate run; defaults to "stage-exit". */
   trigger?: "stage-exit" | "review-entry" | "manual-scan";
+  /** Plugin asset dir override (honors a custom piWorkDir for prompt reads). */
+  workDir?: string;
 }
 
 /** Injected dependencies and feedback channels for the gate. */
@@ -291,17 +294,25 @@ async function resolveValidSelection(
   return undefined;
 }
 
-function buildBlockedOutcome(
+async function buildBlockedOutcome(
   report: QualityReport,
   blocking: QualityIssue[],
   reportPath: string,
   config: QualityConfig,
-): QualityGateOutcome {
-  const detail = buildQualityFailureDetail(report, blocking, {
-    maxIssuesInPrompt: config.maxIssuesInPrompt,
-    reportPath,
-    ...(report.dashboardUrl ? { dashboardUrl: report.dashboardUrl } : {}),
-  });
+  ctx: QualityGateContext,
+): Promise<QualityGateOutcome> {
+  const detail = await resolveQualityRepairDetail(
+    ctx.projectRoot,
+    ctx.workDir,
+    report,
+    blocking,
+    {
+      maxIssuesInPrompt: config.maxIssuesInPrompt,
+      reportPath,
+      threshold: config.severityThreshold,
+      ...(report.dashboardUrl ? { dashboardUrl: report.dashboardUrl } : {}),
+    },
+  );
   return {
     status: "blocked",
     report,
@@ -446,7 +457,7 @@ async function processBlocking(
     "warn",
     meta.pipelineId,
   );
-  return buildBlockedOutcome(report, effective, reportPath, config);
+  return await buildBlockedOutcome(report, effective, reportPath, config, ctx);
 }
 
 async function runScanAndReport(

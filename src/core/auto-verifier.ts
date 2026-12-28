@@ -498,6 +498,7 @@ export async function runVerification(
         reviewDir: docsDirsOf(config).reviewDir,
         round: (meta.verifyAttempts ?? 0) + 1,
         meta,
+        workDir: config.piWorkDir,
       },
       {
         ...(execFn ? { execFn } : {}),
