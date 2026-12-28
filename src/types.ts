@@ -1443,6 +1443,18 @@ export interface SessionMeta {
   lastFeedback?: { code: string; stage: PipelineStage; stageStartTime: number; at: number };
 
   /**
+   * 267: persisted quality-gate filter selection for the current visit.
+   * Keys are `rule|file|line` identifiers of the selected blocking subset;
+   * invalidated when stage or stageStartTime no longer matches.
+   */
+  qualitySelection?: {
+    stage: string;
+    stageStartTime: number;
+    keys: string[];
+    reportRound: number;
+  };
+
+  /**
    * 238 (W9/DR-2-2): the review report PATH captured at the review→fix
    * routing — the round-identity file the fix baseline belongs to. The
    * fix-stage write-whitelist resolves its comparison against THIS path

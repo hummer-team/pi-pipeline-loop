@@ -10,7 +10,8 @@ import { runVerification } from "../../core/auto-verifier";
 import type { VerificationRunResult } from "../../core/auto-verifier";
 import { makeTestConfig, makeTestMeta } from "../helpers";
 import { __setSafeWriteAuditLogOverride } from "../../utils/auditLog";
-import type { AuditLogLevel, ExecFn, ExecOptions } from "../../types";
+import type { AuditLogLevel, ExecFn, ExecOptions, SessionMeta } from "../../types";
+import type { QualityUi } from "../../core/quality/types";
 import type { EmitFeedbackInput } from "../../core/feedback/envelope";
 
 type AuditEvent = { stage: string; message?: Record<string, string | boolean>; level?: AuditLogLevel };
@@ -311,6 +312,177 @@ describe("mergeGateOutcome", () => {
     });
     expect(merged.structuredResult?.failures[0].nonCountable).toBe(true);
     expect(merged.rulePassed).toBe(false);
+  });
+});
+
+function makeSession(meta: SessionMeta) {
+  const updates: Array<Partial<SessionMeta>> = [];
+  return {
+    session: {
+      updateMeta: (patch: Partial<SessionMeta>) => {
+        updates.push(patch);
+        Object.assign(meta, patch);
+        return meta;
+      },
+    },
+    updates,
+  };
+}
+
+const KEY1 = "sonar:S1|src/a.ts|1";
+const KEY2 = "sonar:S2|src/b.ts|2";
+const KEY3 = "sonar:S3|src/c.ts|3";
+
+describe("quality gate — selection filtering and ask mode", () => {
+  it("re-verify with a valid selection blocks only selected keys", async () => {
+    const root = await makeRoot();
+    const meta = makeTestMeta({ currentStage: "develop", stageStartTime: 1000 });
+    meta.qualitySelection = { stage: "develop", stageStartTime: 1000, keys: [KEY2], reportRound: 1 };
+    const outcome = await runQualityGate(
+      makeQualityConfig(),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+      { execFn: reportWriterExec(root, blockingReport), ...makeSession(meta) },
+    );
+    expect(outcome.status).toBe("blocked");
+    expect(outcome.blocking?.map((i) => i.index)).toEqual([2]);
+    expect(outcome.failure?.detail).toContain("[2] CRITICAL src/b.ts:2");
+    expect(outcome.failure?.detail).not.toContain("[1] BLOCKER");
+    expect(outcome.report?.issues.length).toBe(4);
+  });
+
+  it("passes and clears selection when selected keys disappear", async () => {
+    const root = await makeRoot();
+    const meta = makeTestMeta({ currentStage: "develop", stageStartTime: 1000 });
+    meta.qualitySelection = { stage: "develop", stageStartTime: 1000, keys: ["sonar:S9|src/z.ts|9"], reportRound: 1 };
+    const session = makeSession(meta);
+    const outcome = await runQualityGate(
+      makeQualityConfig(),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+      { execFn: reportWriterExec(root, blockingReport), ...session },
+    );
+    expect(outcome.status).toBe("pass");
+    expect(outcome.failure).toBeUndefined();
+    expect(session.updates.some((u) => u.qualitySelection === undefined)).toBe(true);
+  });
+
+  it("treats line drift as resolved and clears the selection", async () => {
+    const root = await makeRoot();
+    const meta = makeTestMeta({ currentStage: "develop", stageStartTime: 1000 });
+    // Same rule/file as KEY2 but line drifted from 2 to 1.
+    meta.qualitySelection = { stage: "develop", stageStartTime: 1000, keys: ["sonar:S2|src/b.ts|1"], reportRound: 1 };
+    const session = makeSession(meta);
+    const outcome = await runQualityGate(
+      makeQualityConfig(),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+      { execFn: reportWriterExec(root, blockingReport), ...session },
+    );
+    expect(outcome.status).toBe("pass");
+    expect(session.updates.some((u) => u.qualitySelection === undefined)).toBe(true);
+  });
+
+  it("ignores and clears a stale selection from another stage or visit", async () => {
+    const root = await makeRoot();
+    const cases = [
+      { stage: "fix", stageStartTime: 1000 },
+      { stage: "develop", stageStartTime: 999 },
+    ];
+    for (const stale of cases) {
+      const meta = makeTestMeta({ currentStage: "develop", stageStartTime: 1000 });
+      meta.qualitySelection = { ...stale, keys: [KEY2], reportRound: 1 };
+      const session = makeSession(meta);
+      const outcome = await runQualityGate(
+        makeQualityConfig(),
+        { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+        { execFn: reportWriterExec(root, blockingReport), ...session },
+      );
+      expect(outcome.status).toBe("blocked");
+      expect(outcome.blocking?.length).toBe(3);
+      expect(session.updates.some((u) => u.qualitySelection === undefined)).toBe(true);
+    }
+  });
+
+  it("filter persists selection, audits excluded blocking issues and narrows the failure", async () => {
+    const root = await makeRoot();
+    const meta = makeTestMeta({ currentStage: "develop", stageStartTime: 555 });
+    const session = makeSession(meta);
+    const ui: QualityUi = {
+      hasInteractiveUi: true,
+      select: async () => "Filter",
+      input: async () => "1",
+      confirm: async () => true,
+      notify: () => {},
+    };
+    const outcome = await runQualityGate(
+      makeQualityConfig({ repairMode: "ask" }),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+      { execFn: reportWriterExec(root, blockingReport), ui, ...session },
+    );
+    expect(outcome.status).toBe("blocked");
+    expect(outcome.blocking?.map((i) => i.index)).toEqual([1]);
+    const written = session.updates.find((u) => u.qualitySelection !== undefined)?.qualitySelection;
+    expect(written).toEqual({
+      stage: "develop",
+      stageStartTime: 555,
+      keys: [KEY1],
+      reportRound: 2,
+    });
+    const riskAudit = auditEvents.find(
+      (e) => e.stage === "quality_accepted_risk" && e.message?.scope === "filter-excluded",
+    );
+    expect(riskAudit?.message?.count).toBe("2");
+    expect(riskAudit?.message?.keys).toContain(KEY2);
+    expect(riskAudit?.message?.keys).toContain(KEY3);
+    expect(riskAudit?.message?.reportPath).toBe(path.join("docs/review", "quality-report-2.md"));
+    expect(outcome.failure?.detail).not.toContain("[2] CRITICAL");
+  });
+
+  it("defer produces a non-countable failure and records quality_deferred", async () => {
+    const root = await makeRoot();
+    const meta = makeTestMeta({ currentStage: "develop" });
+    const ui: QualityUi = {
+      hasInteractiveUi: true,
+      select: async () => "Cancel (defer)",
+      input: async () => undefined,
+      confirm: async () => false,
+      notify: () => {},
+    };
+    const outcome = await runQualityGate(
+      makeQualityConfig({ repairMode: "ask" }),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+      { execFn: reportWriterExec(root, blockingReport), ui },
+    );
+    expect(outcome.status).toBe("deferred");
+    expect(outcome.failure).toEqual({
+      ruleType: "quality",
+      detail: "quality gate deferred by user; re-decide on next settle",
+      nonCountable: true,
+    });
+    expect(auditEvents.some((e) => e.stage === "quality_deferred")).toBe(true);
+  });
+
+  it("skip clears selection, records accepted risk and produces no failure", async () => {
+    const root = await makeRoot();
+    const meta = makeTestMeta({ currentStage: "develop", stageStartTime: 777 });
+    const session = makeSession(meta);
+    const ui: QualityUi = {
+      hasInteractiveUi: true,
+      select: async () => "Skip (accept risk)",
+      input: async () => undefined,
+      confirm: async () => true,
+      notify: () => {},
+    };
+    const outcome = await runQualityGate(
+      makeQualityConfig({ repairMode: "ask" }),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+      { execFn: reportWriterExec(root, blockingReport), ui, ...session },
+    );
+    expect(outcome.status).toBe("pass");
+    expect(outcome.failure).toBeUndefined();
+    expect(session.updates.some((u) => u.qualitySelection === undefined)).toBe(true);
+    const riskAudit = auditEvents.find(
+      (e) => e.stage === "quality_accepted_risk" && e.message?.scope === "skip",
+    );
+    expect(riskAudit?.message?.count).toBe("3");
   });
 });
 

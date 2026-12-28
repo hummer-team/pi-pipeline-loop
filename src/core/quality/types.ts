@@ -88,12 +88,20 @@ export interface QualityGateOutcome {
   };
 }
 
-/** UI channels the quality gate may use (TUI notify and model wake). */
+/** UI channels the quality gate may use (TUI controls, notify and model wake). */
 export interface QualityUi {
   /** TUI notification channel. */
   notify?: (msg: string) => void;
   /** Model-facing wake message channel (followUp delivery). */
   wake?: (text: string) => Promise<void> | void;
+  /** TUI single-choice menu. */
+  select?: (message: string, options: string[]) => Promise<string | undefined>;
+  /** TUI confirmation dialog. */
+  confirm?: (message: string, detail?: string) => Promise<boolean>;
+  /** TUI text input dialog. */
+  input?: (message: string, placeholder?: string) => Promise<string | undefined>;
+  /** Interactive UI capability (from hasInteractiveUI). */
+  hasInteractiveUi?: boolean;
 }
 
 /** Stages where the quality gate runs at stage exit. */

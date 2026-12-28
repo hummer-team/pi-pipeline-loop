@@ -502,8 +502,12 @@ export async function runVerification(
       {
         ...(execFn ? { execFn } : {}),
         ...(options?.logError ? { logError: options.logError } : {}),
+        ...(qualityUi ? { ui: qualityUi } : {}),
         ...(qualityUi?.notify ? { notify: qualityUi.notify } : {}),
         ...(qualityUi?.wake ? { wake: qualityUi.wake } : {}),
+        ...(qualityUi?.hasInteractiveUi !== undefined
+          ? { hasInteractiveUi: qualityUi.hasInteractiveUi }
+          : {}),
         ...(options?.session ? { session: options.session } : {}),
       },
     );

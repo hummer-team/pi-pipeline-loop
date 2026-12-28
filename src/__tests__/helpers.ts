@@ -185,6 +185,8 @@ export type MockCtx = {
     select?: (message: string, options: string[]) => Promise<string | undefined>;
     /** Optional TUI confirm — injectable for confirm-mode tests */
     confirm?: (message: string) => Promise<boolean>;
+    /** Optional TUI input — injectable for ask/filter tests */
+    input?: (message: string, placeholder?: string) => Promise<string | undefined>;
   };
   toolCall: { name: string; arguments: Record<string, unknown> };
   result: { success?: boolean; exitCode?: number; error?: string } | undefined;
@@ -215,6 +217,12 @@ export function createMockCtx(
     confirmReturn?: boolean;
     /** Whether confirm is available (default: true if confirmReturn is set) */
     hasConfirm?: boolean;
+    /** Input dialog return value when provided (enables the input control) */
+    inputReturn?: string | undefined;
+    /** Input dialog return sequence consumed per call; falls back to inputReturn */
+    inputReturns?: Array<string | undefined>;
+    /** Whether input is available (default: true when inputReturn(s) provided) */
+    hasInput?: boolean;
     /** 138: Optional pi mock with sendUserMessage spy for wake-up tests */
     pi?: { sendUserMessage: (msg: string, opts?: Record<string, unknown>) => void };
     /** Session manager header override (for JOIN detection tests) */
@@ -278,6 +286,18 @@ export function createMockCtx(
         : opts?.hasConfirm === false
           ? undefined
           : async (_message: string) => true,
+      ...(opts?.hasInput === false
+        ? {}
+        : opts?.inputReturns !== undefined || opts?.inputReturn !== undefined || opts?.hasInput === true
+          ? {
+              input: async (_message: string, _placeholder?: string) => {
+                if (opts.inputReturns !== undefined && opts.inputReturns.length > 0) {
+                  return opts.inputReturns.shift();
+                }
+                return opts.inputReturn;
+              },
+            }
+          : {}),
     },
     toolCall: { name: "read", arguments: {} },
     result: undefined,

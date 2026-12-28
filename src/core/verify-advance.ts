@@ -72,6 +72,11 @@ import { emitFeedback } from "./feedback/envelope";
 import { codeReviewDocFileName, reqBaseFromRequirementDoc } from "../docs-paths";
 import { docsDirsOf } from "../docs-paths";
 import { describeEmptyOrInvalidRuleSet } from "../utils/guard-conflict-report";
+// 267: user-deferred quality gate copy/audit dispatch (budget semantics unchanged).
+import {
+  QUALITY_DEFER_GUIDANCE,
+  isQualityDeferFailureSet,
+} from "./quality/defer-guidance";
 // The fix-stage review-report write whitelist, shared with `stage-advancer`
 // so no fix exit can bypass it. 238: superseded by the shared
 // `checkFixExitEvidence` guard at both exits; the whitelist stays exported
@@ -1228,7 +1233,8 @@ export async function applyVerifyFail(
       verifyFailures,
     });
 
-    const guidance = envGuidance(verifyFailures);
+    const isQualityDefer = isQualityDeferFailureSet(verifyFailures);
+    const guidance = isQualityDefer ? QUALITY_DEFER_GUIDANCE : envGuidance(verifyFailures);
     // Stable signature: pipeline + stage + failure identity. A changed failure
     // set always re-emits; identical repeats are damped by the window.
     const feedbackKey = [
@@ -1238,7 +1244,7 @@ export async function applyVerifyFail(
     ].join("|");
 
     if (shouldEmitEnvBlockedFeedback(feedbackKey, now)) {
-      await writeAuditLog("auto_verify_env_blocked", {
+      await writeAuditLog(isQualityDefer ? "quality_deferred_wake" : "auto_verify_env_blocked", {
         pipelineId: meta.pipelineId,
         stage: stageName,
         method,

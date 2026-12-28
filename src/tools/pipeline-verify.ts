@@ -24,6 +24,7 @@ import { createDesignReviewRuntimeContext } from "../core/design-review/runtime-
 import { consumeDesignReviewResult } from "../core/design-review/entry-result";
 import { qualityGateApplies } from "../core/quality/config";
 import type { QualityUi } from "../core/quality/types";
+import { hasInteractiveUI } from "../core/ui-capability";
 
 /**
  * Options injected into the pipeline_verify tool via closure.
@@ -84,8 +85,14 @@ export function createPipelineVerify(
           getMeta: () => SessionMeta | undefined;
           updateMeta: (patch: Partial<SessionMeta>) => SessionMeta | undefined;
         };
-        ui?: { notify: (msg: string) => void };
+        ui?: {
+          notify: (msg: string) => void;
+          select?: (message: string, options: string[]) => Promise<string | undefined>;
+          confirm?: (message: string, detail?: string) => Promise<boolean>;
+          input?: (message: string, placeholder?: string) => Promise<string | undefined>;
+        };
         pi?: { sendUserMessage?: (msg: string, opts?: Record<string, unknown>) => void | Promise<void> };
+        hasUI?: boolean | (() => boolean);
         /** @internal Original ExtensionContext for standalone functions */
         config: PipelineConfig;
         _ctx: { sessionManager: { getBranch(): any[] } };
@@ -185,6 +192,25 @@ export function createPipelineVerify(
               },
             }
           : {}),
+        ...(typeof sessionCtx.ui?.select === "function"
+          ? {
+              select: (message: string, options: string[]) =>
+                sessionCtx.ui!.select!(message, options),
+            }
+          : {}),
+        ...(typeof sessionCtx.ui?.confirm === "function"
+          ? {
+              confirm: (message: string, detail?: string) =>
+                sessionCtx.ui!.confirm!(message, detail ?? ""),
+            }
+          : {}),
+        ...(typeof sessionCtx.ui?.input === "function"
+          ? {
+              input: (message: string, placeholder?: string) =>
+                sessionCtx.ui!.input!(message, placeholder),
+            }
+          : {}),
+        hasInteractiveUi: hasInteractiveUI(sessionCtx),
       };
       if (qualityUi.notify || qualityUi.wake) {
         verifyOptions.qualityUi = qualityUi;

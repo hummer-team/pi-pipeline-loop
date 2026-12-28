@@ -40,6 +40,7 @@ import { evaluateReviewExitGate, isReviewExecutorLive } from "./review-exit-gate
 import { docsDirsOf } from "../docs-paths";
 import { qualityGateApplies } from "./quality/config";
 import type { QualityUi } from "./quality/types";
+import { hasInteractiveUI } from "./ui-capability";
 import { maybeCompactOnPipelineCompleted } from "./terminal-compact";
 import { shouldNotifyAndStamp, shouldEmitWithinWindow } from "../utils/audit-throttle";
 import { loadVerifyContractAnchors } from "../utils/contract-loader";
@@ -1334,6 +1335,22 @@ export function createAgentSettled(
               },
             }
           : {}),
+        ...(typeof ctx.ui?.select === "function"
+          ? { select: (message: string, options: string[]) => ctx.ui.select(message, options) }
+          : {}),
+        ...(typeof ctx.ui?.confirm === "function"
+          ? {
+              confirm: (message: string, detail?: string) =>
+                ctx.ui.confirm(message, detail ?? ""),
+            }
+          : {}),
+        ...(typeof ctx.ui?.input === "function"
+          ? {
+              input: (message: string, placeholder?: string) =>
+                ctx.ui.input(message, placeholder),
+            }
+          : {}),
+        hasInteractiveUi: hasInteractiveUI(ctx),
       };
 
       const vr = await runVerification(

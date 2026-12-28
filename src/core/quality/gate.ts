@@ -14,10 +14,13 @@ import { splitCommandLine } from "./config";
 import { buildDegradeEnvelope, buildQualityFailureDetail } from "./feedback";
 import { parseQualityReport, selectBlockingIssues } from "./report-parser";
 import { renderHumanReport } from "./report-renderer";
+import { decideRepair, qualityIssueKey, type RepairDecisionUi } from "./repair-decision";
 import type {
   QualityConfig,
   QualityGateOutcome,
+  QualityIssue,
   QualityReport,
+  QualityUi,
 } from "./types";
 import type {
   StructuredVerifyResult,
@@ -42,8 +45,18 @@ export interface QualityGateDeps {
   wake?: (text: string) => Promise<void> | void;
   emitFeedback?: (input: EmitFeedbackInput) => Promise<void>;
   session?: { updateMeta(patch: Partial<SessionMeta>): unknown };
+  /** Interactive UI surface (select/confirm/input + capability). */
+  ui?: QualityUi;
   /** True when an interactive ask menu is available (default false). */
   hasInteractiveUi?: boolean;
+}
+
+function resolveNotify(deps: QualityGateDeps): ((msg: string) => void) | undefined {
+  return deps.notify ?? deps.ui?.notify;
+}
+
+function resolveWake(deps: QualityGateDeps): ((text: string) => Promise<void> | void) | undefined {
+  return deps.wake ?? deps.ui?.wake;
 }
 
 interface CommandRun {
@@ -114,23 +127,25 @@ async function degradeOutcome(
     ...(emitSession ? { session: emitSession } : {}),
   });
 
-  if (!deps.notify || !deps.wake) {
+  const notify = resolveNotify(deps);
+  const wake = resolveWake(deps);
+  if (!notify || !wake) {
     await safeWriteAuditLog(
       "quality_feedback_channel_missing",
       {
         pipelineId,
         stage: meta.currentStage,
-        hasNotify: String(!!deps.notify),
-        hasWake: String(!!deps.wake),
+        hasNotify: String(!!notify),
+        hasWake: String(!!wake),
       },
       "warn",
       meta.pipelineId,
     );
   }
-  deps.notify?.(`Quality gate degraded: ${reason}`);
-  if (deps.wake) {
+  notify?.(`Quality gate degraded: ${reason}`);
+  if (wake) {
     try {
-      await deps.wake(
+      await wake(
         `Quality scanner degraded (${reason}). Check the scanner prerequisites and re-run verification; no verify attempts were consumed.`,
       );
     } catch (err: unknown) {
@@ -205,6 +220,217 @@ async function writeHumanReport(
   } catch (err: unknown) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+function isAskUiAvailable(deps: QualityGateDeps): boolean {
+  const interactive = deps.hasInteractiveUi ?? deps.ui?.hasInteractiveUi ?? false;
+  const ui = deps.ui;
+  return (
+    interactive
+    && !!ui
+    && typeof ui.select === "function"
+    && typeof ui.confirm === "function"
+    && typeof ui.input === "function"
+  );
+}
+
+function resolveDecisionUi(deps: QualityGateDeps): RepairDecisionUi {
+  const ui = deps.ui!;
+  return {
+    select: ui.select!,
+    confirm: (message: string, detail?: string) => ui.confirm!(message, detail ?? ""),
+    input: (message: string, placeholder?: string) => ui.input!(message, placeholder),
+    ...(ui.notify ? { notify: ui.notify } : {}),
+  };
+}
+
+async function clearSelection(deps: QualityGateDeps): Promise<void> {
+  if (deps.session) {
+    await deps.session.updateMeta({ qualitySelection: undefined });
+  }
+}
+
+async function persistSelection(
+  deps: QualityGateDeps,
+  selection: NonNullable<SessionMeta["qualitySelection"]>,
+): Promise<void> {
+  if (deps.session) {
+    await deps.session.updateMeta({ qualitySelection: selection });
+  }
+}
+
+async function resolveValidSelection(
+  meta: SessionMeta,
+  deps: QualityGateDeps,
+): Promise<string[] | undefined> {
+  const selection = meta.qualitySelection;
+  if (!selection) return undefined;
+  if (
+    selection.stage === meta.currentStage
+    && selection.stageStartTime === meta.stageStartTime
+    && selection.keys.length > 0
+  ) {
+    return selection.keys;
+  }
+  await clearSelection(deps);
+  return undefined;
+}
+
+function buildBlockedOutcome(
+  report: QualityReport,
+  blocking: QualityIssue[],
+  reportPath: string,
+  config: QualityConfig,
+): QualityGateOutcome {
+  const detail = buildQualityFailureDetail(report, blocking, {
+    maxIssuesInPrompt: config.maxIssuesInPrompt,
+    reportPath,
+    ...(report.dashboardUrl ? { dashboardUrl: report.dashboardUrl } : {}),
+  });
+  return {
+    status: "blocked",
+    report,
+    blocking,
+    reportPath,
+    failure: { ruleType: "quality", detail },
+  };
+}
+
+type AskChoiceResult =
+  | { kind: "outcome"; outcome: QualityGateOutcome }
+  | { kind: "blocking"; blocking: QualityIssue[] };
+
+async function applyAskChoice(
+  report: QualityReport,
+  blocking: QualityIssue[],
+  reportPath: string,
+  ctx: QualityGateContext,
+  deps: QualityGateDeps,
+): Promise<AskChoiceResult> {
+  const decision = await decideRepair(report, blocking, {
+    ui: resolveDecisionUi(deps),
+    reportPath,
+    ...(report.dashboardUrl ? { dashboardUrl: report.dashboardUrl } : {}),
+    meta: ctx.meta,
+    projectRoot: ctx.projectRoot,
+    ...(deps.logError ? { logError: deps.logError } : {}),
+  });
+
+  if (decision.kind === "defer") {
+    return {
+      kind: "outcome",
+      outcome: {
+        status: "deferred",
+        report,
+        blocking,
+        reportPath,
+        failure: {
+          ruleType: "quality",
+          detail: "quality gate deferred by user; re-decide on next settle",
+          nonCountable: true,
+        },
+      },
+    };
+  }
+  if (decision.kind === "skip") {
+    await clearSelection(deps);
+    return {
+      kind: "outcome",
+      outcome: {
+        status: "pass",
+        report,
+        blocking: [],
+        reportPath,
+        reason: "accepted risk (skip)",
+      },
+    };
+  }
+  if (decision.kind === "fix-all") {
+    await clearSelection(deps);
+    return { kind: "blocking", blocking };
+  }
+
+  const selected = new Set(decision.indices);
+  const subset = blocking.filter((issue) => selected.has(issue.index));
+  const excluded = blocking.filter((issue) => !selected.has(issue.index));
+  await persistSelection(deps, {
+    stage: ctx.meta.currentStage,
+    stageStartTime: ctx.meta.stageStartTime,
+    keys: decision.keys,
+    reportRound: ctx.round,
+  });
+  if (excluded.length > 0) {
+    await safeWriteAuditLog(
+      "quality_accepted_risk",
+      {
+        pipelineId: ctx.meta.pipelineId ?? "",
+        stage: ctx.meta.currentStage,
+        scope: "filter-excluded",
+        count: String(excluded.length),
+        keys: excluded.map(qualityIssueKey).join(",").slice(0, 500),
+        reportPath,
+      },
+      "warn",
+      ctx.meta.pipelineId,
+    );
+  }
+  return { kind: "blocking", blocking: subset };
+}
+
+async function processBlocking(
+  report: QualityReport,
+  blocking: QualityIssue[],
+  reportPath: string,
+  config: QualityConfig,
+  ctx: QualityGateContext,
+  deps: QualityGateDeps,
+): Promise<QualityGateOutcome> {
+  const meta = ctx.meta;
+  const pipelineId = meta.pipelineId ?? "";
+  let effective = blocking;
+  const selection = await resolveValidSelection(meta, deps);
+
+  if (selection) {
+    const selectedKeys = new Set(selection);
+    const subset = blocking.filter((issue) => selectedKeys.has(qualityIssueKey(issue)));
+    if (subset.length === 0) {
+      await clearSelection(deps);
+      return { status: "pass", report, blocking: [], reportPath };
+    }
+    effective = subset;
+  } else if (config.repairMode === "ask") {
+    if (isAskUiAvailable(deps)) {
+      const applied = await applyAskChoice(report, blocking, reportPath, ctx, deps);
+      if (applied.kind === "outcome") return applied.outcome;
+      effective = applied.blocking;
+    } else {
+      await safeWriteAuditLog(
+        "quality_ask_fallback_auto",
+        {
+          pipelineId,
+          stage: meta.currentStage,
+          reason: "no interactive UI available",
+        },
+        "warn",
+        meta.pipelineId,
+      );
+    }
+  }
+
+  await safeWriteAuditLog(
+    "quality_gate_blocked",
+    {
+      pipelineId,
+      stage: meta.currentStage,
+      round: String(ctx.round),
+      blockingCount: String(effective.length),
+      total: String(report.issues.length),
+      reportPath,
+    },
+    "warn",
+    meta.pipelineId,
+  );
+  return buildBlockedOutcome(report, effective, reportPath, config);
 }
 
 async function runScanAndReport(
@@ -286,44 +512,7 @@ async function runScanAndReport(
     };
   }
 
-  if (config.repairMode === "ask" && !deps.hasInteractiveUi) {
-    await safeWriteAuditLog(
-      "quality_ask_fallback_auto",
-      {
-        pipelineId,
-        stage: ctx.meta.currentStage,
-        reason: "no interactive UI available",
-      },
-      "warn",
-      ctx.meta.pipelineId,
-    );
-  }
-
-  const detail = buildQualityFailureDetail(parsed.report, blocking, {
-    maxIssuesInPrompt: config.maxIssuesInPrompt,
-    reportPath,
-    ...(parsed.report.dashboardUrl ? { dashboardUrl: parsed.report.dashboardUrl } : {}),
-  });
-  await safeWriteAuditLog(
-    "quality_gate_blocked",
-    {
-      pipelineId,
-      stage: ctx.meta.currentStage,
-      round: String(ctx.round),
-      blockingCount: String(blocking.length),
-      total: String(parsed.report.issues.length),
-      reportPath,
-    },
-    "warn",
-    ctx.meta.pipelineId,
-  );
-  return {
-    status: "blocked",
-    report: parsed.report,
-    blocking,
-    reportPath,
-    failure: { ruleType: "quality", detail },
-  };
+  return processBlocking(parsed.report, blocking, reportPath, config, ctx, deps);
 }
 
 /**
