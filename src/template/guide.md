@@ -305,6 +305,7 @@ clarify → plan → design-review → develop → review ⇄ fix → review (lo
 | `/pipeline-archive` | 归档旧文档并打 zip（见 3.4.3） |
 | `/pipeline-start <doc>` | 启动（或中止后重启）流水线（见 1.4） |
 | `/pipeline-auto [--job <id> \| --next]` | 无人值守托管（见 4.2） |
+| `/pipeline-code-scan [paths...]` | 手动触发质量扫描；可选文件/目录路径，阻断按阶段语义路由（见 3.8） |
 
 ### 2.5 阶段产物与命名规范
 
@@ -1363,6 +1364,7 @@ clarify 支持两种启动方式，两者都会创建 fork 子会话并触发插
 | `timeoutMs` | 正整数（ms） | `300000` | 探针与扫描命令超时；超时被 kill 按降级处理 |
 | `repairMode` | `"auto"` \| `"ask"` | `"auto"` | 修复交互模式；无人值守或无交互 UI 时 ask 自动回退 auto 并留审计 |
 | `maxIssuesInPrompt` | 正整数 | `20` | 反馈给模型的阻断问题条数上限（完整清单仍在人读报告中） |
+| `scanScope` | `"project"` \| `"incremental"` | `"project"` | 取数范围：`project` 全量取数；`incremental` 仍全量扫描，但只拉取流水线启动基线以来 git 改动文件的 issue（空改动跳过扫描）；`/pipeline-code-scan` 路径参数优先于本配置 |
 
 **启用步骤**
 
@@ -1373,22 +1375,44 @@ clarify 支持两种启动方式，两者都会创建 fork 子会话并触发插
 mkdir -p scripts && cp .pi/references/quality/quality-check.mjs scripts/quality-check.mjs
 ```
 
-3. 项目侧安装扫描器 CLI（默认 `npx @sonar/scan`，可用 `--scanner-cmd "<命令>"` 覆盖），并导出环境变量 `SONAR_HOST_URL`、`SONAR_TOKEN`、`SONAR_PROJECT_KEY`；凭证只经环境变量进入项目侧脚本，**不写入** `pipeline_loop.json` 与审计日志。
+3. 项目侧安装扫描器 CLI（默认 `npx @sonar/scan`，可用 `--scanner-cmd "<命令>"` 覆盖），并在**启动 pi 的同一个 shell** 中导出凭证（env 继承自启动进程，改 env 需重启 pi；凭证只经环境变量进入项目侧脚本，**不写入** `pipeline_loop.json` 与审计日志）：
+
+```bash
+export SONAR_HOST_URL=http://localhost:9000
+export SONAR_TOKEN=<token>
+export SONAR_PROJECT_KEY=<key>
+# 在同一个 shell 中启动 pi
+pi
+```
+
 4. 在 `pipeline_loop.json` 配置 `quality` 块（`command` 指向 `scripts/quality-check.mjs`，`probe` 指向 Sonar 状态端点如 `curl -sf http://localhost:9000/api/system/status`），将 `enabled` 改为 `true`。
 
 **Sonar 前置条件**：本地 SonarQube Server 已启动且可访问；项目已在 Sonar 建好；token 具备 Browse 权限。任一不满足时探针/扫描失败，按下方降级语义处理，不阻塞交付。
 
-**脚本行为**：`quality-check.mjs` 为 Node >= 18、零 npm 依赖；跑扫描器 → 读 `.scannerwork/report-task.txt` 的 `ceTaskId` → 轮询 `/api/ce/task` → 分页拉取 `/api/issues/search?resolved=false` → 写归一化 `{ dashboardUrl, issues: [{ severity, file, line, rule, message }] }` 到 `--report`；退出码 0 表示扫描与取数成功（无论有无问题），非零表示基础设施失败。
+**脚本行为**：`quality-check.mjs` 为 Node >= 18、零 npm 依赖；跑扫描器 → 读 `.scannerwork/report-task.txt` 的 `ceTaskId` → 轮询 `/api/ce/task` → 分页拉取 `/api/issues/search?resolved=false` → 写归一化 `{ dashboardUrl, issues: [{ severity, file, line, rule, message }] }` 到 `--report`；退出码 0 表示扫描与取数成功（无论有无问题），非零表示基础设施失败。脚本向扫描器命令自动追加 `-Dsonar.projectKey=<SONAR_PROJECT_KEY>`，保证「扫描键 = 取数键」；支持 `--files <逗号分隔路径列表>`（文件或目录级 component，为空时维持全项目 `componentKeys` 取数）。
 
 **auto / ask 语义**
 
 - **auto**（默认）：阻断问题按严重级别排序编号，取前 `maxIssuesInPrompt` 条（每条消息截 120 字符）+ 报告路径 + Sonar 链接 + 修复指引作为一条可计数 verify 失败反馈给模型；占 `maxVerifyAttempts` 预算。
-- **ask**：弹出短摘要菜单（等级分布 + 报告路径 + Sonar 链接）——`Fix all` 走 auto 全量反馈；`Filter` 支持输序号（逗号/区间，确认前回显）或读取用户编辑后的人读报告（按 `需要修复: Y` 取子集），仅选中子集作为阻断判据，被排除的阻断问题记 accepted-risk 审计，筛选结果按本阶段访问持久化（阶段或访问时间变化即失效清除）；`Skip (accept risk)` 二次确认后放行并审计；`Cancel (defer)` 暂缓，不占 verify 预算，下次 settle 再询问。
+- **ask**：弹出短摘要菜单（等级分布 + 报告路径 + Sonar 链接）——`Fix all` 走 auto 全量反馈；`Filter` 支持输序号（逗号/区间，确认前回显）或读取用户编辑后的人读报告（按 `Fix required: Y` 取子集；回读兼容旧中文标记 `需要修复`），仅选中子集作为阻断判据，被排除的阻断问题记 accepted-risk 审计，筛选结果按本阶段访问持久化（阶段或访问时间变化即失效清除）；`Skip (accept risk)` 二次确认后放行并审计；`Cancel (defer)` 暂缓，不占 verify 预算，下次 settle 再询问。
 - 无人值守 / 无交互 UI：`ask` 回退 `auto` 并写 `quality_ask_fallback_auto` 审计；阻断/放行/预算语义在所有入口一致。
+
+**修复 prompt 可配置（`pipeline-stage-prompt.yml`）**：键 `quality_repair_prompt` 控制阻断时发送给模型的详情，可用占位符 `{issueCount}`（阻断数）、`{issues}`（编号阻断清单，受 `maxIssuesInPrompt` 截断）、`{reportPath}`、`{dashboardUrl}`（缺失时为空串）、`{threshold}`。`{issues}` 为必填；缺文件/缺键静默回退内置默认文案；空值/非字符串/坏 YAML/缺 `{issues}` 回退内置默认并写 `quality_repair_prompt_fallback` warn 审计。门禁裁决永不依赖该配置。
 
 **降级语义（统一判据）**：探针失败、扫描非零退出/被超时 kill、机器报告缺失（含 exit 0 但未写新报告）或解析失败、人读报告写盘失败、无 `pi.exec` 可用 → 跳过质量规则、不产生失败项、不占验证预算（阶段按其余规则推进）；同时 TUI 提示 + warn 审计 + 反馈通道（`QUALITY_SCANNER_DEGRADED` envelope，缺失 UI/会话通道时仅审计并告警）送达修正建议。降级不弹 ask。
 
-**报告位置**：人读报告写到 `docs.reviewDir` 解析出的评审目录下的 `quality-report-<轮次>.md`（默认 `docs/review/`，轮次 = 当前 `verifyAttempts + 1`；后一阶段/轮次覆盖前一份，历史以审计与 Sonar 服务端为准）；机器报告写到 `quality.reportPath`。人读报告按原生等级（Sonar 的 `BLOCKER` / `CRITICAL` / … 或 SARIF 的 `error` 等）分组，每条可编辑 `需要修复: Y/N`（达到阈值默认 Y，其余默认 N）。
+**报告位置**：人读报告写到 `docs.reviewDir` 解析出的评审目录下的 `quality-report-<轮次>.md`（默认 `docs/review/`，轮次 = 当前 `verifyAttempts + 1`；后一阶段/轮次覆盖前一份，历史以审计与 Sonar 服务端为准）；`review` 入口扫描的人读报告独立命名为 `quality-report-review-<轮次>.md`，**不覆盖**同编号 develop/fix 退出报告；机器报告写到 `quality.reportPath`。人读报告按原生等级（Sonar 的 `BLOCKER` / `CRITICAL` / … 或 SARIF 的 `error` 等）分组，每条可编辑 `Fix required: Y/N`（达到阈值默认 Y，其余默认 N；回读同时兼容旧中文标记 `需要修复`）。
+
+**增量范围（`scanScope` 与基线）**：`incremental` 模式在流水线启动时采样当前 HEAD 作为基线 `qualityBaselineCommit`；取数为 `git diff --name-only <baseline>` 与未跟踪新文件的并集，空集 → 跳过本次扫描（不删旧报告、不写新报告，写 `quality_scan_skipped_empty_diff` 审计）；基线缺失/非法或 git 失败 → 自动回落 `project` 并写 `quality_scope_fallback` 告警审计。如实说明：**扫描器始终全量分析，增量只作用于取数层过滤，不会缩短扫描分析耗时**；时间占用由频次控制（手动 `/pipeline-code-scan` + review 入口每 visit 一次 + 空改动跳过）；不做 `sonar.inclusions` 部分扫描（官方不建议，易产生跨文件误报）。
+
+**review 入口扫描（自动路径）**：review 阶段首次注入 prompt 时执行一次质量扫描（只扫描不阻断，强制 `auto` 模式不弹 ask，不合并进验证结果）；每 visit 仅一次，同一 visit 重复注入复用已持久化渲染段（字节一致）；resume 重基 visit 时钟后按新 visit 重扫一次。发现超阈值 issue → 注入 `QUALITY SCAN FINDINGS (SONAR)` 段落（编号清单 + 报告路径 + Sonar 链接），`stage_deliverable_review` 的 MUST 条款生效：reviewer 必须把每条发现记为 CR issue（blocker→Blocker / high→High）并结论 FAIL，经既有 review→fix 路由处理；扫描降级/跳过/未启用时该 MUST 条款不生效，按正常流程评审。`review-entry` 降级只写 `quality_scanner_degraded` 审计（不发 feedback envelope / wake，不写 `lastFeedback`），可见性由注入段承担。
+
+**手动扫描命令 `/pipeline-code-scan [paths...]`**：
+
+- **入口矩阵**：quality 未启用 → 仅提示不扫描；无流水线、无 meta/pipelineId 或该流水线已被 `/pipeline-quit`（`flowState: aborted`）→ 独立扫描，只出人读报告与 TUI 提示，绝不路由；冻结态/终态（`completed`、`awaiting_human`）或 stage ∉ {develop, review, fix} → 仅提示可用性，不扫描。
+- **范围优先级**：命令路径参数 > `quality.scanScope` > 默认全部。路径可为文件或目录（项目内相对路径、不含 `..`）；不存在或非法路径会中止扫描并给出明确提示与 `quality_manual_scan_invalid_path` 审计，避免拼错范围被静默当作无 finding。
+- **按阶段路由（阻断时）**：`review` → 复用既有 review→fix 路由缝（live-executor / recheck / bound-exit / maxLoopCycles 守卫与逐因审计全部继承）；`reviewRound` 尚未建立时不路由并提示（审计 `quality_manual_scan_no_round`）；路由被延迟时给出可观测提示并审计 `quality_manual_scan_route_deferred`——仅当本轮 review 判定 FAIL 时才会在 executor 终结后自动路由，否则请在本阶段重跑命令；`develop` / `fix` → 在当前阶段内通过 followUp wake 反馈修复，**不新增 develop→fix 转移边**；无阻断 → 提示通过；空改动跳过；降级不耗验证预算且不路由。
+- 每次执行写 `quality_manual_scan` 审计（`stage`、`blockingCount`、`scope`、`routed`）。
 
 ---
 

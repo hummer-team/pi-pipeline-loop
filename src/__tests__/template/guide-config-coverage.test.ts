@@ -119,6 +119,13 @@ describe("235 Phase 8: pipeline_loop.json annotations map to real keys", () => {
     expect(orphans).toEqual([]);
   });
 
+  it("documents the 268 quality carriers (scanScope, pipeline-code-scan, quality_repair_prompt, Fix required)", () => {
+    const guide = readTemplate("guide.md");
+    for (const word of ["scanScope", "pipeline-code-scan", "quality_repair_prompt", "Fix required"]) {
+      expect(mentions(guide, word)).toBe(true);
+    }
+  });
+
   it("ships the 235 switch defaults (gitignoreModify protect / blockedWriteBreaker notify)", () => {
     const json = JSON.parse(readTemplate("pipeline_loop.json")) as {
       protect: Record<string, unknown>;
