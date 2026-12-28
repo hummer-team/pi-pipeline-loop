@@ -650,7 +650,7 @@ describe("prompt-config", () => {
       expect(typeof parsed).toBe("object");
       expect(parsed).not.toBeNull();
 
-      // All 33 keys: 6 stage + 6 verify_{stage} + 6 verify_extract_{stage} + 6 stage_executor_{stage} + 6 stage_deliverable_{stage} + 1 global verify_extract + 1 conflict_check_prompt + 1 design_review_update_prompt
+      // All 35 keys: 6 stage + 6 verify_{stage} + 6 verify_extract_{stage} + 6 stage_executor_{stage} + 6 stage_deliverable_{stage} + 1 global verify_extract + 1 conflict_check_prompt + 2 design_review prompt keys + 1 quality_repair_prompt
       const expectedKeys = [
         "clarify", "plan", "develop", "review", "fix", "design-review",
         "verify_clarify", "verify_plan", "verify_develop", "verify_review", "verify_fix", "verify_design-review",
@@ -662,15 +662,16 @@ describe("prompt-config", () => {
         "conflict_check_prompt",
         "design_review_update_prompt",
         "design_review_smart_decision_prompt",
+        "quality_repair_prompt",
       ];
       for (const key of expectedKeys) {
         expect(parsed[key]).toBeDefined();
         expect(typeof parsed[key]).toBe("string");
         expect((parsed[key] as string).trim().length).toBeGreaterThan(0);
       }
-      // Ensure total key count matches final target (34 keys: 33 + the
-      // 193 shipped strict smart decision prompt key)
-      expect(Object.keys(parsed).length).toBe(34);
+      // Ensure total key count matches final target (35 keys: 34 + the
+      // 268 configurable quality repair prompt key)
+      expect(Object.keys(parsed).length).toBe(35);
     });
 
     it("clarify template contains all 7 non-loop placeholders (no requirement_doc)", () => {

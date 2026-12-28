@@ -76,6 +76,7 @@ const KNOWN_PLACEHOLDER_KEYS = [
   "design_review_context", // Phase 4 (191): design-review dynamic context
   "design_review_smart_guidance", // Phase 1 (193): smart plan-revision decision protocol
   "review_change_evidence", // Phase 6 (210): deterministic review change evidence (optional, not critical)
+  "quality_scan_context", // 268: review-entry quality scan findings (optional, not critical)
 ];
 
 // ─── Exported Functions ───────────────────────────────────────────────────────

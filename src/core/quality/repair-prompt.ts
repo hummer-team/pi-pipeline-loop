@@ -42,7 +42,7 @@ function formatIssueLine(issue: QualityIssue): string {
 }
 
 /** Numbered blocking list capped by maxIssuesInPrompt (same format as the built-in detail). */
-function buildIssueList(blocking: QualityIssue[], maxIssuesInPrompt: number): string {
+export function formatBlockingIssueList(blocking: QualityIssue[], maxIssuesInPrompt: number): string {
   const shown = blocking.slice(0, Math.max(0, maxIssuesInPrompt));
   const lines = shown.map(formatIssueLine);
   if (shown.length < blocking.length) {
@@ -93,7 +93,7 @@ export async function resolveQualityRepairDetail(
     if (result.value.includes("{issues}")) {
       return renderQualityRepairPrompt(result.value, {
         issueCount: blocking.length,
-        issues: buildIssueList(blocking, opts.maxIssuesInPrompt),
+        issues: formatBlockingIssueList(blocking, opts.maxIssuesInPrompt),
         reportPath: opts.reportPath,
         dashboardUrl: opts.dashboardUrl ?? report.dashboardUrl ?? "",
         threshold: opts.threshold,

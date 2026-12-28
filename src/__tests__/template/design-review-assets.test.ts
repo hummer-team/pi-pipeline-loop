@@ -302,7 +302,7 @@ describe("193 Phase 4: decision-contract asset consistency", () => {
     expect(deliverable).toContain("## Issue Ledger");
     expect(deliverable).toContain("request-human");
     // the placeholder inventory comment counts the two design-review keys
-    expect(yml).toContain("Available placeholders (13 total)");
+    expect(yml).toContain("Available placeholders (14 total)");
     expect(yml).toContain("{{design_review_smart_guidance}}");
   });
 

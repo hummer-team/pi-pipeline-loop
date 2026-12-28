@@ -127,6 +127,14 @@ async function degradeOutcome(
     meta.pipelineId,
   );
 
+  // Review-entry scans never consume the feedback envelope: its fixTarget is
+  // meaningless to the reviewer and emitFeedback would write meta.lastFeedback,
+  // suppressing hard_stop_without_feedback observability. Visibility is carried
+  // by the injected degraded section instead (DR-1-6).
+  if (trigger === "review-entry") {
+    return { status: "degraded", reason };
+  }
+
   const envelope = buildDegradeEnvelope(reason, config, meta);
   const emitter = deps.emitFeedback ?? emitFeedback;
   const emitSession = deps.session
@@ -223,7 +231,11 @@ async function writeHumanReport(
   config: QualityConfig,
   ctx: QualityGateContext,
 ): Promise<{ relativePath: string } | { error: string }> {
-  const fileName = `quality-report-${ctx.round}.md`;
+  // Review-entry scans keep a separate report file family so they never
+  // overwrite a stage-exit report with the same round number (DR-1-8).
+  const fileName = ctx.trigger === "review-entry"
+    ? `quality-report-review-${ctx.round}.md`
+    : `quality-report-${ctx.round}.md`;
   const relativePath = path.join(ctx.reviewDir, fileName);
   const absPath = path.resolve(ctx.projectRoot, ctx.reviewDir, fileName);
   const markdown = renderHumanReport(report, {

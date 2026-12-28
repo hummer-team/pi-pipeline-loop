@@ -46,6 +46,8 @@ import { resolveAgentMention } from "../utils/subagent-rpc";
 import { getStagePrompt, renderStageTemplate, loadPromptConfig } from "./prompt-config";
 // 210 Phase 6: deterministic review change evidence (review stage only).
 import { buildReviewChangeEvidence } from "./review-change-evidence";
+// 268: review-entry quality scan findings section (review stage only).
+import { buildQualityScanContext } from "./quality/review-scan";
 // 193 Phase 1 (task 4): the smart decision guidance builder is the SAME one
 // the review-dispatch exact prompt uses — one protocol source of truth.
 import { buildDesignReviewSmartGuidanceSection } from "./design-review/smart-prompt";
@@ -1216,14 +1218,14 @@ export function createPromptInjector(
       // Try yml template path
       const template = await getStagePrompt(config.projectRoot, meta.currentStage);
       if (template !== null) {
-        const values = await buildDynamicValues(config, meta, stageConfig, base, smartGuidance, execFn, notify);
+        const values = await buildDynamicValues(config, meta, stageConfig, base, smartGuidance, execFn, notify, ctx.session);
         const rendered = renderStageTemplate(template, meta.currentStage, values);
         if (rendered.status === "missing_critical") {
           await safeWriteAuditLog("prompt_injector_missing_placeholder", {
             stage: meta.currentStage,
             missing: rendered.missing.join(","),
           }, "warn");
-          pluginPrompt = await buildDefaultPrompt(config, meta, stageConfig, base, execFn, notify);
+          pluginPrompt = await buildDefaultPrompt(config, meta, stageConfig, base, execFn, notify, ctx.session);
           snapshotSource = "fallback";
         } else {
           pluginPrompt = rendered.prompt;
@@ -1231,8 +1233,16 @@ export function createPromptInjector(
         }
       } else {
         // Default path: no yml template → use 10-part assembly
-        pluginPrompt = await buildDefaultPrompt(config, meta, stageConfig, base, execFn, notify);
+        pluginPrompt = await buildDefaultPrompt(config, meta, stageConfig, base, execFn, notify, ctx.session);
         snapshotSource = "default";
+      }
+
+      // 268: a custom stage template predating {{quality_scan_context}} still
+      // receives the review-entry scan section — appended exactly once (the
+      // same-visit memo returns the identical rendered string).
+      const qualityScanContext = await buildQualityScanContext(config, meta, execFn, ctx.session);
+      if (qualityScanContext !== null && !pluginPrompt.includes(qualityScanContext)) {
+        pluginPrompt = `${pluginPrompt}\n\n---\n\n${qualityScanContext}`;
       }
 
       // 193 Phase 1 (task 4): a custom stage template that predates the
@@ -1522,6 +1532,8 @@ async function buildDefaultPrompt(
   /** 210 Phase 6: DI shell execution for the deterministic review evidence */
   execFn?: ExecFn,
   notify?: (msg: string) => void,
+  /** 268: session adapter for persisting the review-entry quality scan fact */
+  session?: { updateMeta(patch: Partial<SessionMeta>): unknown },
 ): Promise<string> {
   const part1 = buildContextReference(config, meta);
   const part2 = await buildDomainSkill(config, stageConfig, meta);
@@ -1550,8 +1562,11 @@ async function buildDefaultPrompt(
   const part13 = await buildReviewChangeEvidence(config, meta, execFn);
   // Part 14: Task Continuity (219 Phase 6 — only when there IS an interruption).
   const part14 = buildTaskContinuitySection(config, meta);
+  // Part 15: Review-entry quality scan findings (268 — review stage only;
+  // null elsewhere).
+  const part15 = await buildQualityScanContext(config, meta, execFn, session);
 
-  const promptParts = [part1, part2, part3, part4, part5, part6, part6b, part7, part8, part9, part10, part11, part12, part13, part14].filter(
+  const promptParts = [part1, part2, part3, part4, part5, part6, part6b, part7, part8, part9, part10, part11, part12, part13, part14, part15].filter(
     (p): p is string => p !== null,
   );
 
@@ -1581,6 +1596,8 @@ async function buildDynamicValues(
   /** 210 Phase 6: DI shell execution for the deterministic review evidence */
   execFn?: ExecFn,
   notify?: (msg: string) => void,
+  /** 268: session adapter for persisting the review-entry quality scan fact */
+  session?: { updateMeta(patch: Partial<SessionMeta>): unknown },
 ): Promise<Record<string, string | null>> {
   const isLoopStage = meta.currentStage === "develop" || meta.currentStage === "fix";
 
@@ -1616,6 +1633,8 @@ async function buildDynamicValues(
     // 219 Phase 6: task-continuity section (null when there is no interruption →
     // paragraph removed, keeping clean prompts byte-identical).
     task_continuity: buildTaskContinuitySection(config, meta),
+    // 268: review-entry quality scan section (null outside review → paragraph removed).
+    quality_scan_context: await buildQualityScanContext(config, meta, execFn, session),
   };
 }
 

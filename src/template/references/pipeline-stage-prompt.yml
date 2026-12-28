@@ -53,13 +53,13 @@
 #     — Missing file/key falls back to the built-in detail; malformed config falls back with a warn audit.
 #     — Not a stage template placeholder; read directly by core/quality/repair-prompt.
 #
-# Total: 33 keys (6 stage + 6 verify_{stage} + 6 verify_extract_{stage} + 6 stage_executor_{stage} + 6 stage_deliverable_{stage} + 1 verify_extract + 1 conflict_check_prompt + 1 quality_repair_prompt)
+# Total: 35 keys (6 stage + 6 verify_{stage} + 6 verify_extract_{stage} + 6 stage_executor_{stage} + 6 stage_deliverable_{stage} + 1 verify_extract + 1 conflict_check_prompt + 2 design_review prompt keys + 1 quality_repair_prompt)
 #
 # Placeholder Protocol:
 #   Placeholders use the format {{key}} and are replaced at runtime with
 #   dynamic values built from pipeline state.
 #
-# Available placeholders (13 total):
+# Available placeholders (14 total):
 #   {{context_reference}}       — Part 1: previous summary + context files + requirement doc path
 #   {{domain_skill}}            — Part 2: business domain rules
 #   {{stage_skill}}             — Part 3: current stage skill content (.pi/skills/{skillPath})
@@ -73,6 +73,7 @@
 #   {{smart_confirm_guidance}}  — Part 11: smart confirm complexity protocol (plan/review smart mode only)
 #   {{design_review_context}}        — design-review stage: authoritative plan/report binding context (191)
 #   {{design_review_smart_guidance}} — design-review stage: smart plan-revision decision protocol (193, smart mode only)
+#   {{quality_scan_context}}         — review stage: review-entry quality scan findings or degraded notice (268)
 #
 # Paragraph Format:
 #   Each placeholder occupies its own paragraph. Paragraphs separated by
@@ -81,7 +82,7 @@
 #   the rendered output.
 #
 # Unknown Placeholders:
-#   Any {{xxx}} not in the 13 known keys above is preserved as-is (not replaced).
+#   Any {{xxx}} not in the 14 known keys above is preserved as-is (not replaced).
 #
 # Critical Placeholder Missing:
 #   If a critical placeholder is absent from the template, the entire stage
@@ -204,6 +205,8 @@ review: |
   {{stage_deliverables}}
   ---
   {{smart_confirm_guidance}}
+  ---
+  {{quality_scan_context}}
 
 fix: |
   {{context_reference}}
@@ -482,6 +485,7 @@ stage_deliverable_review: |
   - **MUST** give every issue a stable `ID` (`CR-<round>-n`) with a required severity; a Blocker/High without Evidence rejects the report as invalid
   - **MUST** restate every injected previous-round open id in `## Issue Ledger` with a legal status (`open`/`fixed`/`accepted-risk`/`carry-over`) — a missing id rejects the report
   - **MUST** declare `Scope for this round` (commit range and files reviewed); out-of-scope edits are reported as issue type `scope_violation` (severity High, section/line Evidence)
+  - **MUST** when the `QUALITY SCAN FINDINGS (SONAR)` section reports above-threshold findings and the scan is healthy, record every finding as a CR issue (blocker → Blocker / high → High, Evidence pointing to the report entry) and conclude FAIL; this clause does NOT apply when the scan is degraded, skipped, or quality is disabled
 
 stage_deliverable_fix: |
   - **MUST** run ONLY the tests related to the treated issues (scoped to those targets, plus each issue's reproduction step) and confirm they pass, together with ONE compile or type-check step; the full suite is not re-run in a fix round (see the SOP verification budget)
