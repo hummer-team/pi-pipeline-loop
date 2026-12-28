@@ -91,8 +91,8 @@ describe("registerCommand bridge", () => {
     const factory = createPipeline(makeTestConfig());
     await factory(pi);
 
-    // Seven commands: pipeline-status, pipeline-start, pipeline-init, pipeline-quit, pipeline-resume, pipeline-archive, pipeline-auto (219 Phase 4)
-    expect(registeredCommands.length).toBe(7);
+    // Eight commands: pipeline-status, pipeline-start, pipeline-init, pipeline-quit, pipeline-resume, pipeline-archive, pipeline-auto (219 Phase 4), pipeline-code-scan (268)
+    expect(registeredCommands.length).toBe(8);
 
     for (const reg of registeredCommands) {
       // Object-style: name as first arg, options object as second
@@ -107,6 +107,7 @@ describe("registerCommand bridge", () => {
     expect(names).toContain("pipeline-status");
     expect(names).toContain("pipeline-start");
     expect(names).toContain("pipeline-init");
+    expect(names).toContain("pipeline-code-scan");
   });
 
   it("command handler is an async function accepting (args: string, ctx)", async () => {

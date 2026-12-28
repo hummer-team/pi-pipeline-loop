@@ -84,6 +84,7 @@ import { createPipelineResumeCommand } from "./commands/pipeline-resume";
 import { createPipelineArchiveCommand } from "./commands/pipeline-archive";
 // 219 Phase 4: /pipeline-auto (job menu + internal --next continuation).
 import { createPipelineAutoCommand } from "./commands/pipeline-auto";
+import { createPipelineCodeScanCommand } from "./commands/pipeline-code-scan";
 
 // Agent settled and session shutdown lifecycle hooks
 import { createAgentSettled } from "./core/agent-settled";
@@ -662,6 +663,8 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
       createPipelineArchiveCommand(config, { execFn }),
       // 219 Phase 4: auto pipeline (job menu + internal --next continuation)
       createPipelineAutoCommand(config),
+      // 268: manual quality scan command
+      createPipelineCodeScanCommand(config, { execFn }),
     ];
     for (const cmd of commands) {
       pi.registerCommand(cmd.name, {

@@ -53,6 +53,9 @@ export function parseCommandArgs(
       const forwardArgs = rawArgs.replace(/--force-resume/g, "").replace(/\s+/g, " ").trim();
       return { forwardArgs, forceResume, raw: args };
     }
+    case "pipeline-code-scan":
+      // 268: optional file/directory paths (whitespace separated); no flags.
+      return { paths: args.trim().split(/\s+/).filter(Boolean), raw: args };
     case "pipeline-status":
       return {};
     case "pipeline-quit":

@@ -1095,12 +1095,12 @@ export async function routeReviewFailAuto(
   ctx: { session: { getMeta: () => SessionMeta | undefined; updateMeta: (patch: Partial<SessionMeta>) => SessionMeta | undefined }; ui?: { notify: (msg: string) => void; transition?: (ctx: unknown, from: string, to: string) => void }; pi?: { sendUserMessage?: (msg: string, opts?: Record<string, unknown>) => void } },
   meta: SessionMeta,
   ui: { notify: (ctx: unknown, msg: string) => void; transition?: (ctx: unknown, from: string, to: string) => void },
-  opts?: { reason?: string },
-): Promise<void> {
+  opts?: { reason?: string; auditEvent?: string },
+): Promise<boolean> {
   // Pass current confirmRejections value (no +1) → no overflow trigger
   const currentCount = meta.confirmRejections ?? 0;
   const routed = await routeConfirmReject(config, ctx, meta, "review", "fix", currentCount, {
-    auditEvent: "review_auto_route_fix",
+    auditEvent: opts?.auditEvent ?? "review_auto_route_fix",
     reason: opts?.reason ?? "review report parsed as fail (auto)",
   });
   // UI transition only if routing succeeded (not frozen by maxLoopCycles)
@@ -1109,6 +1109,7 @@ export async function routeReviewFailAuto(
   }
   // Phase 2 / 200_Bug: immediate status bar refresh at routing point (main path)
   syncStageStatusBar(createPipelineUI(config), ctx);
+  return routed;
 }
 
 /**

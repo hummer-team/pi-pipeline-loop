@@ -19,6 +19,7 @@ const REGISTERED_COMMAND_NAMES: string[] = [
   "pipeline-resume",
   "pipeline-status",
   "pipeline-quit",
+  "pipeline-code-scan",
 ];
 
 // Underscore variants that MUST fall through to default (proves hyphen is required).
@@ -147,6 +148,19 @@ describe("parseCommandArgs", () => {
     });
   });
 
+  // ─── 268: pipeline-code-scan paths ────────────────────────────────────────
+  it("returns paths:[] for pipeline-code-scan with empty args", () => {
+    expect(parseCommandArgs("pipeline-code-scan", "")).toEqual({ paths: [], raw: "" });
+    expect(parseCommandArgs("pipeline-code-scan", "   ")).toEqual({ paths: [], raw: "   " });
+  });
+
+  it("splits multiple path arguments and preserves directory paths verbatim", () => {
+    expect(parseCommandArgs("pipeline-code-scan", "src/a.ts src/core")).toEqual({
+      paths: ["src/a.ts", "src/core"],
+      raw: "src/a.ts src/core",
+    });
+  });
+
   // ─── pipeline-status / pipeline-quit (no-arg commands) ───────────────────
   it("returns {} for pipeline-status regardless of args", () => {
     expect(parseCommandArgs("pipeline-status", "")).toEqual({});
@@ -182,6 +196,9 @@ describe("parseCommandArgs", () => {
         // pipeline-resume has forwardArgs (Phase 1 / 175) and forceResume (Phase 0 / 182)
         expect(result.forwardArgs).toBeDefined();
         expect(result.forceResume).toBeDefined();
+      } else if (cmdName === "pipeline-code-scan") {
+        // 268: explicit case produces paths (not the default `{ raw }` shape)
+        expect(result.paths).toBeDefined();
       } else {
         // pipeline-status / pipeline-quit: explicit case returns {}, default returns {raw}
         expect(result.raw).toBeUndefined();
