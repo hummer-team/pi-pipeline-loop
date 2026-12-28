@@ -1,7 +1,8 @@
 /**
  * @module core/quality/report-renderer
- * 267: human-readable quality report rendering (grouped by native level) and
- * read-back of the editable `需要修复: Y/N` marks.
+ * 267/268: human-readable quality report rendering (grouped by native level)
+ * and read-back of the editable `Fix required: Y/N` marks (the legacy Chinese
+ * marker `需要修复` is still accepted as a compatibility alias).
  */
 
 import { mapDisplayLevelToSeverity, selectBlockingIssues } from "./report-parser";
@@ -25,7 +26,7 @@ export interface RepairMarksResult {
   warnings: string[];
 }
 
-const MARK_LINE_PATTERN = /^\s*(?:[-*]\s*)?需要修复\s*[:：]\s*(.*?)\s*$/;
+const MARK_LINE_PATTERN = /^\s*(?:[-*]\s*)?(?:Fix required|需要修复)\s*[:：]\s*(.*?)\s*$/i;
 const VALID_MARK_PATTERN = /^[YNyn]$/;
 const ENTRY_LINE_PATTERN = /^\s*\[(\d+)\]\s+(\S+)/;
 const SUMMARY_THRESHOLD_PATTERN = /^Summary:.*\(threshold:\s*([A-Za-z]+)\)/;
@@ -77,7 +78,7 @@ export function renderHumanReport(
       const mark = isBlocking(issue, opts.threshold) ? "Y" : "N";
       lines.push(`[${issue.index}] ${level} ${issue.file}:${issue.line} ${issue.rule}`);
       lines.push(`    ${issue.message}`);
-      lines.push(`    需要修复: ${mark}`);
+      lines.push(`    Fix required: ${mark}`);
     }
   }
 
@@ -85,7 +86,8 @@ export function renderHumanReport(
 }
 
 /**
- * Read `需要修复: Y/N` marks from an edited report document.
+ * Read `Fix required: Y/N` marks from an edited report document (the legacy
+ * Chinese marker `需要修复` is accepted as a compatibility alias).
  * Missing or invalid marks fall back to the blocking default (Y for issues at
  * or above the report threshold, N otherwise) with a warning.
  */

@@ -24,8 +24,9 @@ describe("renderHumanReport", () => {
     expect(md).toContain("## CRITICAL");
     expect(md).toContain("## MAJOR");
     expect(md).toContain("[1] BLOCKER src/core/foo.ts:42 sonar:S1234");
-    expect(md).toMatch(/\[1\][^\n]*\n\s+Null pointer risk[^\n]*\n\s+需要修复: Y/);
-    expect(md).toMatch(/\[3\][^\n]*\n\s+major issue\n\s+需要修复: N/);
+    expect(md).toMatch(/\[1\][^\n]*\n\s+Null pointer risk[^\n]*\n\s+Fix required: Y/);
+    expect(md).toMatch(/\[3\][^\n]*\n\s+major issue\n\s+Fix required: N/);
+    expect(md).not.toContain("需要修复");
   });
 
   it("uses the option dashboardUrl override and omits the link when absent", () => {
@@ -74,7 +75,7 @@ describe("parseRepairMarks", () => {
     expect(marks.get(3)).toBe(false);
   });
 
-  it("tolerates full-width colon, lowercase, list prefixes, and user edits", () => {
+  it("reads the legacy Chinese marker as a compatibility alias", () => {
     const md = [
       "# Quality Report (round 1)",
       "Summary: 1 blocking / 2 total (threshold: high)",
@@ -93,6 +94,27 @@ describe("parseRepairMarks", () => {
     expect(marks.get(1)).toBe(false);
     expect(marks.get(2)).toBe(false);
     expect(warnings.some((w) => w.includes("yes"))).toBe(true);
+  });
+
+  it("tolerates English case, full-width colon, list prefixes and user edits", () => {
+    const md = [
+      "# Quality Report (round 1)",
+      "Summary: 1 blocking / 2 total (threshold: high)",
+      "",
+      "## CRITICAL",
+      "[1] CRITICAL src/a.ts:1 sonar:S1",
+      "    critical issue",
+      "    - fix required： n",
+      "",
+      "## MAJOR",
+      "[2] MAJOR src/b.ts:2 sonar:S2",
+      "    major issue",
+      "    FIX REQUIRED: Y",
+    ].join("\n");
+    const { marks, warnings } = parseRepairMarks(md);
+    expect(marks.get(1)).toBe(false);
+    expect(marks.get(2)).toBe(true);
+    expect(warnings).toEqual([]);
   });
 
   it("falls back to defaults with warnings for missing marks", () => {

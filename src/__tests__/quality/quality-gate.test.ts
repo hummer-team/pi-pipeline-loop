@@ -486,6 +486,98 @@ describe("quality gate — selection filtering and ask mode", () => {
   });
 });
 
+describe("quality gate — scan scope wiring", () => {
+  it("skips on incremental empty diff without scanning or deleting the previous report", async () => {
+    const root = await makeRoot();
+    await mkdir(path.join(root, "docs/review"), { recursive: true });
+    const oldReport = path.join(root, "docs/review/quality-report-2.md");
+    await writeFile(oldReport, "previous report", "utf-8");
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const execFn = makeExec(async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === "git") return { stdout: "", stderr: "", code: 0 };
+      return { stdout: "", stderr: "", code: 0 };
+    });
+    const meta = makeTestMeta({ currentStage: "develop", qualityBaselineCommit: "abc123" });
+    const outcome = await runQualityGate(
+      makeQualityConfig({ scanScope: "incremental" }),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+      { execFn },
+    );
+    expect(outcome).toEqual({ status: "skipped", reason: "empty_diff" });
+    expect(calls.some((c) => c.cmd === "scan-cmd")).toBe(false);
+    expect(calls.some((c) => c.cmd === "probe-cmd")).toBe(false);
+    expect(await readFile(oldReport, "utf-8")).toBe("previous report");
+    expect(auditEvents.some((e) => e.stage === "quality_scan_skipped_empty_diff")).toBe(true);
+  });
+
+  it("passes --files to the scan command in incremental files mode", async () => {
+    const root = await makeRoot();
+    const scanArgs: string[][] = [];
+    let wroteReport = false;
+    const execFn = makeExec(async (cmd, args) => {
+      if (cmd === "git") {
+        if (args[0] === "diff") return { stdout: "src/a.ts\n", stderr: "", code: 0 };
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (cmd === "probe-cmd") return { stdout: "", stderr: "", code: 0 };
+      scanArgs.push(args);
+      if (!wroteReport) {
+        wroteReport = true;
+        await mkdir(path.join(root, ".pi"), { recursive: true });
+        await writeFile(path.join(root, ".pi/quality-report.json"), JSON.stringify(passingReport), "utf-8");
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+    const meta = makeTestMeta({ currentStage: "develop", qualityBaselineCommit: "abc123" });
+    const outcome = await runQualityGate(
+      makeQualityConfig({ scanScope: "incremental" }),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta },
+      { execFn },
+    );
+    expect(outcome.status).toBe("pass");
+    expect(scanArgs[0]).toEqual(["--report", "out.json", "--files", "src/a.ts"]);
+  });
+
+  it("lets explicit paths override scanScope=project", async () => {
+    const root = await makeRoot();
+    await mkdir(path.join(root, "src"), { recursive: true });
+    const scanArgs: string[][] = [];
+    const execFn = makeExec(async (cmd, args) => {
+      if (cmd === "probe-cmd") return { stdout: "", stderr: "", code: 0 };
+      scanArgs.push(args);
+      await mkdir(path.join(root, ".pi"), { recursive: true });
+      await writeFile(path.join(root, ".pi/quality-report.json"), JSON.stringify(passingReport), "utf-8");
+      return { stdout: "", stderr: "", code: 0 };
+    });
+    const outcome = await runQualityGate(
+      makeQualityConfig({ scanScope: "project" }),
+      { projectRoot: root, reviewDir: "docs/review", round: 2, meta: makeTestMeta(), explicitPaths: ["src"] },
+      { execFn },
+    );
+    expect(outcome.status).toBe("pass");
+    expect(scanArgs[0]).toEqual(["--report", "out.json", "--files", "src"]);
+  });
+
+  it("tags gate audit events with the configured trigger", async () => {
+    const root = await makeRoot();
+    const outcome = await runQualityGate(
+      makeQualityConfig(),
+      {
+        projectRoot: root,
+        reviewDir: "docs/review",
+        round: 2,
+        meta: makeTestMeta(),
+        trigger: "manual-scan",
+      },
+      { execFn: reportWriterExec(root, passingReport) },
+    );
+    expect(outcome.status).toBe("pass");
+    const passAudit = auditEvents.find((e) => e.stage === "quality_gate_pass");
+    expect(passAudit?.message?.trigger).toBe("manual-scan");
+  });
+});
+
 describe("quality gate trigger wiring", () => {
   it("runs on verify.require=false develop stage and blocks via synthesized structuredResult", async () => {
     const root = await makeRoot();

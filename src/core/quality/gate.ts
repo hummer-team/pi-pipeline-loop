@@ -15,6 +15,7 @@ import { buildDegradeEnvelope, buildQualityFailureDetail } from "./feedback";
 import { parseQualityReport, selectBlockingIssues } from "./report-parser";
 import { renderHumanReport } from "./report-renderer";
 import { decideRepair, qualityIssueKey, type RepairDecisionUi } from "./repair-decision";
+import { resolveScanScope, type ScanScopeResolution } from "./scan-scope";
 import type {
   QualityConfig,
   QualityGateOutcome,
@@ -35,6 +36,10 @@ export interface QualityGateContext {
   reviewDir: string;
   round: number;
   meta: SessionMeta;
+  /** Explicit scan paths passed by the manual command (overrides scanScope). */
+  explicitPaths?: string[];
+  /** Audit/behavior tag for the gate run; defaults to "stage-exit". */
+  trigger?: "stage-exit" | "review-entry" | "manual-scan";
 }
 
 /** Injected dependencies and feedback channels for the gate. */
@@ -70,13 +75,19 @@ async function executeCommand(
   projectRoot: string,
   timeoutMs: number,
   execFn: ExecFn,
+  extraArgs?: string[],
 ): Promise<CommandRun> {
   const { cmd, args } = splitCommandLine(command);
   if (!cmd) {
     return { ok: false, reason: `${label} command is empty` };
   }
   try {
-    const result = await execFn(cmd, args, projectRoot, { timeoutMs });
+    const result = await execFn(
+      cmd,
+      extraArgs && extraArgs.length > 0 ? [...args, ...extraArgs] : args,
+      projectRoot,
+      { timeoutMs },
+    );
     if (result.killed) {
       return { ok: false, reason: `${label} command was killed (timeout ${timeoutMs}ms)` };
     }
@@ -98,11 +109,13 @@ async function degradeOutcome(
 ): Promise<QualityGateOutcome> {
   const meta = ctx.meta;
   const pipelineId = meta.pipelineId ?? "";
+  const trigger = ctx.trigger ?? "stage-exit";
   await safeWriteAuditLog(
     "quality_scanner_degraded",
     {
       pipelineId,
       stage: meta.currentStage,
+      trigger,
       reason,
       command: config.command,
       reportPath: config.reportPath,
@@ -135,6 +148,7 @@ async function degradeOutcome(
       {
         pipelineId,
         stage: meta.currentStage,
+        trigger,
         hasNotify: String(!!notify),
         hasWake: String(!!wake),
       },
@@ -154,6 +168,7 @@ async function degradeOutcome(
         {
           pipelineId,
           stage: meta.currentStage,
+          trigger,
           error: err instanceof Error ? err.message : String(err),
         },
         "warn",
@@ -422,6 +437,7 @@ async function processBlocking(
     {
       pipelineId,
       stage: meta.currentStage,
+      trigger: ctx.trigger ?? "stage-exit",
       round: String(ctx.round),
       blockingCount: String(effective.length),
       total: String(report.issues.length),
@@ -437,6 +453,7 @@ async function runScanAndReport(
   config: QualityConfig,
   ctx: QualityGateContext,
   deps: QualityGateDeps,
+  scope: ScanScopeResolution,
 ): Promise<QualityGateOutcome> {
   const absReportPath = path.resolve(ctx.projectRoot, config.reportPath);
   // Freshness baseline: remove any stale report before scanning so an
@@ -457,12 +474,14 @@ async function runScanAndReport(
     );
   }
 
+  const extraArgs = scope.kind === "files" ? ["--files", scope.files.join(",")] : [];
   const scan = await executeCommand(
     config.command,
     "scan",
     ctx.projectRoot,
     config.timeoutMs,
     deps.execFn!,
+    extraArgs,
   );
   if (!scan.ok) {
     return degradeOutcome(scan.reason ?? "scan command failed", config, ctx, deps);
@@ -497,6 +516,7 @@ async function runScanAndReport(
       {
         pipelineId,
         stage: ctx.meta.currentStage,
+        trigger: ctx.trigger ?? "stage-exit",
         round: String(ctx.round),
         reportPath,
         total: String(parsed.report.issues.length),
@@ -533,6 +553,27 @@ export async function runQualityGate(
     return degradeOutcome("pi.exec unavailable (no execFn)", config, ctx, deps);
   }
 
+  const scope = await resolveScanScope(
+    config,
+    ctx.meta,
+    deps.execFn,
+    ctx.projectRoot,
+    ctx.explicitPaths,
+  );
+  if (scope.kind === "skip") {
+    await safeWriteAuditLog(
+      "quality_scan_skipped_empty_diff",
+      {
+        pipelineId: ctx.meta.pipelineId ?? "",
+        stage: ctx.meta.currentStage,
+        trigger: ctx.trigger ?? "stage-exit",
+      },
+      "info",
+      ctx.meta.pipelineId,
+    );
+    return { status: "skipped", reason: "empty_diff" };
+  }
+
   const probe = await executeCommand(
     config.probe,
     "probe",
@@ -544,7 +585,7 @@ export async function runQualityGate(
     return degradeOutcome(probe.reason ?? "probe command failed", config, ctx, deps);
   }
 
-  return runScanAndReport(config, ctx, deps);
+  return runScanAndReport(config, ctx, deps, scope);
 }
 
 /**
