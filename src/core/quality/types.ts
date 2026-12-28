@@ -88,6 +88,14 @@ export interface QualityGateOutcome {
   };
 }
 
+/** UI channels the quality gate may use (TUI notify and model wake). */
+export interface QualityUi {
+  /** TUI notification channel. */
+  notify?: (msg: string) => void;
+  /** Model-facing wake message channel (followUp delivery). */
+  wake?: (text: string) => Promise<void> | void;
+}
+
 /** Stages where the quality gate runs at stage exit. */
 export const QUALITY_GATE_STAGES = ["develop", "fix"] as const;
 

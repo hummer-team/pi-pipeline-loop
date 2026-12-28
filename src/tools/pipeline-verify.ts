@@ -22,6 +22,8 @@ import { gateStageToolCall } from "../core/stage-executor/tool-consumption";
 import { createDesignReviewRuntimeContext } from "../core/design-review/runtime-context";
 // 193 Phase 0: single honest consumer for design-review coordinator results
 import { consumeDesignReviewResult } from "../core/design-review/entry-result";
+import { qualityGateApplies } from "../core/quality/config";
+import type { QualityUi } from "../core/quality/types";
 
 /**
  * Options injected into the pipeline_verify tool via closure.
@@ -83,6 +85,7 @@ export function createPipelineVerify(
           updateMeta: (patch: Partial<SessionMeta>) => SessionMeta | undefined;
         };
         ui?: { notify: (msg: string) => void };
+        pi?: { sendUserMessage?: (msg: string, opts?: Record<string, unknown>) => void | Promise<void> };
         /** @internal Original ExtensionContext for standalone functions */
         config: PipelineConfig;
         _ctx: { sessionManager: { getBranch(): any[] } };
@@ -159,7 +162,7 @@ export function createPipelineVerify(
         return { error: `Unknown stage: "${stageName}"` };
       }
 
-      if (!stageConfig.verify?.require) {
+      if (!stageConfig.verify?.require && !qualityGateApplies(config, stageName)) {
         return {
           error: `Stage "${stageName}" does not have verification enabled`,
         };
@@ -170,6 +173,23 @@ export function createPipelineVerify(
       if (deps?.execFn) {
         verifyOptions.execFn = deps.execFn;
       }
+      // 267: inject quality UI channels and session (tool mode same gate semantics).
+      const qualityUi: QualityUi = {
+        ...(typeof sessionCtx.ui?.notify === "function"
+          ? { notify: (msg: string) => sessionCtx.ui!.notify(msg) }
+          : {}),
+        ...(typeof sessionCtx.pi?.sendUserMessage === "function"
+          ? {
+              wake: async (text: string) => {
+                sessionCtx.pi!.sendUserMessage!(text, { deliverAs: "followUp" });
+              },
+            }
+          : {}),
+      };
+      if (qualityUi.notify || qualityUi.wake) {
+        verifyOptions.qualityUi = qualityUi;
+      }
+      verifyOptions.session = sessionCtx.session;
 
       // Pass verifyFile override via options (no shared config mutation)
       if (args.verifyFile && typeof args.verifyFile === "string") {

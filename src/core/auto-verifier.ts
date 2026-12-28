@@ -44,6 +44,11 @@ import { reconcileCommitProof } from "./commit-proof";
 import { hasCommitRequirement } from "./commit-contract";
 // 225 Phase 5: branch/stash invariant assertion (same failure set as proof).
 import { reconcileGitInvariants } from "./git-invariants";
+// 267: quality gate runs as a post-hoc stage-exit gate after base verification.
+import { docsDirsOf } from "../docs-paths";
+import { qualityGateApplies } from "./quality/config";
+import { mergeGateOutcome, runQualityGate } from "./quality/gate";
+import type { QualityUi } from "./quality/types";
 import {
   deriveDomainVerificationContext,
   resolveDesignReviewConfirmMode,
@@ -330,6 +335,10 @@ export interface RunVerificationOptions {
    * by runVerification for active design-review contexts.
    */
   snapshotLookup?: (absPath: string) => string | undefined;
+  /** 267: UI channels for the quality gate (notify + model wake). */
+  qualityUi?: QualityUi;
+  /** 267: session adapter used to persist feedback markers for quality outcomes. */
+  session?: { updateMeta(patch: Partial<SessionMeta>): unknown };
 }
 
 /**
@@ -475,8 +484,32 @@ export async function runVerification(
   const designReviewOutcome = ctx
     ? await computeDesignReviewDomainOutcome(config, meta, ctx, capture, baseOptions?.execFn)
     : undefined;
-  if (!designReviewOutcome) return base;
-  return { ...base, designReviewOutcome };
+  let result: VerificationRunResult = designReviewOutcome
+    ? { ...base, designReviewOutcome }
+    : base;
+
+  if (qualityGateApplies(config, meta.currentStage) && config.quality) {
+    const execFn = baseOptions?.execFn ?? options?.execFn;
+    const qualityUi = options?.qualityUi;
+    const outcome = await runQualityGate(
+      config.quality,
+      {
+        projectRoot: config.projectRoot,
+        reviewDir: docsDirsOf(config).reviewDir,
+        round: (meta.verifyAttempts ?? 0) + 1,
+        meta,
+      },
+      {
+        ...(execFn ? { execFn } : {}),
+        ...(options?.logError ? { logError: options.logError } : {}),
+        ...(qualityUi?.notify ? { notify: qualityUi.notify } : {}),
+        ...(qualityUi?.wake ? { wake: qualityUi.wake } : {}),
+        ...(options?.session ? { session: options.session } : {}),
+      },
+    );
+    result = mergeGateOutcome(result, outcome);
+  }
+  return result;
 }
 
 /**

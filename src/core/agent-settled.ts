@@ -38,6 +38,8 @@ import { parseReviewConclusion } from "../utils/review-conclusion";
 import { evaluateReviewExitGate, isReviewExecutorLive } from "./review-exit-gate";
 // 222 Phase 1: resolved docs directories (layer-neutral pure resolver).
 import { docsDirsOf } from "../docs-paths";
+import { qualityGateApplies } from "./quality/config";
+import type { QualityUi } from "./quality/types";
 import { maybeCompactOnPipelineCompleted } from "./terminal-compact";
 import { shouldNotifyAndStamp, shouldEmitWithinWindow } from "../utils/audit-throttle";
 import { loadVerifyContractAnchors } from "../utils/contract-loader";
@@ -1136,12 +1138,16 @@ export function createAgentSettled(
 
       // 2. Auto-verification
       const stageConfig = config.stages[meta.currentStage];
-      if (!stageConfig.verify?.require) {
+      // 267: the quality gate is a parallel trigger — a verify.require=false
+      // develop/fix stage with quality enabled still enters verification. A
+      // passing gate then auto-advances through the ordinary verify-pass path
+      // (intentional: the quality gate is the stage-exit gate).
+      if (!stageConfig.verify?.require && !qualityGateApplies(config, meta.currentStage)) {
         return;
       }
 
       // Tool mode: skip hook-based verification — agent calls pipeline_verify tool explicitly
-      if (stageConfig.verify.mode === "tool") {
+      if (stageConfig.verify?.mode === "tool") {
         // 194 Phase 3 (task 3): a bound closed-loop run records its VISIBLE
         // waiting state before the skip, so "deferred to the owner tool" is
         // persisted truth instead of silence.
@@ -1244,7 +1250,7 @@ export function createAgentSettled(
       // Phase 1 (170): Distinguish "doc unbound" from "doc bound but marker not yet written".
       // - Unbound: audit `verify_completion_marker_unbound` + throttled ui.notify with escape hatch.
       // - Bound but pending: maintain existing silent semantics (168 decision).
-      const marker = stageConfig.verify.completionMarker;
+      const marker = stageConfig.verify?.completionMarker;
       // 221 Phase 0: `completionMarker` may be a bilingual alias array; an empty
       // array is equivalent to "no precheck" (never truthy on its own).
       const markerAliases = normalizeMarkers(marker);
@@ -1319,11 +1325,28 @@ export function createAgentSettled(
         ? [buildPlanConfirmMarkerRule(docsDirsOf(config).designDir)]
         : [];
 
+      const qualityUi: QualityUi = {
+        notify: (msg: string) => ui.notify(ctx, msg),
+        ...(typeof ctx.pi?.sendUserMessage === "function"
+          ? {
+              wake: async (text: string) => {
+                ctx.pi!.sendUserMessage(text, { deliverAs: "followUp" });
+              },
+            }
+          : {}),
+      };
+
       const vr = await runVerification(
         config,
         meta,
         assistantMessages,
-        { ...verifyOptions, toolCallRecords, deferContentPatterns: deferPatterns },
+        {
+          ...verifyOptions,
+          toolCallRecords,
+          deferContentPatterns: deferPatterns,
+          qualityUi,
+          session: ctx.session,
+        },
       );
 
       // Build the shared result shape consumed by applyVerifyPass/applyVerifyFail
