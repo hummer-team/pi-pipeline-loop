@@ -15,6 +15,19 @@ interface QualityCheckModule {
   buildDashboardUrl(hostUrl: string, projectKey: string): string;
   aggregateSonarIssuePages(pages: Array<{ issues?: unknown[] }>, projectKey: string): NormalizedIssue[];
   parseReportTaskProperties(content: string): Record<string, string>;
+  parseCliArgs(argv: string[]): {
+    reportPath: string;
+    scannerCmd: string;
+    files: string[];
+  };
+  buildScannerArgs(scannerCmd: string, projectKey: string): string[];
+  chunkFileList(files: string[], size?: number): string[][];
+  buildIssueSearchUrl(
+    hostUrl: string,
+    projectKey: string,
+    files: string[],
+    page: number,
+  ): string;
 }
 
 const SCRIPT_PATH = path.join(
@@ -144,5 +157,57 @@ describe("quality-check.mjs — pure helpers", () => {
     );
     expect(props.ceTaskId).toBe("AX123");
     expect(props.projectKey).toBe("pi-pipeline");
+  });
+});
+
+describe("quality-check.mjs — --files scope and projectKey forwarding", () => {
+  it("parses --files into a trimmed deduplicated list", () => {
+    const parsed = mod.parseCliArgs(["--report", "r.json", "--files", "a.ts, b.ts,,a.ts"]);
+    expect(parsed.reportPath).toBe("r.json");
+    expect(parsed.files).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("treats a missing or empty --files value as no scope filter", () => {
+    expect(mod.parseCliArgs(["--report", "r.json"]).files).toEqual([]);
+    expect(mod.parseCliArgs(["--report", "r.json", "--files", " , "]).files).toEqual([]);
+  });
+
+  it("appends -Dsonar.projectKey to the scanner argv", () => {
+    expect(mod.buildScannerArgs("npx @sonar/scan", "k")).toEqual([
+      "npx",
+      "@sonar/scan",
+      "-Dsonar.projectKey=k",
+    ]);
+    expect(mod.buildScannerArgs("sonar-scanner", "pi-pipeline")).toEqual([
+      "sonar-scanner",
+      "-Dsonar.projectKey=pi-pipeline",
+    ]);
+  });
+
+  it("chunks the file list at 50 entries by default", () => {
+    const files = Array.from({ length: 120 }, (_, i) => `src/f${i}.ts`);
+    const chunks = mod.chunkFileList(files);
+    expect(chunks.map((c) => c.length)).toEqual([50, 50, 20]);
+    expect(mod.chunkFileList(["a.ts", "b.ts"], 1)).toEqual([["a.ts"], ["b.ts"]]);
+  });
+
+  it("builds the full-project URL with componentKeys when no files are given", () => {
+    const url = mod.buildIssueSearchUrl("http://localhost:9000/", "pi-pipeline", [], 1);
+    expect(url).toBe(
+      "http://localhost:9000/api/issues/search?componentKeys=pi-pipeline&resolved=false&ps=500&p=1",
+    );
+  });
+
+  it("builds scoped URLs with file and directory components", () => {
+    const url = mod.buildIssueSearchUrl(
+      "http://localhost:9000",
+      "k",
+      ["src/a.ts", "src/core"],
+      2,
+    );
+    expect(url).toContain(
+      `components=${encodeURIComponent("k:src/a.ts,k:src/core")}`,
+    );
+    expect(url).toContain("resolved=false&ps=500&p=2");
   });
 });

@@ -5,7 +5,12 @@
  * Usage:
  *   SONAR_HOST_URL=... SONAR_TOKEN=... SONAR_PROJECT_KEY=... \
  *     node scripts/quality-check.mjs --report .pi/quality-report.json \
- *     [--scanner-cmd "npx @sonar/scan"]
+ *     [--scanner-cmd "npx @sonar/scan"] [--files "src/a.ts,src/core"]
+ *
+ * `--files` accepts comma-separated file or directory component paths; when
+ * set, issue fetch is scoped to those components (the scanner itself always
+ * analyzes the whole project). The scanner argv always appends
+ * `-Dsonar.projectKey=<SONAR_PROJECT_KEY>` so the scan key matches the fetch key.
  *
  * Flow: run scanner CLI -> read .scannerwork/report-task.txt ceTaskId ->
  * poll /api/ce/task until SUCCESS -> page /api/issues/search?resolved=false ->
@@ -89,9 +94,24 @@ export function parseReportTaskProperties(content) {
   return props;
 }
 
-function parseCliArgs(argv) {
+/** Parse a comma-separated `--files` value into a deduplicated path list. */
+function parseFileList(value) {
+  if (typeof value !== "string") return [];
+  const seen = new Set();
+  const files = [];
+  for (const raw of value.split(",")) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    files.push(trimmed);
+  }
+  return files;
+}
+
+export function parseCliArgs(argv) {
   let reportPath;
   let scannerCmd = DEFAULT_SCANNER_CMD;
+  let files = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--report") {
@@ -100,20 +120,54 @@ function parseCliArgs(argv) {
     } else if (arg === "--scanner-cmd") {
       scannerCmd = argv[i + 1];
       i += 1;
+    } else if (arg === "--files") {
+      files = parseFileList(argv[i + 1]);
+      i += 1;
     } else if (arg === "--help" || arg === "-h") {
-      throw new Error("Usage: quality-check.mjs --report <path> [--scanner-cmd \"<command>\"]");
+      throw new Error(
+        "Usage: quality-check.mjs --report <path> [--scanner-cmd \"<command>\"] [--files \"<path1,path2>\"]",
+      );
     }
   }
   if (!reportPath) throw new Error("Missing required --report <path> argument");
   if (!scannerCmd || scannerCmd.trim() === "") {
     throw new Error("--scanner-cmd must be a non-empty command");
   }
-  return { reportPath, scannerCmd };
+  return { reportPath, scannerCmd, files };
 }
 
-function runScanner(scannerCmd, env, cwd) {
-  const parts = scannerCmd.trim().split(/\s+/).filter(Boolean);
-  const [cmd, ...args] = parts;
+/** Build scanner argv, always forwarding the project key explicitly. */
+export function buildScannerArgs(scannerCmd, projectKey) {
+  const parts = String(scannerCmd ?? "").trim().split(/\s+/).filter(Boolean);
+  return [...parts, `-Dsonar.projectKey=${projectKey}`];
+}
+
+/** Split a file list into chunks (bounds the per-request URL length). */
+export function chunkFileList(files, size = 50) {
+  const list = Array.isArray(files) ? files : [];
+  const chunkSize = Number.isInteger(size) && size > 0 ? size : 50;
+  const chunks = [];
+  for (let i = 0; i < list.length; i += chunkSize) {
+    chunks.push(list.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
+
+/** Build one /api/issues/search URL for a page and optional component scope. */
+export function buildIssueSearchUrl(hostUrl, projectKey, files, page) {
+  const base = `${String(hostUrl ?? "").replace(/\/+$/, "")}/api/issues/search`;
+  const list = Array.isArray(files)
+    ? files.filter((f) => typeof f === "string" && f.length > 0)
+    : [];
+  const scope = list.length > 0
+    ? `components=${encodeURIComponent(list.map((f) => `${projectKey}:${f}`).join(","))}`
+    : `componentKeys=${encodeURIComponent(projectKey)}`;
+  return `${base}?${scope}&resolved=false&ps=${ISSUES_PAGE_SIZE}&p=${page}`;
+}
+
+function runScanner(scannerArgs, env, cwd) {
+  const [cmd, ...args] = scannerArgs;
+  if (!cmd) throw new Error("Scanner command is empty");
   const result = spawnSync(cmd, args, { stdio: "inherit", env, cwd });
   if (result.error) throw result.error;
   if (result.status !== 0) {
@@ -170,22 +224,23 @@ async function waitForCeTask(hostUrl, token, ceTaskId) {
   }
 }
 
-async function fetchAllIssuePages(hostUrl, token, projectKey) {
+async function fetchAllIssuePages(hostUrl, token, projectKey, files = []) {
+  const groups = Array.isArray(files) && files.length > 0 ? chunkFileList(files) : [[]];
   const pages = [];
-  let page = 1;
-  let total = Number.POSITIVE_INFINITY;
-  let collected = 0;
-  while (collected < total) {
-    const url =
-      `${hostUrl}/api/issues/search?componentKeys=${encodeURIComponent(projectKey)}`
-      + `&resolved=false&ps=${ISSUES_PAGE_SIZE}&p=${page}`;
-    const data = await fetchJson(url, token);
-    const issues = data && Array.isArray(data.issues) ? data.issues : [];
-    pages.push(data);
-    total = data && typeof data.total === "number" ? data.total : issues.length;
-    collected += issues.length;
-    if (issues.length === 0) break;
-    page += 1;
+  for (const group of groups) {
+    let page = 1;
+    let total = Number.POSITIVE_INFINITY;
+    let collected = 0;
+    while (collected < total) {
+      const url = buildIssueSearchUrl(hostUrl, projectKey, group, page);
+      const data = await fetchJson(url, token);
+      const issues = data && Array.isArray(data.issues) ? data.issues : [];
+      pages.push(data);
+      total = data && typeof data.total === "number" ? data.total : issues.length;
+      collected += issues.length;
+      if (issues.length === 0) break;
+      page += 1;
+    }
   }
   return pages;
 }
@@ -199,7 +254,7 @@ export async function runQualityCheck(
   env = process.env,
   cwd = process.cwd(),
 ) {
-  const { reportPath, scannerCmd } = parseCliArgs(argv);
+  const { reportPath, scannerCmd, files } = parseCliArgs(argv);
   const hostUrl = env.SONAR_HOST_URL;
   const token = env.SONAR_TOKEN;
   const projectKey = env.SONAR_PROJECT_KEY;
@@ -210,10 +265,10 @@ export async function runQualityCheck(
   }
   const normalizedHost = hostUrl.replace(/\/+$/, "");
 
-  runScanner(scannerCmd, env, cwd);
+  runScanner(buildScannerArgs(scannerCmd, projectKey), env, cwd);
   const ceTaskId = await readCeTaskId(cwd);
   await waitForCeTask(normalizedHost, token, ceTaskId);
-  const pages = await fetchAllIssuePages(normalizedHost, token, projectKey);
+  const pages = await fetchAllIssuePages(normalizedHost, token, projectKey, files);
   const result = {
     dashboardUrl: buildDashboardUrl(normalizedHost, projectKey),
     issues: aggregateSonarIssuePages(pages, projectKey),
