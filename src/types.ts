@@ -21,6 +21,8 @@ import type {
 // into the persisted meta shapes (explicit re-exports, no implementation).
 import type { StandaloneUpdateArtifact } from "./core/design-review/update-artifact";
 import type { StageExecutorRun } from "./core/stage-executor/contracts";
+// 267 Phase 0: declarative quality gate configuration shape (parsed by core/quality/config).
+import type { QualityConfig } from "./core/quality/types";
 export type {
   StandaloneUpdateArtifact,
 } from "./core/design-review/update-artifact";
@@ -91,19 +93,32 @@ export type AuditLogFn = (
 // ─── Execution Function Type (DI) ────────────────────────────────────────────
 
 /**
+ * Optional execution controls for {@link ExecFn}. Backward-compatible:
+ * existing 3-argument callers omit it entirely.
+ */
+export interface ExecOptions {
+  /** Kill the child process after this many milliseconds */
+  timeoutMs?: number;
+  /** External cancellation signal */
+  signal?: AbortSignal;
+}
+
+/**
  * Dependency-injected shell execution function.
  * Wraps pi.exec() so verifiers never call child_process directly.
  *
  * @param cmd - The command to execute (e.g., "git", "npm")
  * @param args - Arguments array (e.g., ["log", "-1"])
  * @param cwd - Working directory for the command
- * @returns Object with stdout, stderr, and exit code
+ * @param opts - Optional timeout/cancellation controls
+ * @returns Object with stdout, stderr, exit code, and optional killed flag
  */
 export type ExecFn = (
   cmd: string,
   args: string[],
-  cwd: string
-) => Promise<{ stdout: string; stderr: string; code: number }>;
+  cwd: string,
+  opts?: ExecOptions
+) => Promise<{ stdout: string; stderr: string; code: number; killed?: boolean }>;
 
 // ─── Start Stage Mode ─────────────────────────────────────────────────────────
 
@@ -2457,6 +2472,12 @@ export interface PipelineConfig {
   protect?: ProtectConfig;
 
   /**
+   * 267: declarative quality gate configuration. Attached only when the
+   * project config declares a `quality` block (parsed by core/quality/config).
+   */
+  quality?: QualityConfig;
+
+  /**
    * Startup behavior mode for /pipeline-start command.
    * Controls how the pipeline handles fresh starts and aborted resumes.
    * Default: "auto" (zero-interaction, backward compatible).
@@ -2898,6 +2919,9 @@ export interface PipelineJsonConfig {
 
   /** File protection configuration (default: { gitignore: true, paths: [], allow: [] }) */
   protect?: ProtectConfig;
+
+  /** 267: declarative quality gate block (validated by core/quality/config). */
+  quality?: unknown;
 
   /**
    * Startup behavior mode for /pipeline-start command.

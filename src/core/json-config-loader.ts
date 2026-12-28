@@ -34,6 +34,7 @@ import type {
   WatchdogConfig,
 } from "../types";
 import { validateDecisionPolicy } from "./decision-policy/policy-config";
+import { parseQualityConfig } from "./quality/config";
 import { loadClarifyProtocolConfig } from "./auto-pipeline/clarify-protocol-config";
 import { mergeCompletionMarkers, normalizeMarkerConfig } from "./auto-pipeline/clarify-anchors";
 import { resolveAllowOutsideRoots } from "../utils/allow-outside-root";
@@ -195,6 +196,8 @@ export function loadJsonConfig(jsonPath: string): PipelineJsonConfig {
     ...parseTopLevelBooleanSwitch(json.manualClarifyAutoDispatch, "manualClarifyAutoDispatch"),
     // 265: design-review terminal auto-consume opt-out — same passthrough contract.
     ...parseTopLevelBooleanSwitch(json.designReviewTerminalAutoConsume, "designReviewTerminalAutoConsume"),
+    // 267: quality block is validated once in resolvePipelineConfig; pass raw through.
+    ...(json.quality !== undefined ? { quality: json.quality } : {}),
   };
 }
 
@@ -1627,6 +1630,13 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
   // archiveDest / archiveNameSuffix below (previously parsed twice).
   const archiveConfig = parseArchiveConfig(json.archive);
 
+  // 267: quality block validation lives in the dedicated quality module; this
+  // loader only delegates and forwards warnings to the pre-audit channel.
+  const qualityResolution = parseQualityConfig(json.quality);
+  for (const warning of qualityResolution.warnings) {
+    console.warn(`[pi-pipeline] ${warning}`);
+  }
+
   // 210 Phase 0: decision-provider policy + watchdog. Parsed ONCE here
   // (handles both loadJsonConfig output and directly constructed json).
   // Fail-fast validation runs ONLY when decisionPolicy is explicitly
@@ -1814,6 +1824,8 @@ export function resolvePipelineConfig(json: PipelineJsonConfig): PipelineConfig 
     ...parseTopLevelBooleanSwitch(json.manualClarifyAutoDispatch, "manualClarifyAutoDispatch"),
     // 265: design-review terminal auto-consume opt-out — same attach-only contract.
     ...parseTopLevelBooleanSwitch(json.designReviewTerminalAutoConsume, "designReviewTerminalAutoConsume"),
+    // 267: attach the resolved quality block ONLY when declared.
+    ...(qualityResolution.config ? { quality: qualityResolution.config } : {}),
   };
 
   // 234: startup canonicalize validation — a non-empty allowOutsideRoot list

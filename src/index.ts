@@ -4,7 +4,7 @@
  * Exports the `createPipeline` factory function and all public types.
  */
 
-import type { PipelineConfig, ExtensionAPI, ExtensionFactory, ExecFn, AuditLogLevel } from "./types";
+import type { PipelineConfig, ExtensionAPI, ExtensionFactory, ExecFn, ExecOptions, AuditLogLevel } from "./types";
 import type { ExtensionContext, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, TEMPLATE_DIR, AUDIT_THROTTLE_WINDOW_MS } from "./constants";
 import { initAuditLog } from "./utils/auditLog";
@@ -141,9 +141,18 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
 
     // Wrap pi.exec() as ExecFn for DI into verifiers (avoids child_process.execSync)
     const execFn: ExecFn | undefined = pi.exec
-      ? async (cmd: string, args: string[], cwd: string) => {
-          const result = await pi.exec!(cmd, args, { cwd });
-          return { stdout: result.stdout, stderr: result.stderr, code: result.code };
+      ? async (cmd: string, args: string[], cwd: string, opts?: ExecOptions) => {
+          const result = await pi.exec!(cmd, args, {
+            cwd,
+            ...(opts?.timeoutMs !== undefined ? { timeout: opts.timeoutMs } : {}),
+            ...(opts?.signal ? { signal: opts.signal } : {}),
+          });
+          return {
+            stdout: result.stdout,
+            stderr: result.stderr,
+            code: result.code,
+            killed: result.killed,
+          };
         }
       : undefined;
 
@@ -826,6 +835,7 @@ export type {
   VerifyFailureItem,
   VerifyResultSnapshot,
   ExecFn,
+  ExecOptions,
   FlowState,
   StartStageMode,
 } from "./types";

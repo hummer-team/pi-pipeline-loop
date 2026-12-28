@@ -17,7 +17,7 @@ import { safeWriteAuditLog } from "../../utils/auditLog";
 const SHELL_OPERATOR_PATTERN = /[|><&;`$()]/;
 
 /** Checks whether a command string contains shell operators */
-function hasShellOperator(cmd: string): boolean {
+export function hasShellOperator(cmd: string): boolean {
   return SHELL_OPERATOR_PATTERN.test(cmd);
 }
 
