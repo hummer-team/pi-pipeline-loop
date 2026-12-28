@@ -69,6 +69,7 @@ import { loadClarifyRuntimeAnchors } from "../core/auto-pipeline/clarify-runtime
 import { staleConfigNotice } from "../utils/config-staleness";
 import { resolveAuditDir, resolvePiWorkDir } from "../utils/work-dir";
 import { appendPipelineIdMarker } from "../utils/pipeline-id-marker";
+import { captureQualityBaselineCommit } from "../core/quality/scan-scope";
 // Round 5 (N-3): coordinator for design-review dispatch
 import { coordinateDesignReview } from "../core/design-review/coordinator";
 import { classifyDesignReviewFlow, isDevelopHandoffOperation, isAuthorizationValid } from "../core/design-review/state";
@@ -1599,6 +1600,10 @@ export async function startNewPipeline(
   const built = buildStartMeta(existingMeta, config, docFile, startStage);
   const pipelineId = built.pipelineId;
   let newMeta = built.newMeta;
+  if (config.quality?.enabled === true) {
+    const baseline = await captureQualityBaselineCommit(deps?.execFn, config.projectRoot);
+    if (baseline) newMeta.qualityBaselineCommit = baseline;
+  }
   await prepareAuditPipelineLog(pipelineId);
 
   // 233 Phase 2 (R2/D4/D8/D12, DR-2-2): a design-review START builds the

@@ -1455,6 +1455,27 @@ export interface SessionMeta {
   };
 
   /**
+   * 268: HEAD commit at pipeline start; the git diff baseline for incremental
+   * quality scans. Sampled only when the quality block is enabled.
+   */
+  qualityBaselineCommit?: string;
+
+  /**
+   * 268: persisted review-entry quality scan fact for the current visit.
+   * `rendered` is the complete prompt section rendered at scan time so the
+   * memo branch returns byte-identical content on repeated injections.
+   */
+  qualityReviewScan?: {
+    stageStartTime: number;
+    status: "clean" | "findings" | "degraded" | "skipped";
+    blockingCount: number;
+    totalCount: number;
+    reportPath?: string;
+    scannedAt: number;
+    rendered: string;
+  };
+
+  /**
    * 238 (W9/DR-2-2): the review report PATH captured at the review→fix
    * routing — the round-identity file the fix baseline belongs to. The
    * fix-stage write-whitelist resolves its comparison against THIS path

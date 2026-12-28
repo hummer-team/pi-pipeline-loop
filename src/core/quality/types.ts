@@ -14,7 +14,12 @@ export type QualityReportFormat = "sarif" | "json";
 export type QualityRepairMode = "auto" | "ask";
 
 /**
- * Declarative `quality` configuration block (9 fields, matching the design
+ * Scan-scope mode: full project fetch or incremental (git-changed files only).
+ */
+export type QualityScanScope = "project" | "incremental";
+
+/**
+ * Declarative `quality` configuration block (10 fields, matching the design
  * contract). Stored under `PipelineConfig.quality` after resolution.
  */
 export interface QualityConfig {
@@ -36,6 +41,8 @@ export interface QualityConfig {
   repairMode: QualityRepairMode;
   /** Maximum issues rendered into the model feedback detail. */
   maxIssuesInPrompt: number;
+  /** Issue fetch scope: "project" (all issues) or "incremental" (git-changed files). */
+  scanScope: QualityScanScope;
 }
 
 /** A single normalized issue from the machine report. */
@@ -115,6 +122,7 @@ export const QUALITY_DEFAULTS = {
   timeoutMs: 300000,
   repairMode: "auto",
   maxIssuesInPrompt: 20,
+  scanScope: "project",
 } as const;
 
 /** Severity ranks for threshold comparison (higher = more severe). */

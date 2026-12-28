@@ -13,6 +13,7 @@ import {
   type QualityConfig,
   type QualityRepairMode,
   type QualityReportFormat,
+  type QualityScanScope,
   type QualitySeverity,
 } from "./types";
 
@@ -26,11 +27,13 @@ const KNOWN_KEYS = new Set([
   "timeoutMs",
   "repairMode",
   "maxIssuesInPrompt",
+  "scanScope",
   "_comment",
 ]);
 
 const REPORT_FORMATS: readonly QualityReportFormat[] = ["sarif", "json"];
 const REPAIR_MODES: readonly QualityRepairMode[] = ["auto", "ask"];
+const SCAN_SCOPES: readonly QualityScanScope[] = ["project", "incremental"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -163,6 +166,17 @@ export function parseQualityConfig(raw: unknown): {
     }
   }
 
+  let scanScope: QualityScanScope = QUALITY_DEFAULTS.scanScope;
+  if (raw.scanScope !== undefined) {
+    if (SCAN_SCOPES.includes(raw.scanScope as QualityScanScope)) {
+      scanScope = raw.scanScope as QualityScanScope;
+    } else {
+      warnings.push(
+        `quality.scanScope: invalid value (${String(raw.scanScope)}); using "${scanScope}"`,
+      );
+    }
+  }
+
   const timeoutMs = parsePositiveInt(raw.timeoutMs, "timeoutMs", QUALITY_DEFAULTS.timeoutMs, warnings);
   const maxIssuesInPrompt = parsePositiveInt(
     raw.maxIssuesInPrompt,
@@ -182,6 +196,7 @@ export function parseQualityConfig(raw: unknown): {
       timeoutMs,
       repairMode,
       maxIssuesInPrompt,
+      scanScope,
     },
     warnings,
   };

@@ -28,7 +28,16 @@ describe("parseQualityConfig", () => {
       timeoutMs: 300000,
       repairMode: "auto",
       maxIssuesInPrompt: 20,
+      scanScope: "project",
     });
+  });
+
+  it("parses scanScope: default project, valid incremental, invalid falls back with warning", () => {
+    expect(parseQualityConfig({}).config?.scanScope).toBe("project");
+    expect(parseQualityConfig({ scanScope: "incremental" }).config?.scanScope).toBe("incremental");
+    const invalid = parseQualityConfig({ scanScope: "partial" });
+    expect(invalid.config?.scanScope).toBe("project");
+    expect(invalid.warnings.some((w) => w.includes("quality.scanScope"))).toBe(true);
   });
 
   it("disables the gate with warnings when enabled misses a required field", () => {

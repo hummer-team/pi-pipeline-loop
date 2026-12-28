@@ -57,7 +57,9 @@
     "repairMode": "auto",
     "_comment_repairMode": "Repair interaction mode: \"auto\" feeds the numbered blocking issue list back to the model; \"ask\" presents the Fix all / Filter / Skip / Cancel menu (unattended sessions fall back to auto).",
     "maxIssuesInPrompt": 20,
-    "_comment_maxIssuesInPrompt": "Maximum blocking issues rendered into the model feedback detail; the full list stays in the human-readable quality report."
+    "_comment_maxIssuesInPrompt": "Maximum blocking issues rendered into the model feedback detail; the full list stays in the human-readable quality report.",
+    "scanScope": "project",
+    "_comment_scanScope": "Issue fetch scope: \"project\" fetches all project issues; \"incremental\" still runs a full scan but fetches issues only for git-changed files since the pipeline start commit (empty diff skips the scan). Explicit paths passed to /pipeline-code-scan override this setting."
   },
   "audit": {
     "promptSnapshot": "full",
