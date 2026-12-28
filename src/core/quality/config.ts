@@ -86,7 +86,8 @@ export function parseQualityConfig(raw: unknown): {
   }
 
   for (const key of Object.keys(raw)) {
-    if (!KNOWN_KEYS.has(key)) {
+    // `_comment_*` annotations are the template convention and never warn.
+    if (!KNOWN_KEYS.has(key) && !key.startsWith("_comment")) {
       warnings.push(`quality.${key}: unknown key ignored`);
     }
   }

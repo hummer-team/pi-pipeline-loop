@@ -85,6 +85,12 @@ describe("parseQualityConfig", () => {
     expect(config?.enabled).toBe(true);
     expect(warnings.some((w) => w.includes("bogus"))).toBe(true);
   });
+
+  it("ignores _comment_* annotations without warnings", () => {
+    const { config, warnings } = parseQualityConfig({ ...validBlock, _comment_command: "doc" });
+    expect(config?.enabled).toBe(true);
+    expect(warnings).toEqual([]);
+  });
 });
 
 describe("qualityGateApplies", () => {

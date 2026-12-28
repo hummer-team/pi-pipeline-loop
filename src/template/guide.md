@@ -1348,6 +1348,50 @@ clarify 支持两种启动方式，两者都会创建 fork 子会话并触发插
 
 ---
 
+### 3.8 质量门禁（develop / fix 退出）
+
+`pipeline_loop.json` 的可选 `quality` 块在 develop / fix 阶段退出时，经 `pi.exec` 调用项目侧扫描脚本，解析归一化机器报告（JSON / SARIF），对达到阈值的问题阻断退出并反馈给模型（auto）或交用户决策（ask）。默认关闭；`enabled: true` 时 `command` / `probe` / `reportPath` 三者必填，`command` 与 `probe` 必须是单字符串（按空白切分，拒绝 shell 操作符与引号）。
+
+| 键 | 取值域 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | 总开关；未启用时门禁零执行（不探针、不扫描） |
+| `command` | 单字符串 | — | 扫描命令，如 `node scripts/quality-check.mjs --report .pi/quality-report.json`；启用时必填 |
+| `probe` | 单字符串 | — | 扫描前可用性探针（如 Sonar 状态端点）；启用时必填，非零退出即降级 |
+| `reportPath` | 项目相对路径 | — | 机器报告落盘路径；每次扫描前删除以杜绝读到上一轮遗留报告；启用时必填 |
+| `reportFormat` | `"json"` \| `"sarif"` | `"json"` | 机器报告格式 |
+| `severityThreshold` | `blocker` \| `high` \| `medium` \| `low` \| `info` | `"high"` | 阻断阈值；默认阻断 BLOCKER / CRITICAL |
+| `timeoutMs` | 正整数（ms） | `300000` | 探针与扫描命令超时；超时被 kill 按降级处理 |
+| `repairMode` | `"auto"` \| `"ask"` | `"auto"` | 修复交互模式；无人值守或无交互 UI 时 ask 自动回退 auto 并留审计 |
+| `maxIssuesInPrompt` | 正整数 | `20` | 反馈给模型的阻断问题条数上限（完整清单仍在人读报告中） |
+
+**启用步骤**
+
+1. `/pipeline-init 0` 把样例脚本物化到 `.pi/references/quality/quality-check.mjs`（仅样例；插件不直接调用它）。
+2. 复制到项目侧启用位置：
+
+```bash
+mkdir -p scripts && cp .pi/references/quality/quality-check.mjs scripts/quality-check.mjs
+```
+
+3. 项目侧安装扫描器 CLI（默认 `npx @sonar/scan`，可用 `--scanner-cmd "<命令>"` 覆盖），并导出环境变量 `SONAR_HOST_URL`、`SONAR_TOKEN`、`SONAR_PROJECT_KEY`；凭证只经环境变量进入项目侧脚本，**不写入** `pipeline_loop.json` 与审计日志。
+4. 在 `pipeline_loop.json` 配置 `quality` 块（`command` 指向 `scripts/quality-check.mjs`，`probe` 指向 Sonar 状态端点如 `curl -sf http://localhost:9000/api/system/status`），将 `enabled` 改为 `true`。
+
+**Sonar 前置条件**：本地 SonarQube Server 已启动且可访问；项目已在 Sonar 建好；token 具备 Browse 权限。任一不满足时探针/扫描失败，按下方降级语义处理，不阻塞交付。
+
+**脚本行为**：`quality-check.mjs` 为 Node >= 18、零 npm 依赖；跑扫描器 → 读 `.scannerwork/report-task.txt` 的 `ceTaskId` → 轮询 `/api/ce/task` → 分页拉取 `/api/issues/search?resolved=false` → 写归一化 `{ dashboardUrl, issues: [{ severity, file, line, rule, message }] }` 到 `--report`；退出码 0 表示扫描与取数成功（无论有无问题），非零表示基础设施失败。
+
+**auto / ask 语义**
+
+- **auto**（默认）：阻断问题按严重级别排序编号，取前 `maxIssuesInPrompt` 条（每条消息截 120 字符）+ 报告路径 + Sonar 链接 + 修复指引作为一条可计数 verify 失败反馈给模型；占 `maxVerifyAttempts` 预算。
+- **ask**：弹出短摘要菜单（等级分布 + 报告路径 + Sonar 链接）——`Fix all` 走 auto 全量反馈；`Filter` 支持输序号（逗号/区间，确认前回显）或读取用户编辑后的人读报告（按 `需要修复: Y` 取子集），仅选中子集作为阻断判据，被排除的阻断问题记 accepted-risk 审计，筛选结果按本阶段访问持久化（阶段或访问时间变化即失效清除）；`Skip (accept risk)` 二次确认后放行并审计；`Cancel (defer)` 暂缓，不占 verify 预算，下次 settle 再询问。
+- 无人值守 / 无交互 UI：`ask` 回退 `auto` 并写 `quality_ask_fallback_auto` 审计；阻断/放行/预算语义在所有入口一致。
+
+**降级语义（统一判据）**：探针失败、扫描非零退出/被超时 kill、机器报告缺失（含 exit 0 但未写新报告）或解析失败、人读报告写盘失败、无 `pi.exec` 可用 → 跳过质量规则、不产生失败项、不占验证预算（阶段按其余规则推进）；同时 TUI 提示 + warn 审计 + 反馈通道（`QUALITY_SCANNER_DEGRADED` envelope，缺失 UI/会话通道时仅审计并告警）送达修正建议。降级不弹 ask。
+
+**报告位置**：人读报告写到 `docs.reviewDir` 解析出的评审目录下的 `quality-report-<轮次>.md`（默认 `docs/review/`，轮次 = 当前 `verifyAttempts + 1`；后一阶段/轮次覆盖前一份，历史以审计与 Sonar 服务端为准）；机器报告写到 `quality.reportPath`。人读报告按原生等级（Sonar 的 `BLOCKER` / `CRITICAL` / … 或 SARIF 的 `error` 等）分组，每条可编辑 `需要修复: Y/N`（达到阈值默认 Y，其余默认 N）。
+
+---
+
 ## 4. 自动托管模式
 
 自动托管让插件在**无人值守**下跑完 `clarify → plan → design-review → develop → review → fix`：你只维护任务文件，插件按文档队列逐份执行，每份完成后清理会话级资源并按配置起新 session，全部结束产出汇总。
