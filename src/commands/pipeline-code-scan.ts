@@ -3,7 +3,8 @@
  * 268: `/pipeline-code-scan [paths...]` — manual quality gate scan.
  *
  * Entry matrix:
- * - quality disabled → notify, no scan;
+ * - quality block missing or missing required fields → admission refused with
+ *   English Step-N guidance, no scan (`enabled` does not gate manual scans);
  * - no session/meta/pipelineId or flowState=aborted → standalone scan (report
  *   only, never routes stage);
  * - terminal/frozen stages or stage outside {develop, review, fix} → notify
@@ -19,7 +20,8 @@ import { docsDirsOf } from "../docs-paths";
 import { createPipelineUI } from "../core/pipeline-ui";
 import { hasInteractiveUI } from "../core/ui-capability";
 import { runQualityGate, type QualityGateContext, type QualityGateDeps } from "../core/quality/gate";
-import type { QualityGateOutcome, QualityUi } from "../core/quality/types";
+import { buildAdmissionGuidance } from "../core/quality/scan-diagnostics";
+import type { QualityConfig, QualityGateOutcome, QualityUi } from "../core/quality/types";
 import { InvalidScanPathError } from "../core/quality/scan-scope";
 import { routeReviewFailAuto } from "../core/stage-advancer";
 import { safeWriteAuditLog } from "../utils/auditLog";
@@ -148,20 +150,31 @@ export function createPipelineCodeScanCommand(
       const notify = (msg: string): void => {
         ctx?.ui?.notify?.(msg);
       };
-      if (config.quality?.enabled !== true) {
-        notify(
-          "Quality gate disabled — enable quality in pipeline_loop.json before running /pipeline-code-scan.",
+      const quality = config.quality;
+      if (!quality || (quality.missingRequiredFields?.length ?? 0) > 0) {
+        const refusalReason = quality ? "incomplete_fields" : "missing_block";
+        notify(buildAdmissionGuidance(quality));
+        await safeWriteAuditLog(
+          "quality_manual_scan_admission_refused",
+          {
+            pipelineId: ctx?.session?.getMeta?.()?.pipelineId ?? "",
+            stage: ctx?.session?.getMeta?.()?.currentStage ?? "unknown",
+            reason: refusalReason,
+            missingFields: (quality?.missingRequiredFields ?? []).join(","),
+          },
+          "warn",
+          ctx?.session?.getMeta?.()?.pipelineId,
         );
         return { success: false };
       }
-      const quality = config.quality;
+      const effectiveQuality: QualityConfig = { ...quality, enabled: true };
       const paths = extractPaths(args);
       const meta: SessionMeta | undefined = ctx?.session?.getMeta?.();
       const flowState = meta ? getFlowState(meta) : undefined;
 
       const hasActivePipeline = !!ctx?.session && !!meta && !!meta.pipelineId && flowState !== "aborted";
       if (!hasActivePipeline) {
-        return await runStandaloneScan(config, deps, meta, paths, notify, ctx);
+        return await runStandaloneScan(config, effectiveQuality, deps, meta, paths, notify, ctx);
       }
 
       // Remaining non-running states and terminal stages: notify only, no scan.
@@ -203,15 +216,19 @@ export function createPipelineCodeScanCommand(
         hasInteractiveUi: hasInteractiveUI(ctx),
       };
 
+      const progressUi = createPipelineUI(config);
+      progressUi.progressStart(ctx, "code-scan", "Scanning...");
       let outcome: QualityGateOutcome;
       try {
-        outcome = await runQualityGate(quality, gateCtx, gateDeps);
+        outcome = await runQualityGate(effectiveQuality, gateCtx, gateDeps);
       } catch (err: unknown) {
         if (err instanceof InvalidScanPathError) {
           await reportInvalidPath(err, notify, meta);
           return { success: false };
         }
         throw err;
+      } finally {
+        progressUi.progressEnd(ctx);
       }
 
       const { blockingCount } = extractCounts(outcome);
@@ -327,13 +344,13 @@ export function createPipelineCodeScanCommand(
  */
 async function runStandaloneScan(
   config: PipelineConfig,
+  quality: QualityConfig,
   deps: { execFn?: ExecFn },
   meta: SessionMeta | undefined,
   paths: string[],
   notify: (msg: string) => void,
   ctx: any,
 ): Promise<unknown> {
-  const quality = config.quality!;
   const detached = buildDetachedScanMeta(meta);
   const gateCtx: QualityGateContext = {
     projectRoot: config.projectRoot,
@@ -344,6 +361,8 @@ async function runStandaloneScan(
     trigger: "manual-scan",
     ...(paths.length > 0 ? { explicitPaths: paths } : {}),
   };
+  const progressUi = createPipelineUI(config);
+  progressUi.progressStart(ctx, "code-scan", "Scanning...");
   let outcome: QualityGateOutcome;
   try {
     outcome = await runQualityGate(quality, gateCtx, {
@@ -356,6 +375,8 @@ async function runStandaloneScan(
       return { success: false };
     }
     throw err;
+  } finally {
+    progressUi.progressEnd(ctx);
   }
 
   const { blockingCount } = extractCounts(outcome);
@@ -372,8 +393,7 @@ async function runStandaloneScan(
     },
     "info",
   );
-  // ctx is accepted for signature symmetry with the active branch; the
-  // standalone branch intentionally consumes no session/pi channel.
-  void ctx;
+  // ctx is used only for the progress status bar; the standalone branch
+  // intentionally consumes no session/pi channel.
   return { success: true };
 }

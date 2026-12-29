@@ -29,7 +29,24 @@ describe("parseQualityConfig", () => {
       repairMode: "auto",
       maxIssuesInPrompt: 20,
       scanScope: "project",
+      missingRequiredFields: ["command", "reportPath", "probe"],
     });
+  });
+
+  it("records missingRequiredFields regardless of enabled", () => {
+    expect(parseQualityConfig(validBlock).config?.missingRequiredFields).toBeUndefined();
+
+    const disabledIncomplete = parseQualityConfig({
+      enabled: false,
+      command: "scan-cmd",
+      reportPath: ".pi/quality-report.json",
+    });
+    expect(disabledIncomplete.config?.enabled).toBe(false);
+    expect(disabledIncomplete.config?.missingRequiredFields).toEqual(["probe"]);
+
+    const enabledIncomplete = parseQualityConfig({ ...validBlock, probe: undefined });
+    expect(enabledIncomplete.config?.enabled).toBe(false);
+    expect(enabledIncomplete.config?.missingRequiredFields).toEqual(["probe"]);
   });
 
   it("parses scanScope: default project, valid incremental, invalid falls back with warning", () => {

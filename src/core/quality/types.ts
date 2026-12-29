@@ -19,8 +19,9 @@ export type QualityRepairMode = "auto" | "ask";
 export type QualityScanScope = "project" | "incremental";
 
 /**
- * Declarative `quality` configuration block (10 fields, matching the design
- * contract). Stored under `PipelineConfig.quality` after resolution.
+ * Declarative `quality` configuration block (10 configured fields plus the
+ * derived `missingRequiredFields` admission marker). Stored under
+ * `PipelineConfig.quality` after resolution.
  */
 export interface QualityConfig {
   /** Master switch; a disabled block never runs the gate. */
@@ -43,6 +44,11 @@ export interface QualityConfig {
   maxIssuesInPrompt: number;
   /** Issue fetch scope: "project" (all issues) or "incremental" (git-changed files). */
   scanScope: QualityScanScope;
+  /**
+   * Required fields absent from the raw block (command, reportPath, probe),
+   * recorded regardless of `enabled`; only present when non-empty.
+   */
+  missingRequiredFields?: string[];
 }
 
 /** A single normalized issue from the machine report. */

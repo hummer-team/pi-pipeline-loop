@@ -115,18 +115,21 @@ export function parseQualityConfig(raw: unknown): {
     }
   }
 
+  const missingRequiredFields: string[] = [];
+  for (const [key, value] of [
+    ["command", command],
+    ["reportPath", reportPath],
+    ["probe", probe],
+  ] as const) {
+    if (!value) missingRequiredFields.push(key);
+  }
+
   if (enabled) {
-    for (const [key, value] of [
-      ["command", command],
-      ["reportPath", reportPath],
-      ["probe", probe],
-    ] as const) {
-      if (!value) {
-        warnings.push(
-          `quality.${key}: required when quality.enabled is true; quality gate disabled`,
-        );
-        enabled = false;
-      }
+    for (const key of missingRequiredFields) {
+      warnings.push(
+        `quality.${key}: required when quality.enabled is true; quality gate disabled`,
+      );
+      enabled = false;
     }
   }
 
@@ -197,6 +200,7 @@ export function parseQualityConfig(raw: unknown): {
       repairMode,
       maxIssuesInPrompt,
       scanScope,
+      ...(missingRequiredFields.length > 0 ? { missingRequiredFields } : {}),
     },
     warnings,
   };

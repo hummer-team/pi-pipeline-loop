@@ -81,8 +81,14 @@ function makeCtx(meta: SessionMeta | undefined, opts?: { withSession?: boolean; 
       return meta;
     },
   };
+  const statuses: Array<{ key: string; text: string | undefined }> = [];
   const ctx: any = {
-    ui: { notify: (msg: string) => notifications.push(msg), setStatus: () => {} },
+    ui: {
+      notify: (msg: string) => notifications.push(msg),
+      setStatus: (key: string, text: string | undefined) => {
+        statuses.push({ key, text });
+      },
+    },
   };
   if (withSession) ctx.session = session;
   if (withPi) {
@@ -92,7 +98,7 @@ function makeCtx(meta: SessionMeta | undefined, opts?: { withSession?: boolean; 
       },
     };
   }
-  return { ctx, notifications, wakes, updates };
+  return { ctx, notifications, wakes, updates, statuses };
 }
 
 const blockingReport = {
@@ -130,15 +136,89 @@ function activeMeta(overrides: Partial<SessionMeta> = {}): SessionMeta {
 }
 
 describe("pipeline-code-scan — entry matrix", () => {
-  it("notifies and skips when the quality gate is disabled", async () => {
+  it("scans when quality is disabled but required fields are complete", async () => {
     const config = makeConfig({}, { enabled: false });
     const calls: Array<{ cmd: string; args: string[] }> = [];
     const cmd = createPipelineCodeScanCommand(config, { execFn: reportExec(passingReport, calls) });
     const meta = activeMeta();
     const h = makeCtx(meta);
-    await cmd.execute({ paths: [] }, h.ctx);
-    expect(h.notifications.some((m) => m.includes("disabled"))).toBe(true);
+    const result = (await cmd.execute({ paths: [] }, h.ctx)) as { success: boolean };
+    expect(result.success).toBe(true);
+    expect(calls.map((c) => c.cmd)).toEqual(["probe-cmd", "scan-cmd"]);
+    expect(h.notifications.some((m) => m.includes("Quality scan passed"))).toBe(true);
+  });
+
+  it("refuses with Step 1 guidance and zero exec calls when the quality block is missing", async () => {
+    const config = makeTestConfig({ projectRoot: root });
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const cmd = createPipelineCodeScanCommand(config, { execFn: reportExec(passingReport, calls) });
+    const h = makeCtx(activeMeta());
+    const result = (await cmd.execute({ paths: [] }, h.ctx)) as { success: boolean };
+    expect(result.success).toBe(false);
     expect(calls).toEqual([]);
+    expect(h.notifications.some((m) => m.includes("Step 1."))).toBe(true);
+    const audit = auditEvents.find((e) => e.stage === "quality_manual_scan_admission_refused");
+    expect(audit?.message?.reason).toBe("missing_block");
+  });
+
+  it("refuses incomplete quality fields listing the missing names", async () => {
+    const incomplete = parseQualityConfig({
+      enabled: false,
+      command: "scan-cmd --report .pi/quality-report.json",
+    }).config!;
+    const config = makeTestConfig({ projectRoot: root, quality: incomplete });
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const cmd = createPipelineCodeScanCommand(config, { execFn: reportExec(passingReport, calls) });
+    const h = makeCtx(activeMeta());
+    const result = (await cmd.execute({ paths: [] }, h.ctx)) as { success: boolean };
+    expect(result.success).toBe(false);
+    expect(calls).toEqual([]);
+    const msg = h.notifications.find((m) => m.includes("Step 1.")) ?? "";
+    expect(msg).toContain("reportPath");
+    expect(msg).toContain("probe");
+    const audit = auditEvents.find((e) => e.stage === "quality_manual_scan_admission_refused");
+    expect(audit?.message?.reason).toBe("incomplete_fields");
+    expect(audit?.message?.missingFields).toBe("reportPath,probe");
+  });
+
+  it("applies the same admission matrix to the standalone branch", async () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const disabledConfig = makeConfig({}, { enabled: false });
+    const disabledCmd = createPipelineCodeScanCommand(disabledConfig, {
+      execFn: reportExec(passingReport, calls),
+    });
+    const standalone = makeCtx(undefined, { withSession: false });
+    await disabledCmd.execute({ paths: [] }, standalone.ctx);
+    expect(calls.map((c) => c.cmd)).toEqual(["probe-cmd", "scan-cmd"]);
+
+    const missingCalls: Array<{ cmd: string; args: string[] }> = [];
+    const missingCmd = createPipelineCodeScanCommand(makeTestConfig({ projectRoot: root }), {
+      execFn: reportExec(passingReport, missingCalls),
+    });
+    const refused = makeCtx(undefined, { withSession: false });
+    const result = (await missingCmd.execute({ paths: [] }, refused.ctx)) as { success: boolean };
+    expect(result.success).toBe(false);
+    expect(missingCalls).toEqual([]);
+    expect(refused.notifications.some((m) => m.includes("Step 1."))).toBe(true);
+  });
+
+  it("shows a Scanning... progress hint and stops it after the scan", async () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const cmd = createPipelineCodeScanCommand(makeConfig(), { execFn: reportExec(passingReport, calls) });
+    const h = makeCtx(activeMeta());
+    await cmd.execute({ paths: [] }, h.ctx);
+    expect(h.statuses.some((s) => typeof s.text === "string" && s.text.includes("Scanning..."))).toBe(true);
+    expect(h.statuses.at(-1)?.text).toBe("Pipeline → code-scan");
+  });
+
+  it("stops the progress hint when the gate throws", async () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const cmd = createPipelineCodeScanCommand(makeConfig(), { execFn: reportExec(passingReport, calls) });
+    const h = makeCtx(activeMeta());
+    const result = (await cmd.execute({ paths: ["src/missing.ts"] }, h.ctx)) as { success: boolean };
+    expect(result.success).toBe(false);
+    expect(h.statuses.some((s) => typeof s.text === "string" && s.text.includes("Scanning..."))).toBe(true);
+    expect(h.statuses.at(-1)?.text).toBe("Pipeline → code-scan");
   });
 
   it("notifies an availability hint for frozen, terminal and out-of-scope stages without scanning", async () => {

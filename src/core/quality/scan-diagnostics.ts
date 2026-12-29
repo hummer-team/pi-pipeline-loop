@@ -117,6 +117,26 @@ export function buildScanGuidance(cls: ScanFailureClass, ctx: ScanGuidanceContex
 }
 
 /**
+ * Build the English Step-N guidance shown when `/pipeline-code-scan` is
+ * refused by the admission preflight (missing quality block or fields).
+ */
+export function buildAdmissionGuidance(
+  quality: { missingRequiredFields?: string[] } | undefined,
+): string {
+  if (!quality) {
+    return [
+      "Step 1. Add a quality block to pipeline_loop.json (copy the template quality section with command, probe and reportPath).",
+      "Step 2. Re-run /pipeline-code-scan.",
+    ].join(" ");
+  }
+  const missing = quality.missingRequiredFields ?? [];
+  return [
+    `Step 1. Fill the missing quality field(s) in pipeline_loop.json: ${missing.join(", ") || "command, reportPath, probe"}.`,
+    "Step 2. Re-run /pipeline-code-scan.",
+  ].join(" ");
+}
+
+/**
  * Resolve the project-relative script path from `node <relative .mjs/.js>`.
  * Other command shapes return `undefined` (no generic guessing).
  */
