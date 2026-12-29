@@ -177,6 +177,60 @@ describe("runQualityGate — degraded exits", () => {
   });
 });
 
+describe("runQualityGate — scan diagnostics", () => {
+  it("records stderr tail and failure class in the degraded audit payload", async () => {
+    const root = await makeRoot();
+    const execFn = makeExec(async (cmd) => {
+      if (cmd === "probe-cmd") return { stdout: "", stderr: "", code: 0 };
+      return {
+        stdout: "",
+        stderr: "org.eclipse.jgit.errors.MissingObjectException: Missing blob deadbeef",
+        code: 1,
+      };
+    });
+    const notified: string[] = [];
+    const outcome = await runQualityGate(makeQualityConfig(), makeCtx(root), {
+      execFn,
+      emitFeedback: async () => {},
+      notify: (msg) => notified.push(msg),
+    });
+    expect(outcome.status).toBe("degraded");
+    const degraded = auditEvents.find((e) => e.stage === "quality_scanner_degraded");
+    expect(degraded?.message?.failureClass).toBe("jgit_missing_blob");
+    expect(String(degraded?.message?.stderrTail)).toContain("MissingObjectException");
+    expect(notified[0]).toContain("Quality gate degraded:");
+    expect(notified[0]).toContain("Step 1.");
+  });
+
+  it("short-circuits with guidance when the configured script is missing", async () => {
+    const root = await makeRoot();
+    let calls = 0;
+    const execFn = makeExec(async () => {
+      calls += 1;
+      return { stdout: "", stderr: "", code: 0 };
+    });
+    const notified: string[] = [];
+    const outcome = await runQualityGate(
+      makeQualityConfig({
+        command: "node .pi/references/quality/quality-check.mjs --report .pi/quality-report.json",
+      }),
+      makeCtx(root),
+      {
+        execFn,
+        emitFeedback: async () => {},
+        notify: (msg) => notified.push(msg),
+      },
+    );
+    expect(calls).toBe(0);
+    expect(outcome.status).toBe("degraded");
+    expect(outcome.reason).toContain("scan script missing");
+    expect(outcome.reason).toContain(".pi/references/quality/quality-check.mjs");
+    expect(notified[0]).toContain("Step 1.");
+    const degraded = auditEvents.find((e) => e.stage === "quality_scanner_degraded");
+    expect(degraded?.message?.failureClass).toBe("script_missing");
+  });
+});
+
 describe("runQualityGate — pass and blocked", () => {
   it("passes and renders the human report when no issue reaches the threshold", async () => {
     const root = await makeRoot();

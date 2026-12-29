@@ -9,9 +9,18 @@ import * as path from "node:path";
 import type { AuditLogFn, ExecFn, SessionMeta } from "../../types";
 import type { EmitFeedbackInput } from "../feedback/envelope";
 import { emitFeedback } from "../feedback/envelope";
-import { safeWriteAuditLog } from "../../utils/auditLog";
+import {
+  auditLogDirForPipeline,
+  getDateAuditFileName,
+  safeWriteAuditLog,
+} from "../../utils/auditLog";
 import { splitCommandLine } from "./config";
 import { buildDegradeEnvelope } from "./feedback";
+import {
+  buildScanGuidance,
+  classifyScanFailure,
+  resolveScriptPath,
+} from "./scan-diagnostics";
 import { parseQualityReport, selectBlockingIssues } from "./report-parser";
 import { renderHumanReport } from "./report-renderer";
 import { decideRepair, qualityIssueKey, type RepairDecisionUi } from "./repair-decision";
@@ -70,6 +79,14 @@ function resolveWake(deps: QualityGateDeps): ((text: string) => Promise<void> | 
 interface CommandRun {
   ok: boolean;
   reason?: string;
+  /** Last <=2000 characters of stderr on failure (diagnostics evidence). */
+  stderrTail?: string;
+}
+
+const STDERR_TAIL_CHARS = 2000;
+
+function tailText(text: string, maxChars: number): string {
+  return text.length > maxChars ? text.slice(text.length - maxChars) : text;
 }
 
 async function executeCommand(
@@ -95,7 +112,12 @@ async function executeCommand(
       return { ok: false, reason: `${label} command was killed (timeout ${timeoutMs}ms)` };
     }
     if (result.code !== 0) {
-      return { ok: false, reason: `${label} command exited with code ${result.code}` };
+      const stderrTail = tailText(result.stderr ?? "", STDERR_TAIL_CHARS);
+      return {
+        ok: false,
+        reason: `${label} command exited with code ${result.code}`,
+        ...(stderrTail ? { stderrTail } : {}),
+      };
     }
     return { ok: true };
   } catch (err: unknown) {
@@ -109,10 +131,12 @@ async function degradeOutcome(
   config: QualityConfig,
   ctx: QualityGateContext,
   deps: QualityGateDeps,
+  stderrTail?: string,
 ): Promise<QualityGateOutcome> {
   const meta = ctx.meta;
   const pipelineId = meta.pipelineId ?? "";
   const trigger = ctx.trigger ?? "stage-exit";
+  const failureClass = classifyScanFailure({ reason, ...(stderrTail ? { stderrTail } : {}) });
   await safeWriteAuditLog(
     "quality_scanner_degraded",
     {
@@ -122,6 +146,8 @@ async function degradeOutcome(
       reason,
       command: config.command,
       reportPath: config.reportPath,
+      failureClass,
+      stderrTail: tailText(stderrTail ?? "", STDERR_TAIL_CHARS),
     },
     "warn",
     meta.pipelineId,
@@ -167,7 +193,14 @@ async function degradeOutcome(
       meta.pipelineId,
     );
   }
-  notify?.(`Quality gate degraded: ${reason}`);
+  const auditLogDir = auditLogDirForPipeline(pipelineId);
+  const guidance = buildScanGuidance(failureClass, {
+    command: config.command,
+    reportPath: config.reportPath,
+    ...(stderrTail ? { stderrTail: tailText(stderrTail, STDERR_TAIL_CHARS) } : {}),
+    ...(auditLogDir ? { auditLogPath: path.join(auditLogDir, getDateAuditFileName()) } : {}),
+  });
+  notify?.(`Quality gate degraded: ${reason}\n${guidance}`);
   if (wake) {
     try {
       await wake(
@@ -507,7 +540,7 @@ async function runScanAndReport(
     extraArgs,
   );
   if (!scan.ok) {
-    return degradeOutcome(scan.reason ?? "scan command failed", config, ctx, deps);
+    return degradeOutcome(scan.reason ?? "scan command failed", config, ctx, deps, scan.stderrTail);
   }
 
   const parsed = await readAndParseReport(absReportPath, config, ctx, deps);
@@ -597,6 +630,17 @@ export async function runQualityGate(
     return { status: "skipped", reason: "empty_diff" };
   }
 
+  // Preflight: a missing script can never produce a report, so intercept it
+  // with materialization guidance before running any subprocess.
+  const scriptPath = resolveScriptPath(config.command);
+  if (scriptPath) {
+    try {
+      await fs.access(path.resolve(ctx.projectRoot, scriptPath));
+    } catch {
+      return degradeOutcome(`scan script missing: ${scriptPath}`, config, ctx, deps);
+    }
+  }
+
   const probe = await executeCommand(
     config.probe,
     "probe",
@@ -605,7 +649,7 @@ export async function runQualityGate(
     deps.execFn,
   );
   if (!probe.ok) {
-    return degradeOutcome(probe.reason ?? "probe command failed", config, ctx, deps);
+    return degradeOutcome(probe.reason ?? "probe command failed", config, ctx, deps, probe.stderrTail);
   }
 
   return runScanAndReport(config, ctx, deps, scope);
