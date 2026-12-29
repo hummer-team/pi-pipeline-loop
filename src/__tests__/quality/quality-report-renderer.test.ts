@@ -15,7 +15,7 @@ const sampleReport = parseQualityReport(
 ).report;
 
 describe("renderHumanReport", () => {
-  it("renders summary, full dashboard link, groups by rawLevel and defaults marks", () => {
+  it("renders summary, full dashboard link, ordered grouped entries with global indices and default marks", () => {
     const md = renderHumanReport(sampleReport, { threshold: "high", round: 2 });
     expect(md).toContain("# Quality Report (round 2)");
     expect(md).toContain("Summary: 2 blocking / 3 total (threshold: high)");
@@ -23,9 +23,11 @@ describe("renderHumanReport", () => {
     expect(md).toContain("## BLOCKER");
     expect(md).toContain("## CRITICAL");
     expect(md).toContain("## MAJOR");
-    expect(md).toContain("[1] BLOCKER src/core/foo.ts:42 sonar:S1234");
-    expect(md).toMatch(/\[1\][^\n]*\n\s+Null pointer risk[^\n]*\n\s+Fix required: Y/);
-    expect(md).toMatch(/\[3\][^\n]*\n\s+major issue\n\s+Fix required: N/);
+    expect(md).toContain("1. BLOCKER src/core/foo.ts:42 sonar:S1234");
+    expect(md).toMatch(/1\. BLOCKER[^\n]*\n    Null pointer risk[^\n]*\n    - Fix required: Y/);
+    expect(md).toContain("2. CRITICAL src/a.ts:1 sonar:S2");
+    expect(md).toContain("3. MAJOR src/b.ts:2 sonar:S3");
+    expect(md).toMatch(/3\. MAJOR[^\n]*\n    major issue\n    - Fix required: N/);
     expect(md).not.toContain("需要修复");
   });
 
@@ -61,7 +63,7 @@ describe("renderHumanReport", () => {
     const md = renderHumanReport(sarifReport, { threshold: "high", round: 1 });
     expect(md).toContain("## error");
     expect(md).toContain("## INFO");
-    expect(md).toContain("[1] error :0 r1");
+    expect(md).toContain("1. error :0 r1");
   });
 });
 
@@ -115,6 +117,59 @@ describe("parseRepairMarks", () => {
     expect(marks.get(1)).toBe(false);
     expect(marks.get(2)).toBe(true);
     expect(warnings).toEqual([]);
+  });
+
+  it("reads mixed ordered and legacy entry formats consistently", () => {
+    const md = [
+      "Summary: 1 blocking / 3 total (threshold: high)",
+      "## BLOCKER",
+      "1. BLOCKER src/a.ts:1 sonar:S1",
+      "    blocker issue",
+      "    - Fix required: N",
+      "",
+      "[2] CRITICAL src/b.ts:2 sonar:S2",
+      "    critical issue",
+      "    - Fix required: Y",
+      "## MAJOR",
+      "3. MAJOR src/c.ts:3 sonar:S3",
+      "    major issue",
+      "    - Fix required: Y",
+    ].join("\n");
+    const { marks, warnings } = parseRepairMarks(md);
+    expect(warnings).toEqual([]);
+    expect(marks.get(1)).toBe(false);
+    expect(marks.get(2)).toBe(true);
+    expect(marks.get(3)).toBe(true);
+  });
+
+  it("does not treat an indented message line starting with a digit as a new entry", () => {
+    const md = [
+      "Summary: 1 blocking / 1 total (threshold: high)",
+      "## BLOCKER",
+      "1. BLOCKER src/a.ts:1 sonar:S1",
+      "    2. this is the issue message, not a new entry",
+      "    - Fix required: N",
+    ].join("\n");
+    const { marks, warnings } = parseRepairMarks(md);
+    expect(warnings).toEqual([]);
+    expect([...marks.keys()]).toEqual([1]);
+    expect(marks.get(1)).toBe(false);
+  });
+
+  it("falls back to defaults for a missing mark in the ordered format", () => {
+    const md = [
+      "Summary: 1 blocking / 2 total (threshold: high)",
+      "## BLOCKER",
+      "1. BLOCKER src/a.ts:1 sonar:S1",
+      "    blocker issue",
+      "## MAJOR",
+      "2. MAJOR src/b.ts:2 sonar:S2",
+      "    major issue",
+    ].join("\n");
+    const { marks, warnings } = parseRepairMarks(md);
+    expect(marks.get(1)).toBe(true);
+    expect(marks.get(2)).toBe(false);
+    expect(warnings.filter((w) => w.includes("missing repair mark")).length).toBe(2);
   });
 
   it("falls back to defaults with warnings for missing marks", () => {

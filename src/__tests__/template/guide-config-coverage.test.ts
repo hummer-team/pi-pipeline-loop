@@ -126,6 +126,19 @@ describe("235 Phase 8: pipeline_loop.json annotations map to real keys", () => {
     }
   });
 
+  it("ships the 269 quality default command at .pi/references/quality", () => {
+    const json = JSON.parse(readTemplate("pipeline_loop.json")) as {
+      quality: { command: string };
+    };
+    expect(json.quality.command).toBe(
+      "node .pi/references/quality/quality-check.mjs --report .pi/quality-report.json",
+    );
+    const guide = readTemplate("guide.md");
+    expect(guide).toContain(
+      "node .pi/references/quality/quality-check.mjs --report .pi/quality-report.json",
+    );
+  });
+
   it("ships the 235 switch defaults (gitignoreModify protect / blockedWriteBreaker notify)", () => {
     const json = JSON.parse(readTemplate("pipeline_loop.json")) as {
       protect: Record<string, unknown>;

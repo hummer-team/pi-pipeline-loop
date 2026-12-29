@@ -198,6 +198,39 @@ describe("decideRepair — Filter channels", () => {
     });
   });
 
+  it("reads marks from an edited report in the ordered-list format", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pi-269-repair-doc-"));
+    const doc = [
+      "# Quality Report (round 1)",
+      "Summary: 3 blocking / 4 total (threshold: high)",
+      "",
+      "## BLOCKER",
+      "1. BLOCKER src/a.ts:1 sonar:S1",
+      "    blocker",
+      "    - Fix required: N",
+      "## CRITICAL",
+      "2. CRITICAL src/b.ts:2 sonar:S2",
+      "    critical b",
+      "    - Fix required: Y",
+      "",
+      "3. CRITICAL src/d.ts:4 sonar:S4",
+      "    critical d",
+      "    - Fix required: N",
+      "## MAJOR",
+      "4. MAJOR src/c.ts:3 sonar:S3",
+      "    major",
+      "    - Fix required: Y",
+    ].join("\n");
+    await writeFile(path.join(root, "edited-ordered.md"), doc, "utf-8");
+    const { ui } = makeUi({ selects: ["Filter"], inputs: ["edited-ordered.md"], confirms: [true] });
+    const decision = await decideRepair(report, blocking, makeDeps(ui, root));
+    expect(decision).toEqual({
+      kind: "filter",
+      keys: [blocking[1]].map(qualityIssueKey),
+      indices: [2],
+    });
+  });
+
   it("returns to the menu when the document selects no blocking issue", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pi-267-repair-doc-empty-"));
     const doc = [

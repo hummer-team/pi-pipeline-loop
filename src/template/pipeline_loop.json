@@ -39,11 +39,11 @@
     "_comment_allow": "Add paths here to exempt from gitignore protection (prefix match). Example: [\"docs/\"] exempts docs/** from gitignore blocking. NOTE: allowedWritePaths per-stage is NOT the exemption channel — use protect.allow for gitignore exemption. NOTE (219): protect.whitelistAllow is a DIFFERENT key — it only exempts whitelist_miss."
   },
   "quality": {
-    "_comment": "267: optional quality gate at develop/fix stage exit. Disabled by default. Enable after copying .pi/references/quality/quality-check.mjs to scripts/quality-check.mjs, installing the scanner CLI (e.g. npx @sonar/scan), and exporting SONAR_HOST_URL / SONAR_TOKEN / SONAR_PROJECT_KEY in the environment (credentials never go into this file or the audit log). Infrastructure failures degrade to pass without consuming verify attempts.",
+    "_comment": "267: optional quality gate at develop/fix stage exit. Disabled by default. Enable after installing the scanner CLI (e.g. npx @sonar/scan) and exporting SONAR_HOST_URL / SONAR_TOKEN / SONAR_PROJECT_KEY in the environment (credentials never go into this file or the audit log); /pipeline-init materializes the scan script at .pi/references/quality/quality-check.mjs. Infrastructure failures degrade to pass without consuming verify attempts.",
     "enabled": false,
-    "_comment_enabled": "Master switch. When true, command, probe and reportPath are all required; missing values or shell operators in command/probe disable the gate with a warning.",
-    "command": "node scripts/quality-check.mjs --report .pi/quality-report.json",
-    "_comment_command": "Single-string scanner command (split on whitespace, shell operators rejected). Runs the project-side script copied from .pi/references/quality/quality-check.mjs.",
+    "_comment_enabled": "Master switch for automatic triggers only (stage exit and review entry). When true, command, probe and reportPath are all required; missing values or shell operators in command/probe disable the gate with a warning. Manual /pipeline-code-scan ignores this switch but still requires the quality block with all required fields.",
+    "command": "node .pi/references/quality/quality-check.mjs --report .pi/quality-report.json",
+    "_comment_command": "Single-string scanner command (split on whitespace, shell operators rejected). Runs the script materialized by /pipeline-init at .pi/references/quality/quality-check.mjs.",
     "probe": "curl -sf http://localhost:9000/api/system/status",
     "_comment_probe": "Pre-flight probe command (single string, required when enabled). Fails before scanning when the Sonar server is unreachable; a non-zero exit degrades the gate.",
     "reportPath": ".pi/quality-report.json",

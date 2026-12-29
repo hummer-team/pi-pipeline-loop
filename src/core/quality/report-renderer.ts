@@ -1,8 +1,9 @@
 /**
  * @module core/quality/report-renderer
- * 267/268: human-readable quality report rendering (grouped by native level)
- * and read-back of the editable `Fix required: Y/N` marks (the legacy Chinese
- * marker `需要修复` is still accepted as a compatibility alias).
+ * 267/268/269: human-readable quality report rendering (grouped by native
+ * level, ordered-list entries with a global index) and read-back of the
+ * editable `Fix required: Y/N` marks (legacy `[N]` entry format and the legacy
+ * Chinese marker `需要修复` are still accepted as compatibility aliases).
  */
 
 import { mapDisplayLevelToSeverity, selectBlockingIssues } from "./report-parser";
@@ -28,8 +29,20 @@ export interface RepairMarksResult {
 
 const MARK_LINE_PATTERN = /^\s*(?:[-*]\s*)?(?:Fix required|需要修复)\s*[:：]\s*(.*?)\s*$/i;
 const VALID_MARK_PATTERN = /^[YNyn]$/;
-const ENTRY_LINE_PATTERN = /^\s*\[(\d+)\]\s+(\S+)/;
+// New ordered-list entries are anchored at column 0 so indented message lines
+// starting with a digit can never be mistaken for entries.
+const ORDERED_ENTRY_LINE_PATTERN = /^(\d+)\.\s+(\S+)/;
+// Legacy `[N] LEVEL file:line rule` format stays readable for old reports.
+const LEGACY_ENTRY_LINE_PATTERN = /^\s*\[(\d+)\]\s+(\S+)/;
 const SUMMARY_THRESHOLD_PATTERN = /^Summary:.*\(threshold:\s*([A-Za-z]+)\)/;
+
+function parseEntryLine(line: string): { index: number; level: string } | undefined {
+  const ordered = ORDERED_ENTRY_LINE_PATTERN.exec(line);
+  if (ordered) return { index: Number(ordered[1]), level: ordered[2] };
+  const legacy = LEGACY_ENTRY_LINE_PATTERN.exec(line);
+  if (legacy) return { index: Number(legacy[1]), level: legacy[2] };
+  return undefined;
+}
 
 function displayLevelOf(issue: QualityIssue): string {
   return issue.rawLevel && issue.rawLevel.trim() !== ""
@@ -74,12 +87,13 @@ export function renderHumanReport(
   for (const [level, issues] of groups) {
     lines.push("");
     lines.push(`## ${level}`);
-    for (const issue of issues) {
+    issues.forEach((issue, position) => {
+      if (position > 0) lines.push("");
       const mark = isBlocking(issue, opts.threshold) ? "Y" : "N";
-      lines.push(`[${issue.index}] ${level} ${issue.file}:${issue.line} ${issue.rule}`);
+      lines.push(`${issue.index}. ${level} ${issue.file}:${issue.line} ${issue.rule}`);
       lines.push(`    ${issue.message}`);
-      lines.push(`    Fix required: ${mark}`);
-    }
+      lines.push(`    - Fix required: ${mark}`);
+    });
   }
 
   return `${lines.join("\n")}\n`;
@@ -116,10 +130,10 @@ export function parseRepairMarks(content: string): RepairMarksResult {
   };
 
   for (const line of lines) {
-    const entryMatch = ENTRY_LINE_PATTERN.exec(line);
-    if (entryMatch) {
-      currentIndex = Number(entryMatch[1]);
-      defaults.set(currentIndex, defaultForLevel(entryMatch[2]));
+    const entry = parseEntryLine(line);
+    if (entry) {
+      currentIndex = entry.index;
+      defaults.set(currentIndex, defaultForLevel(entry.level));
       continue;
     }
     const markMatch = MARK_LINE_PATTERN.exec(line);
