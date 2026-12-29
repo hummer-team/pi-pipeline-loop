@@ -4,7 +4,7 @@
  *
  * Usage:
  *   SONAR_HOST_URL=... SONAR_TOKEN=... SONAR_PROJECT_KEY=... \
- *     node scripts/quality-check.mjs --report .pi/quality-report.json \
+ *     node .pi/references/quality/quality-check.mjs --report .pi/quality-report.json \
  *     [--scanner-cmd "npx @sonar/scan"] [--files "src/a.ts,src/core"]
  *
  * `--files` accepts comma-separated file or directory component paths; when
@@ -19,11 +19,13 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_SCANNER_CMD = "npx @sonar/scan";
+const REQUIRED_ENV_VARS = ["SONAR_HOST_URL", "SONAR_TOKEN", "SONAR_PROJECT_KEY"];
+const SONAR_PROPERTIES_FILE = "sonar-project.properties";
 const REPORT_TASK_RELATIVE = path.join(".scannerwork", "report-task.txt");
 const CE_POLL_INTERVAL_MS = 2000;
 const CE_MAX_WAIT_MS = 120000;
@@ -245,6 +247,48 @@ async function fetchAllIssuePages(hostUrl, token, projectKey, files = []) {
   return pages;
 }
 
+/** Return the required Sonar environment variables absent from `env`. */
+export function findMissingEnvVars(env) {
+  return REQUIRED_ENV_VARS.filter((name) => !env || typeof env[name] !== "string" || env[name] === "");
+}
+
+/** English Step-N guidance for missing Sonar environment variables. */
+export function buildEnvGuidance(missing) {
+  return [
+    "Step 1. Generate a SonarQube token with scan permissions for this project.",
+    `Step 2. Export the missing variable(s) in the shell that starts pi: ${missing.join(", ")}.`,
+    "Step 3. Restart pi and re-run the quality scan.",
+  ].join(" ");
+}
+
+/** English Step-N guidance for a missing sonar-project.properties file. */
+export function buildPropertiesGuidance() {
+  return [
+    "Step 1. Create sonar-project.properties in the project root (for example sonar.projectKey=my-project, sonar.host.url=http://localhost:9000, sonar.sources=src, sonar.java.binaries=target/classes).",
+    "Step 2. Re-run the quality scan.",
+  ].join(" ");
+}
+
+/**
+ * Preflight before running the scanner: required env vars and the existence of
+ * sonar-project.properties in `cwd` (its contents are not validated here).
+ */
+export async function preflightQualityCheck(env, cwd) {
+  const missing = findMissingEnvVars(env);
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required environment variables: ${missing.join(", ")}. ${buildEnvGuidance(missing)}`,
+    );
+  }
+  try {
+    await access(path.join(cwd, SONAR_PROPERTIES_FILE));
+  } catch {
+    throw new Error(
+      `Missing ${SONAR_PROPERTIES_FILE} in ${cwd}. ${buildPropertiesGuidance()}`,
+    );
+  }
+}
+
 /**
  * Run the full scan pipeline and write the normalized report.
  * Throws on any infrastructure failure (missing config, scanner/CE/API errors).
@@ -255,14 +299,10 @@ export async function runQualityCheck(
   cwd = process.cwd(),
 ) {
   const { reportPath, scannerCmd, files } = parseCliArgs(argv);
+  await preflightQualityCheck(env, cwd);
   const hostUrl = env.SONAR_HOST_URL;
   const token = env.SONAR_TOKEN;
   const projectKey = env.SONAR_PROJECT_KEY;
-  if (!hostUrl || !token || !projectKey) {
-    throw new Error(
-      "Missing required environment variables: SONAR_HOST_URL, SONAR_TOKEN, SONAR_PROJECT_KEY",
-    );
-  }
   const normalizedHost = hostUrl.replace(/\/+$/, "");
 
   runScanner(buildScannerArgs(scannerCmd, projectKey), env, cwd);

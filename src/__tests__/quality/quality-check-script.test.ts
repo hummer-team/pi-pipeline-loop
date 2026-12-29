@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeAll } from "bun:test";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -28,6 +30,13 @@ interface QualityCheckModule {
     files: string[],
     page: number,
   ): string;
+  findMissingEnvVars(env: Record<string, string | undefined>): string[];
+  preflightQualityCheck(env: Record<string, string | undefined>, cwd: string): Promise<void>;
+  runQualityCheck(
+    argv: string[],
+    env: Record<string, string | undefined>,
+    cwd: string,
+  ): Promise<{ dashboardUrl: string; issues: NormalizedIssue[] }>;
 }
 
 const SCRIPT_PATH = path.join(
@@ -209,5 +218,74 @@ describe("quality-check.mjs — --files scope and projectKey forwarding", () => 
       `components=${encodeURIComponent("k:src/a.ts,k:src/core")}`,
     );
     expect(url).toContain("resolved=false&ps=500&p=2");
+  });
+});
+
+describe("quality-check.mjs — sonar preflight", () => {
+  it("rejects with Step 1 guidance listing the missing env variable names", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "pi-269-preflight-env-"));
+    try {
+      await expect(
+        mod.runQualityCheck(
+          ["--report", "r.json"],
+          { SONAR_HOST_URL: "http://localhost:9000" },
+          cwd,
+        ),
+      ).rejects.toThrow(/Step 1\./);
+      try {
+        await mod.runQualityCheck(
+          ["--report", "r.json"],
+          { SONAR_HOST_URL: "http://localhost:9000" },
+          cwd,
+        );
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        expect(message).toContain("SONAR_TOKEN");
+        expect(message).toContain("SONAR_PROJECT_KEY");
+        expect(message).not.toContain("SONAR_HOST_URL,");
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects with sonar-project.properties guidance when the file is missing", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "pi-269-preflight-props-"));
+    const env = {
+      SONAR_HOST_URL: "http://localhost:9000",
+      SONAR_TOKEN: "token",
+      SONAR_PROJECT_KEY: "pi-pipeline",
+    };
+    try {
+      await expect(
+        mod.runQualityCheck(["--report", "r.json"], env, cwd),
+      ).rejects.toThrow(/sonar-project\.properties/);
+      try {
+        await mod.runQualityCheck(["--report", "r.json"], env, cwd);
+      } catch (err: unknown) {
+        expect(err instanceof Error ? err.message : String(err)).toContain("Step 1.");
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("passes preflight when env is complete and sonar-project.properties exists", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "pi-269-preflight-ok-"));
+    try {
+      await writeFile(path.join(cwd, "sonar-project.properties"), "sonar.projectKey=pi-pipeline\n", "utf-8");
+      await expect(
+        mod.preflightQualityCheck(
+          {
+            SONAR_HOST_URL: "http://localhost:9000",
+            SONAR_TOKEN: "token",
+            SONAR_PROJECT_KEY: "pi-pipeline",
+          },
+          cwd,
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 });
