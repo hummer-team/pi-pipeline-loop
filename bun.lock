@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "@earendil-works/pi-pipeline",
+      "name": "@liguobig/pi-pipeline",
       "dependencies": {
         "ignore": "^7.0.6",
         "yaml": "^2.7.0",

@@ -1,14 +1,22 @@
 {
-  "name": "@earendil-works/pi-pipeline",
+  "name": "@liguobig/pi-pipeline",
   "version": "0.1.0",
   "description": "Pipeline loop plugin for pi agent — stage-based orchestration with per-project configuration",
+  "keywords": [
+    "pi-package"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hummer-team/pi-pipeline-loop.git"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
     "postinstall": "find node_modules -name '*.node' -exec xattr -d com.apple.quarantine {} + 2>/dev/null || true",
     "build": "tsc && node -e \"require('fs').cpSync('src/template','dist/template',{recursive:true})\"",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "test": "bun test"
+    "test": "bun test",
+    "prepublishOnly": "bun run build && bun run test"
   },
   "dependencies": {
     "ignore": "^7.0.6",
@@ -28,7 +36,7 @@
     "dist"
   ],
   "pi": {
-    "extensions": ["./index.ts"]
+    "extensions": ["./dist/index.js"]
   },
   "license": "MIT"
 }
