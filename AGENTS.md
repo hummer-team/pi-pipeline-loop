@@ -4,7 +4,7 @@
 
 - Build: `bun run build` (runs `tsc`, outputs CommonJS to `dist/`)
 - Typecheck: `bun run typecheck` (runs `tsc --noEmit`)
-- Test: `bun run test` (runs `bun test`, 1964 tests across 80 files)
+- Test: `bun run test` (runs `bun test`, 7634 tests across 496 files)
 
 ## Architecture
 
