@@ -1,6 +1,6 @@
 # pi-pipeline 使用指南
 
-> **适用版本**：`@earendil-works/pi-pipeline@0.1.0`
+> **适用版本**：`@liguobig/pi-pipeline@0.1.0`
 > 本指南按「装起来 → 用起来 → 配明白 → 无人值守 → 出问题」的顺序组织：先跑通第一条流水线，再查每个配置键的取值与用法。
 
 **怎么读这篇文档**
@@ -24,13 +24,13 @@
 
 ```bash
 # npm
-npm install @earendil-works/pi-pipeline
+npm install @liguobig/pi-pipeline
 
 # 或 Bun
-bun add @earendil-works/pi-pipeline
+bun add @liguobig/pi-pipeline
 ```
 
-**运行环境要求**：Node.js >= 18 或 Bun >= 1.0，pi agent SDK `@earendil-works/pi-coding-agent` ^0.80.10。
+**运行环境要求**：Node.js >= 22.19.0 或 Bun >= 1.0，pi agent SDK `@earendil-works/pi-coding-agent` >=1.12.0。
 
 在 pi agent 的扩展配置中注册插件：
 
@@ -39,7 +39,7 @@ bun add @earendil-works/pi-pipeline
   "extensions": [
     {
       "name": "pi-pipeline",
-      "module": "@earendil-works/pi-pipeline",
+      "module": "@liguobig/pi-pipeline",
       "factory": "createPipelineFromJson",
       "args": [".pi/pipeline_loop.json"]
     }

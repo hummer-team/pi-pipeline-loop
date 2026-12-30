@@ -8,7 +8,7 @@
 
 ## Architecture
 
-This is `@earendil-works/pi-pipeline`, a plugin for the **pi agent** SDK. It exports a `createPipeline(config)` factory that returns a `PipelinePlugin` (`{ hooks, tools, commands }`). The plugin enforces a 7-stage pipeline: `clarify → plan → develop → review → fix → awaiting_human → completed`.
+This is `@liguobig/pi-pipeline`, a plugin for the **pi agent** SDK. It exports a `createPipeline(config)` factory that returns a `PipelinePlugin` (`{ hooks, tools, commands }`). The plugin enforces a 7-stage pipeline: `clarify → plan → develop → review → fix → awaiting_human → completed`.
 
 ### Modules (all phases implemented)
 
@@ -21,12 +21,12 @@ This is `@earendil-works/pi-pipeline`, a plugin for the **pi agent** SDK. It exp
 
 ## Gotchas
 
-- **Peer dep not installed locally**: `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` are `peerDependencies`. They do NOT exist in `node_modules/` here. The plugin compiles against stub interfaces (`Hook`, `Tool`, `Command`) that use `any` for ctx/return types because the pi SDK types aren't available.
+- **Peer deps installed locally**: `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` are `peerDependencies`; since the 1.12.0 upgrade both exist under `node_modules/@earendil-works/`, and `src/types.ts` has real type imports from them. Stub interfaces (`Hook`, `Tool`, `Command`) exist only for SDK-less environments.
 - **Never edit `dist/` directly** — it's build output from `src/`.
 - **All implementation phases are complete**: no stubs remain.
 - **Tests**: `bun test` (native Bun runner), `@types/bun` in devDependencies. Tests in `src/__tests__/` are excluded from `tsc` via `tsconfig.json`.
 - **No CI** configured.
-- **Version**: `0.1.0` — all code implemented, ready for integration testing with pi SDK.
+- **Version**: `0.1.0` — release-readiness upgrade complete (pi SDK 1.12.0, dist-only package entry, single bun.lock).
 
 ## Style
 
