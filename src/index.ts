@@ -14,6 +14,12 @@ import { parseCommandArgs } from "./utils/command-args";
 // Phase 2 / 177 (D4): event-driven subagent availability latch
 import { wireSubagentsReadyListener } from "./utils/subagent-availability";
 import { wireSubagentLifecycleListeners, setOwnerMetaAccessor, registerTerminalObserver, registerStartedObserver } from "./utils/subagent-lifecycle-registry";
+// 271 Phase 1 (H2): pre-clear capture of the dispatch fact — the ledger clears
+// `activeSpawns` before the seam judges, so the fact is taken while it exists.
+import {
+  createDispatchFactCaptureObserver,
+  setDispatchFactCaptureMetaReader,
+} from "./core/dispatch-fact-capture";
 // 218 P0 (T0.3–T0.5): the spawn ledger — three-source `activeSpawns` writer,
 // terminal observer (subscribed HERE, AFTER the wake observer — order is a
 // contract; 218 round-3 review #7 converges the connection point to this sole
@@ -177,6 +183,10 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
     // stale terminalWake dedup stamp (owner deps are refreshed per owner hook).
     registerStartedObserver(createOwnerWakeStartedObserver());
 
+    // 271 Phase 1 (H2): the dispatch-fact capture observer runs FIRST of the
+    // three — it reads `activeSpawns` for the agentId before the ledger observer
+    // clears it; the seam then consumes the captured fact.
+    registerTerminalObserver(createDispatchFactCaptureObserver());
     // 218 P0 (T0.5): terminal ledger clearing runs AFTER the wake decision.
     // Terminal observers fire synchronously in insertion order — registering
     // this first would empty `activeSpawns` before `evaluateWake` predicates
@@ -405,6 +415,9 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
             getMeta: () => rctx.session.getMeta(),
             updateMeta: (patch) => rctx.session.updateMeta(patch),
           });
+          // 271 Phase 1 (H2): owner-scoped meta reader for the pre-clear
+          // dispatch-fact capture (child sessions never install it).
+          setDispatchFactCaptureMetaReader(() => rctx.session.getMeta());
           const reconcileMeta = rctx.session.getMeta();
           if (
             reconcileMeta?.pipelineId &&

@@ -32,6 +32,8 @@ import { extractAssistantMessages, extractToolCallRecords } from "./session-stat
 import { classifyDesignReviewFlow } from "./design-review/state";
 import { writeAuditLog } from "../utils/auditLog";
 import { docsDirsOf } from "../docs-paths";
+import { resolveDispatchFact, type DispatchFact } from "./executor-vanish";
+import { takeCapturedDispatchFact } from "./dispatch-fact-capture";
 
 export type DeferredAdvanceRecord = NonNullable<SessionMeta["deferredAdvance"]>;
 
@@ -132,16 +134,48 @@ async function reportRetryFailure(
   }
 }
 
+/**
+ * 271 Phase 1 (H2): attribution for an ORPHAN (terminal-stamped) entry, which
+ * carries the owner's current stage and must never be trusted by itself. Only
+ * a persisted dispatch fact may attribute it: the ledger entry read live, or
+ * the snapshot the capture observer took before the ledger cleared it. No fact
+ * ⇒ null, so the caller keeps its original abandon semantics.
+ */
+function resolveOrphanAttribution(
+  meta: SessionMeta,
+  agentId: string | undefined,
+): { fact: DispatchFact; source: "ledger" | "captured" } | null {
+  if (!agentId) return null;
+  const persisted = resolveDispatchFact(meta, agentId);
+  if (persisted) return { fact: persisted, source: "ledger" };
+  const captured = takeCapturedDispatchFact(agentId);
+  return captured ? { fact: captured, source: "captured" } : null;
+}
+
 async function handleTerminalEntry(entry: SubagentLifecycleEntry): Promise<void> {
   const deps = _deferredAdvanceDeps;
   if (!deps) return;
   if (_retryInFlight) return;
-  // (DR-1-9/DR-2-1) only dispatch-time snapshot entries are trusted; orphan
-  // terminal entries carry the owner's current stage and must not trigger.
-  if (entry.stageAt !== "dispatch") return;
 
   const meta = deps.getMeta();
   if (!meta) return;
+  // (DR-1-9/DR-2-1) dispatch-time snapshot entries are trusted as before; an
+  // orphan terminal entry is accepted ONLY when a persisted dispatch fact
+  // attributes it (271 H2), otherwise it is ignored exactly as before.
+  const orphan = entry.stageAt === "dispatch" ? null : resolveOrphanAttribution(meta, entry.agentId);
+  if (entry.stageAt !== "dispatch" && orphan === null) return;
+  if (orphan) {
+    deps.audit("deferred_advance_attribution_from_ledger", {
+      agentId: entry.agentId ?? "",
+      stage: orphan.fact.stage,
+      entryStage: entry.stage ?? "",
+      source: orphan.source,
+    });
+  }
+  // Attribution comes from the ledger fact, never from the entry's own stage
+  // snapshot (first-match-wins across stages sharing one agent file).
+  const agentType = orphan?.fact.agentName ?? entry.agentType;
+
   // Guard d: never repay while frozen or dormant.
   if (isFrozen(meta) || isDormant(meta)) return;
 
@@ -187,7 +221,7 @@ async function handleTerminalEntry(entry: SubagentLifecycleEntry): Promise<void>
   if (visitMatches && record) {
     const mention = resolveAgentMention(config, record.fromStage); // null ⇒ fail-closed
     const pipelineMatches = !entry.pipelineId || entry.pipelineId === meta.pipelineId;
-    if (mention && entry.agentType === mention && pipelineMatches) {
+    if (mention && agentType === mention && pipelineMatches) {
       // Guard c: the ledger evidence must be clean (executor terminal applied).
       if (!checkExecutorExitLiveness(config, meta, record.fromStage).live) {
         _retryInFlight = true;
@@ -201,7 +235,7 @@ async function handleTerminalEntry(entry: SubagentLifecycleEntry): Promise<void>
             entry: record.entry,
             basis: record.basis,
             agentId: entry.agentId,
-            agentType: entry.agentType,
+            agentType,
           });
           try {
             const ok = (await deps.retryAdvance(record, meta)) !== false;
@@ -241,7 +275,7 @@ async function handleTerminalEntry(entry: SubagentLifecycleEntry): Promise<void>
   if (debt.stageStartTime !== freshMeta.stageStartTime) return;
   const reviewMention = resolveAgentMention(config, "review");
   const pipelineMatches = !entry.pipelineId || entry.pipelineId === freshMeta.pipelineId;
-  if (!reviewMention || entry.agentType !== reviewMention || !pipelineMatches) return;
+  if (!reviewMention || agentType !== reviewMention || !pipelineMatches) return;
   if (isReviewExecutorLive(config, freshMeta)) return;
 
   _retryInFlight = true;
@@ -289,6 +323,44 @@ export function createDeferredAdvanceTerminalObserver(): (
       }
     }
   };
+}
+
+/**
+ * 271 Phase 1 (H1): terminal-equivalent report for an executor that vanished
+ * without any lifecycle terminal event. It replays the SAME guard chain as a
+ * dispatch-time terminal entry — frozen/dormant, design-review domain yield,
+ * visit binding, executor identity, exit liveness, one attempt per debt and the
+ * single-flight flag all stay in force; nothing here writes meta on its own.
+ *
+ * The report is re-checked against the persisted ledger BEFORE the guards: a
+ * report whose fact is gone or now belongs to another stage is ignored, the
+ * same "no fact ⇒ no attribution" rule H2 applies to orphan entries.
+ */
+export async function reportExecutorVanished(fact: DispatchFact): Promise<void> {
+  const deps = _deferredAdvanceDeps;
+  if (!deps) return;
+  const meta = deps.getMeta();
+  const persisted = resolveDispatchFact(meta, fact.agentId);
+  if (!persisted || persisted.stage !== fact.stage) {
+    deps.audit("executor_vanish_ignored_no_fact", {
+      pipelineId: meta?.pipelineId ?? "",
+      stage: fact.stage,
+      agentId: fact.agentId,
+    });
+    return;
+  }
+  const at = new Date().toISOString();
+  await handleTerminalEntry({
+    agentType: fact.agentName,
+    agentId: fact.agentId,
+    stage: fact.stage,
+    stageAt: "dispatch",
+    status: "terminal",
+    startedAt: new Date(fact.startedAt).toISOString(),
+    terminalAt: at,
+    reason: "executor_vanished",
+    pipelineId: undefined,
+  });
 }
 
 /**
