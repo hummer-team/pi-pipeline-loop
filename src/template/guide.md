@@ -294,6 +294,8 @@ clarify → plan → design-review → develop → review ⇄ fix → review (lo
 
 （会话如何被认作父流水线的一部分、证据强弱如何区分，属于排障信息，见 5.2 的 `session_join_parent` 相关审计标记。）
 
+**执行器无 terminal 事件而消失**：阶段派发成功后挂一个一次性延时看门狗（不新增配置项，窗口复用 `spawnWaitTimeoutMs`，默认 120s）。到期后按三态判定执行器是否还在：仍在运行→按一个完整窗口重新计时；已结束（无 terminal 事件到达）或探测不可用且已满窗→视为消失，按 terminal 语义续跑（verify → advance，沿用既有的冻结/休眠让位与「一条债务只尝试一次」规则）。若消失时尚未产生延迟推进债务，流程由下一次 settle 的常规 verify → advance 推进。
+
 ### 2.4 辅助命令
 
 | 命令 | 作用 |

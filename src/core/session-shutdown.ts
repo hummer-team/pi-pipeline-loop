@@ -28,6 +28,10 @@ import { detectSessionRole } from "./session-role";
 import { unregisterOwnerDelivery } from "./owner-delivery-registry";
 // 217 fix (review round 2, issue 1): production teardown of stall watchdogs.
 import { clearPendingSpawnStall } from "./pending-spawn-stall";
+// 271 Phase 2: the vanish watchdog and the pre-clear dispatch-fact snapshots
+// share this teardown point — the pipeline lifecycle ends with the watchdogs.
+import { clearExecutorVanishWatchdog } from "./executor-vanish-watchdog";
+import { clearDispatchFactCapture } from "./dispatch-fact-capture";
 import { isDormant } from "./dormancy";
 import { probeAgentState } from "../utils/subagents-introspect";
 import { shouldEmitWithinWindow } from "../utils/audit-throttle";
@@ -91,6 +95,12 @@ export function createSessionShutdown(config: PipelineConfig): Hook<"session_shu
         // means the pipeline is done — its queued entries are stale, so the
         // stall watchdogs must not outlive it (must be logged before return).
         if (rawMeta?.pipelineId) clearPendingSpawnStall(rawMeta.pipelineId);
+        // 271 Phase 2: same teardown point for the vanish watchdog and the
+        // captured dispatch facts (both keyed by pipeline).
+        if (rawMeta?.pipelineId) {
+          clearExecutorVanishWatchdog(rawMeta.pipelineId);
+          clearDispatchFactCapture(rawMeta.pipelineId);
+        }
         const { isChild, sessionFile } = detectSessionRole(ctx);
         await writeAuditLog("session_shutdown", {
           pipelineId: rawMeta?.pipelineId ?? "unknown",
@@ -231,6 +241,8 @@ export function createSessionShutdown(config: PipelineConfig): Hook<"session_shu
         // in-process resume/fork/reload must not kill a watchdog whose queue
         // entry still needs stall visibility.
         clearPendingSpawnStall(meta.pipelineId);
+        clearExecutorVanishWatchdog(meta.pipelineId);
+        clearDispatchFactCapture(meta.pipelineId);
 
         // Phase 1 (197): clear audit routing context after terminal state
         setAuditPipelineContext(null);

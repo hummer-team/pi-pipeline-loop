@@ -60,6 +60,35 @@ let _ledgerSession: SpawnLedgerSession | null = null;
 /** Factory-scoped config for name→stage resolution; one per plugin instance. */
 let _ledgerConfig: PipelineConfig | null = null;
 
+/**
+ * Structural shape of the dispatch fact handed to the vanish-arm hook.
+ * Declared LOCALLY (same discipline as `SpawnLedgerTerminalSignal`): this is a
+ * `utils/` module and must not import `../core/**`, so the core `DispatchFact`
+ * is matched structurally by the composition root.
+ */
+export interface SpawnLedgerVanishFact {
+  stage: PipelineStage;
+  agentName: string;
+  agentId: string;
+  startedAt: number;
+}
+
+/** ARM-side DI hook (271): invoked after a dispatch fact is written. */
+let _executorVanishArmHook:
+  | ((pipelineId: string, fact: SpawnLedgerVanishFact) => void)
+  | null = null;
+
+/**
+ * Installs (or clears) the vanish-watchdog arm hook. Injected by the
+ * composition root — same one-way DI pattern as `setPendingSpawnStallHook`
+ * (utils never reaches into core).
+ */
+export function setExecutorVanishArmHook(
+  hook: ((pipelineId: string, fact: SpawnLedgerVanishFact) => void) | null,
+): void {
+  _executorVanishArmHook = hook;
+}
+
 /** Installs (or clears) the owner session writer. Owner hook bridge only. */
 export function setSpawnLedgerSession(session: SpawnLedgerSession | null): void {
   _ledgerSession = session;
@@ -68,6 +97,24 @@ export function setSpawnLedgerSession(session: SpawnLedgerSession | null): void 
 /** Installs (or clears) the factory config. Called once per plugin instance. */
 export function setSpawnLedgerConfig(config: PipelineConfig | null): void {
   _ledgerConfig = config;
+}
+
+/**
+ * Hands a freshly written fact to the arm hook. Fail-safe: a missing hook or
+ * an arming error must never break dispatch, and a meta without a pipelineId
+ * has nothing to attribute the fact to.
+ */
+function notifyVanishArmHook(
+  pipelineId: string | undefined,
+  fact: SpawnLedgerVanishFact,
+): void {
+  const hook = _executorVanishArmHook;
+  if (!hook || !pipelineId) return;
+  try {
+    hook(pipelineId, fact);
+  } catch {
+    // Fail-safe: arming is best-effort bookkeeping.
+  }
 }
 
 /**
@@ -139,11 +186,18 @@ export function recordSpawnFromEvent(
     const latest = session.getMeta();
     const cur = latest?.activeSpawns?.[owningStage];
     if (!cur) return; // cleared concurrently — nothing to refresh
+    const refreshStartedAt = Date.now();
     session.updateMeta({
       activeSpawns: {
         ...(latest?.activeSpawns ?? {}),
-        [owningStage]: { ...cur, startedAt: Date.now() },
+        [owningStage]: { ...cur, startedAt: refreshStartedAt },
       },
+    });
+    notifyVanishArmHook(meta.pipelineId, {
+      stage: owningStage,
+      agentName: cur.agentName,
+      agentId,
+      startedAt: refreshStartedAt,
     });
     void safeWriteAuditLog("spawn_ledger_event_written", {
       pipelineId: meta.pipelineId ?? "",
@@ -181,6 +235,7 @@ export function recordSpawnFromEvent(
     // A DIFFERENT real agentId in this slot: never overwrite (218 T0.3).
     return;
   }
+  const startedAt = Date.now();
   const nextEntry: ActiveSpawnEntry = isPlaceholder
     ? // Placeholder replacement (covers synthetic-id AND id-less shapes):
       // FULL rewrite. The `reserved` marker, the absent/synthetic id and the
@@ -189,7 +244,7 @@ export function recordSpawnFromEvent(
       {
         agentName,
         agentId,
-        startedAt: Date.now(),
+        startedAt,
         source: "event",
         ...(existing?.operationContext ? { operationContext: existing.operationContext } : {}),
       }
@@ -199,7 +254,7 @@ export function recordSpawnFromEvent(
         ...(existing ?? {}),
         agentName,
         agentId,
-        startedAt: Date.now(),
+        startedAt,
         source: "event",
       };
   const latest = session.getMeta();
@@ -209,6 +264,7 @@ export function recordSpawnFromEvent(
       [stage]: nextEntry,
     },
   });
+  notifyVanishArmHook(meta.pipelineId, { stage, agentName, agentId, startedAt });
   void safeWriteAuditLog("spawn_ledger_event_written", {
     pipelineId: meta.pipelineId ?? "",
     stage,
@@ -352,4 +408,5 @@ export function createSpawnLedgerTerminalObserver(): (entry: SpawnLedgerTerminal
 export function __resetSpawnLedger(): void {
   _ledgerSession = null;
   _ledgerConfig = null;
+  _executorVanishArmHook = null;
 }

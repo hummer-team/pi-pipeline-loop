@@ -29,6 +29,7 @@ import {
   setSpawnLedgerSession,
   createSpawnLedgerTerminalObserver,
   reconcileActiveSpawns,
+  setExecutorVanishArmHook,
 } from "./utils/spawn-ledger";
 import { shouldEmitWithinWindow } from "./utils/audit-throttle";
 import { registerOwnerWakeObserver, setOwnerWakeDeps, createOwnerWakeStartedObserver } from "./core/owner-wake";
@@ -36,6 +37,7 @@ import {
   createDeferredAdvanceTerminalObserver,
   setDeferredAdvanceDeps,
   retryDeferredAdvance,
+  reportExecutorVanished,
 } from "./core/deferred-advance";
 import { createStageAdvancer, routeReviewFailAuto } from "./core/stage-advancer";
 import { sendTrustedOwnerWake } from "./core/stage-executor/turn-source";
@@ -46,6 +48,12 @@ import { registerOwnerDelivery } from "./core/owner-delivery-registry";
 import { deliverOwnerWake } from "./core/owner-delivery";
 // 217 Phase 1 (T1.3): pending-spawn stall watchdog deps + enqueue-side hook.
 import { setPendingSpawnStallDeps, armPendingSpawnStall } from "./core/pending-spawn-stall";
+// 271 Phase 2 (H1): one-shot delayed watchdog for an executor that vanishes
+// without a terminal lifecycle event; armed on dispatch, reports into the seam.
+import {
+  setExecutorVanishWatchdogDeps,
+  armExecutorVanishWatchdog,
+} from "./core/executor-vanish-watchdog";
 import { deliverOwnerWakeOnce } from "./core/owner-wake-dedupe";
 import { detectSessionRole } from "./core/session-role";
 // 218 Phase 3 (T3.2): the owner per-hook self-heal reads the frozen flow state.
@@ -525,11 +533,25 @@ export function createPipeline(config: PipelineConfig): ExtensionFactory {
             // re-read, and updateMeta replaces only the top-level key).
             updateMeta: (patch) => rctx.session.updateMeta(patch),
           });
+          // 271 Phase 2 (H1): executor-vanish watchdog deps, OWNER-SCOPED for
+          // the same reason as the stall watchdog above. No notify channel by
+          // design — the watchdog stays silent; the seam's wake path speaks.
+          setExecutorVanishWatchdogDeps({
+            getMeta: () => rctx.session.getMeta(),
+            getConfig: () => config,
+            audit: wakeAudit,
+            reportVanished: (fact) => {
+              void reportExecutorVanished(fact);
+            },
+          });
         }
         setPendingSpawnStallHook(
           (stage, requestedAt) =>
             armPendingSpawnStall(rctx.session.getMeta()?.pipelineId ?? "", stage, requestedAt),
         );
+        // 271 Phase 2 (H1): armed by the spawn ledger right after the dispatch
+        // fact is persisted (same injection point/pattern as the stall hook).
+        setExecutorVanishArmHook((pipelineId, fact) => armExecutorVanishWatchdog(pipelineId, fact));
 
         // 218 Phase 1 (T1.3): the enqueue-side owner wake delivered through the
         // deduped single entry (owner AND child sessions install it — the child
